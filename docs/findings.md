@@ -4,10 +4,10 @@ Root causes found while bringing up Hadron, and what fixed them. Most affect eve
 
 | # | Symptom | Root cause | Fix |
 |---|---|---|---|
-| 1 | Wine loader SIGKILLed at exec | arm64 macOS requires a 4GB `__PAGEZERO` | Wine patch 0001 |
-| 2 | No memory below 4GB (`KUSER_SHARED_DATA`, 32-bit apps) | Native arm64 processes can't map low memory | `cross-architecture-support` entitlement; the loader claims the soft pagezero (Wine 0008) |
-| 3 | RWX mappings fail | Apple silicon W^X | Flip exec+write pages RW/RX on fault (Wine 0002, 0006) |
-| 4 | Random crashes after context switches | Darwin zeroes x18 (the TEB register) | `os_set_custom_x18_abi_enabled` per thread (Wine 0004) |
+| 1 | Wine loader SIGKILLed at exec | arm64 macOS requires a 4GB `__PAGEZERO` | Wine patch 0001; upstream since 11.23 (an 8 GB one, #81) |
+| 2 | No memory below 4GB (`KUSER_SHARED_DATA`, 32-bit apps) | Native arm64 processes can't map low memory | `cross-architecture-support` entitlement; the loader claims the soft pagezero (Wine 0008; upstream since 11.23, #81) |
+| 3 | RWX mappings fail | Apple silicon W^X | Flip exec+write pages RW/RX on fault (Wine 0002, 0006; upstream since 11.23, #81) |
+| 4 | Random crashes after context switches | Darwin zeroes x18 (the TEB register) | `os_set_custom_x18_abi_enabled` per thread (Wine 0004); upstream since 11.23 switches it at each entry to and exit from PE code (#81) |
 | 5 | Child processes fail with EFAULT | Thread stacks in the top page of the address space; XNU `copyinstr` checks the full maximum length | Keep allocations 16MB below the top (Wine 0005) |
 | 6 | Steam updater thread dies; JIT overflows undetected | 4K guard pages share 16K host pages and end up writable | 64K guard regions in FEX (FEX 0002, 0003) |
 | 7 | D3D11 has no Metal view | Upstream winemac lacks the interface DXMT expects | Export `macdrv_functions` (Wine 0007) |
@@ -3377,3 +3377,124 @@ at an odd position is wound the wrong way and culled (it is drawn with culling o
 Without a geometry shader the strip is right. And `CreateInputLayout` refuses
 `R10G10B10A2_UINT`, a format Direct3D 11 requires for vertex buffers: it has no attribute format
 in `dxmt_format.cpp`, though the vertex puller could fetch it. Neither has been seen in a game.
+
+## Wine 11.23: upstream's own ARM64 macOS support, and 4K pages (#81, issue #217)
+
+Wine moved from the wine-11.22 release (9f8c4ae4d3) to wine-11.23 (6a4bd25bb9, 2026-11-27), 301
+upstream commits, and the queue from 57 patches to 50. 11.23's first news item is "Support for ARM64
+macOS", by Brendan Shanks (CodeWeavers): the same problems Hadron's first patches solved, solved in
+Wine itself.
+
+- The loader is built as `wine.app`, signed at build time with the cross-architecture entitlement
+  and a provisioning profile if one is given (8f5129a095, e973273c0c, 3803d16659). `bin/wine` is
+  now a small launcher, `tools/wine`, which loads ntdll.so and lets it start the loader.
+- `__PAGEZERO` is 8 GB, with `-segalign 0x4000`, and the loader reserves all of it as the low area
+  (c76ef55eb5).
+- ntdll starts the loader with `posix_spawnattr_set_4k_page_size_np()`, so a Wine process runs
+  with 4K pages (a5c374e572). The mode needs the cross-architecture entitlement: without it
+  `posix_spawn()` fails with `EBADMACHO` (`tests` below) and the exec goes on with 16K pages.
+- The custom x18 ABI is switched on when entering PE code and off in the signal handlers and the
+  dispatchers (f858e69b2c, 0864ebec92, 853419aaec, d6e8b8ee55), as Apple's `<os/arch/arm64.h>`
+  asks: x18 is a normal register only on the PE side, and switching to the state already set
+  aborts the process.
+- W^X: `write_exec_disallowed` is detected at start, exec+write memory is mapped writable, and a
+  page flips to executable on an execute fault and back on a write fault (9d639791ac, Alexandre
+  Julliard).
+
+Dropped, as upstream has them:
+
+| Old | Patch | Upstream |
+|---|---|---|
+| 0001 | configure: default 4 GB `__PAGEZERO` | c76ef55eb5, an 8 GB one |
+| 0052 | loader: reserve all of the page zero (#75) | c76ef55eb5 reserves the page zero, measured from its segment |
+| 0002 | ntdll: flip exec+write pages between RW and RX | 9d639791ac |
+| 0006 | ntdll: concurrent W^X flips | 9d639791ac: a fault on a page another thread already flipped is fixed up again |
+| 0004 | ntdll: custom x18 ABI on every thread | f858e69b2c and the three after it; with both, ours would switch an already enabled thread on again, which aborts |
+| 0019 | makedep: resources of ARM64EC-only modules | 3eb7946595 links the architecture-independent resources into every build; the same 197 aarch64 and 209 i386 DLLs carry a version resource |
+| 0041 | win32u: approximate a DPI ratio | `struct ratio` is two `int`s now and `make_ratio` no longer asserts; odd-mode-dpi sets 126 modes, none wrong |
+| 0050 | configure: the main thread's stack size (#71) | the 8 GB page zero keeps the stack out of the range of a fixed-base executable such as Wukong's |
+
+Rebased onto upstream's code:
+
+- 0004, before 0008: only the part that finds ntdll.so next to any `<name>.app`, which Hadron's
+  links in bundles named after a program need (0017). The low reserve it claimed is upstream's.
+- 0007, before 0011 (MAP_JIT buffers for FEX's JIT): on upstream's W^X handling. `VPROT_EXECMODE`
+  now only marks the host pages of a JIT view that are MAP_JIT-backed; ordinary exec+write memory
+  flips as upstream does it.
+- 0028, 0029 (partial decommits on 16K hosts) and 0021 (minimizing): context only; 0021 no longer
+  discards `WINDOW_GOT_FOCUS`/`WINDOW_LOST_FOCUS`, which upstream removed (caded8fea7, 7500e105b1).
+- 0036, before 0042 (start again while a fixed-base range is in use): a range below the end of the
+  page zero is in the low reserve, and starting again keeps the 4K page mode (`exec_self()`, also
+  used by 0035's restart for the library path). A plain `execv()` drops the mode.
+- 0049, before 0057 (keep signaling until the full-context return, #80): the slow path leaves the
+  custom x18 mode before it calls into the system, as upstream's does, and `usr2_handler()` goes
+  through `leave_handler()` when it ignores a signal, so that a stray one that interrupts PE code
+  returns to it in the custom mode.
+
+New, 0050: the loader switches to 4K pages when it was started with 16K ones. Upstream starts
+processes through its launcher or through ntdll, which both use the 4K mode; Hadron starts the
+loader directly, through `bin/wine` and the links named after programs, and the first test runs
+had `host page size: 16k` in `WINEDEBUG=trace+virtual` until this patch. Without the entitlement it
+goes on with 16K pages.
+
+`scripts/build-wine.sh` follows the new install: Wine's `make install` signs `wine.app` ad hoc
+again, so the script reads the profile, certificate and hardened-runtime flag before installing
+and wraps the loader again afterwards. It also read the hardened-runtime flag through
+`codesign | grep -q` under `pipefail`, where `grep -q`'s early exit can make the pipe fail: a
+rebuild could drop the hardened runtime. The flag is now read from a variable.
+
+The other patches moved down with the dropped ones: 0003 is 0001, 0005 0002, 0007 0003, 0009–0018
+are 0005–0014, 0020–0040 are 0015–0035, 0042–0049 are 0036–0043, 0051 is 0044, 0053–0057 are
+0045–0049.
+
+What 4K pages change. The patches for 16K host pages under 4K Windows pages (0028 and 0029 for
+partial decommits, 0030 for unaligned shared sections, FEX 0002 and 0003 for guard pages) have
+nothing to do in a 4K process and are kept for builds without the entitlement. `shared-section`
+now shares a 4K-aligned writable section between two instances, as Windows does, where 16K pages
+gave each a private copy (#43). `decommit-neighbours` read the bytes of `PAGE_NOACCESS` neighbours
+of a decommitted page, which faults on Windows; with 16K pages the neighbours shared a readable
+host page with the recommitted one. The test now makes them readable first.
+
+Tests, 2026-12-01, M2 Pro, macOS 27.0.1, one fresh prefix per runtime, the loader signed with the
+development profile and the hardened runtime in both. "Old" is the runtime in `dist/` before (the
+11.22 queue with 0001–0057), "new" the same with this Wine:
+
+| Test | Old | New |
+|---|---|---|
+| host page size (`WINEDEBUG=trace+virtual`), x64, i386, arm64 | 16k | 4k, W^X detected |
+| hello x64, i386, arm64; is-ec-code | pass | pass |
+| top-down-low-memory, decommit-zero x64 and i386, wow64-address-requirements | pass | pass |
+| decommit-neighbours (fixed test) | pass | pass |
+| shared-section | private copy | shared |
+| thread-allocation | pass | pass |
+| fixed-base, 30 starts each: Hogwarts' size, Wukong's size, based at 4 GB | 0 failed | 0 failed |
+| fixed-base based at 8 GB | fails: still in use after 32 restarts | the same |
+| stdio-pipe, unwind-no-progress ARM64EC and ARM64, fault-off-stack, null-branch, x87-registers | pass | pass |
+| ntcontinue-x16-x17, 10 s | 0 of 2.22 M with other x16/x17 | 0 of 2.25 M |
+| odd-mode-dpi, display-report | 126 modes, none wrong; 3024×1964, 96 DPI | the same |
+| `NtQuerySystemTime`, ns per call, arm64 / x64 / i386 | 25 / 196–199 / 98–101 | 26 / 245–269 / 114–115 |
+| bench.c int, fp, atomic | the same within noise | |
+| bench.c mem, x64 / arm64 | 0.080–0.104 s / 0.078–0.084 s | 0.097–0.101 s / 0.085–0.090 s |
+| smc-hook-race, 20 s, loop iterations (noisy) | 0.42–1.7 M | 0.24–0.75 M, lower in every pair |
+| unaligned-atomic-race, 10 s | the same within noise | |
+
+Switching the custom x18 mode costs about 5 ns per on/off pair (a native test calling
+`os_set_custom_x18_abi_enabled()`), so the 50–70 ns more per x64 syscall come from elsewhere, not
+yet measured. Games, started from Steam with a runtime packaged from the branch
+(`scripts/package-runtime.sh`) and, for comparison, 0.4.1's:
+
+| Game (app id), started from Steam | New | 0.4.1 |
+|---|---|---|
+| Geometry Dash with Geode (322170), 1 start that updates the prefix, then 30 | 31 of 31 reached Geode's entry and ran 15 s; entry 83–111 ms | 11 of 11, entry 85–90 ms |
+| Portal 2 (620), 32-bit Direct3D 9, 90 s | ran, no new errors in the log | |
+| Among Us (945360), 64-bit Direct3D 11, 90 s | ran | |
+| Teardown (1167630), OpenGL through Zink, 120 s | ran, 2.6 GB at most | |
+| Half-Life (70), 32-bit OpenGL, 90 s | ran; the framebuffer errors in its log are in October's log too | |
+
+One more start of Geometry Dash was stopped by the watchdog at 4.8 GB of free disk (swap and the
+clones of the test prefixes), and a Half-Life start the same way; both are left out. Subnautica
+was not run: Steam waited for its launch-option choice. Each game's prefix was cloned first and
+put back afterwards.
+
+Not tested: the `--dev` build (no entitlement, so 16K pages), Direct3D 12 and Vulkan games, the
+Steam overlay, and minimizing a fullscreen game (0021, against upstream's removed focus events).

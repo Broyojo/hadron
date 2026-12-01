@@ -1,0 +1,79 @@
+From 0d747f740c4bf9de1c69161f4e6238ff2d69f1c5 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 1 Dec 2026 13:19:43 -0500
+Subject: [PATCH] loader: Switch to 4K page mode when started directly on arm64
+ macOS.
+
+Wine lays out its address space in 4K pages. ntdll starts new processes
+in 4K page mode (preloader_exec()), and so does Wine's launcher, bin/wine,
+which starts the loader through ntdll. A loader started directly, through
+a link to it as Hadron does, ran with the host's 16K pages. Switch to 4K
+pages then. The mode needs the cross-architecture entitlement; without
+it, go on with 16K pages.
+---
+ loader/main.c | 37 ++++++++++++++++++++++++++-----------
+ 1 file changed, 26 insertions(+), 11 deletions(-)
+
+diff --git a/loader/main.c b/loader/main.c
+index 4a1cae2479..697ad3228d 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -225,22 +225,36 @@ static void set_default( const char *name, const char *dir, const char *value )
+  * names them itself, so that OpenGL is Zink and Vulkan is KosmicKrisp there too instead of
+  * Apple's OpenGL 4.1 and no Vulkan. dyld reads its library path when a process starts, so the
+  * loader then starts again. Settings already in the environment are kept. */
+-/* Start the loader again in place. ntdll starts it in 4K page mode on arm64 macOS (see
+- * preloader_exec()), which a plain execv() would drop. */
++/* Replace the process with the loader in 4K page mode; returns only on failure. */
++static int spawn_self_4k( const char *exe, char *argv[] )
++{
++    posix_spawnattr_t attr;
++    int ret;
++
++    posix_spawnattr_init( &attr );
++    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC );
++    posix_spawnattr_set_4k_page_size_np( &attr );
++    ret = posix_spawn( NULL, exe, NULL, &attr, argv, *_NSGetEnviron() );
++    posix_spawnattr_destroy( &attr );
++    return ret;
++}
++
++/* Start the loader again in place, keeping the 4K page mode: a plain execv() would drop it. */
+ static void exec_self( const char *exe, char *argv[] )
+ {
+-    if (getpagesize() == 0x1000)
+-    {
+-        posix_spawnattr_t attr;
+-        posix_spawnattr_init( &attr );
+-        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC );
+-        posix_spawnattr_set_4k_page_size_np( &attr );
+-        posix_spawn( NULL, exe, NULL, &attr, argv, *_NSGetEnviron() );
+-        posix_spawnattr_destroy( &attr );
+-    }
++    if (getpagesize() == 0x1000) spawn_self_4k( exe, argv );
+     execv( exe, argv );
+ }
+ 
++/* Wine's address space is laid out in 4K pages. ntdll starts processes in 4K page mode (see
++ * preloader_exec()), and so does Wine's launcher, but the loader can also be started directly,
++ * through a link to it. Switch to 4K pages then. The mode needs the cross-architecture
++ * entitlement; without it, go on with 16K pages. */
++static void enter_4k_page_mode( const char *exe, char *argv[] )
++{
++    if (getpagesize() != 0x1000 && exe) spawn_self_4k( exe, argv );
++}
++
+ static void set_runtime_defaults( const char *exe, char *argv[] )
+ {
+     char *dir, *dist, *libs, *libpath, *old;
+@@ -344,6 +358,7 @@ int main( int argc, char *argv[] )
+     void *handle;
+ 
+ #if defined(__APPLE__) && defined(__aarch64__)
++    enter_4k_page_mode( get_self_exe(), argv );
+     set_runtime_defaults( get_self_exe(), argv );
+     reexec_while_reserve_taken( get_self_exe(), argv );
+ #endif
+-- 
+2.54.0 (Apple Git-157)
+
