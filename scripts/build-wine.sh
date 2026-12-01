@@ -79,30 +79,39 @@ fi
 log "building wine ($variant) with $JOBS jobs"
 make -j"$JOBS"
 
-log "installing to $PREFIX"
-make install >/dev/null
-
-# The loader needs the custom x18 ABI entitlement (ad-hoc signable). Release builds are
-# re-signed with the Developer ID and release entitlements by scripts/sign.sh.
-for loader in "$PREFIX/bin/wine" "$PREFIX/lib/wine/aarch64-unix/wine"; do
-    codesign -f -s - --entitlements "$ROOT/packaging/dev.entitlements" "$loader" 2>/dev/null
-done
-# make install replaces the links into the loader bundle with a bare loader, which lacks the
-# cross-architecture entitlement; wrap it again the way the bundle was signed: the same profile,
-# certificate and hardened-runtime setting, so a Developer ID bundle stays one.
+# Wine's install signs wine.app ad hoc again: note how the bundle was signed before (profile,
+# certificate, hardened runtime), to wrap the loader the same way afterwards.
 bundle="$PREFIX/lib/wine/aarch64-unix/wine.app"
+identity= runtime=()
 if [[ $variant == release && -f "$bundle/Contents/embedded.provisionprofile" ]]; then
     cp "$bundle/Contents/embedded.provisionprofile" "$BUILD/loader.provisionprofile"
     rm -f "$BUILD"/loader-cert*
-    codesign -d --extract-certificates="$BUILD/loader-cert" "$bundle" 2>/dev/null
-    identity=$(shasum -a 1 "$BUILD/loader-cert0" 2>/dev/null | cut -d' ' -f1 | tr a-f A-F)
-    runtime=(); codesign -dv "$bundle" 2>&1 | grep -q 'flags=.*runtime' && runtime=(--runtime)
-    if [[ -n "$identity" ]] && security find-identity -v -p codesigning | grep -q "$identity"; then
+    if codesign -d --extract-certificates="$BUILD/loader-cert" "$bundle" 2>/dev/null && [[ -f "$BUILD/loader-cert0" ]]; then
+        identity=$(shasum -a 1 "$BUILD/loader-cert0" | cut -d' ' -f1 | tr a-f A-F)
+        signature=$(codesign -dv "$bundle" 2>&1)  # not piped into grep -q: pipefail would see SIGPIPE
+        [[ $signature == *flags=*runtime* ]] && runtime=(--runtime)
+    fi
+fi
+
+log "installing to $PREFIX"
+make install >/dev/null
+
+# Wine installs the loader as lib/wine/aarch64-unix/wine.app, signed ad hoc with the cross-
+# architecture entitlement, which macOS only honours with a provisioning profile. Without one,
+# sign it with the entitlements that need none (the custom x18 ABI). bin/wine is Wine's launcher,
+# which starts the loader in the bundle; Hadron links it to the loader itself.
+ln -sfn wine.app/Contents/MacOS/wine "$PREFIX/lib/wine/aarch64-unix/wine"
+# Wrap the loader again the way the bundle was signed: the same profile, certificate and
+# hardened-runtime setting, so a Developer ID bundle stays one.
+if [[ -n "$identity" ]]; then
+    if security find-identity -v -p codesigning | grep -q "$identity"; then
         "$ROOT/scripts/package-loader.sh" "$BUILD/loader.provisionprofile" "$identity" ${runtime[@]+"${runtime[@]}"} >/dev/null
         log "wrapped the loader in wine.app again"
     else
         log "warning: the certificate wine.app was signed with is not in the keychain; run scripts/package-loader.sh"
     fi
+else
+    codesign -f -s - --entitlements "$ROOT/packaging/dev.entitlements" "$PREFIX/lib/wine/aarch64-unix/wine.app"
 fi
 # make install replaces xtajit64.dll with Wine's stub; put FEX back as the default emulators.
 W="$PREFIX/lib/wine/aarch64-windows"
