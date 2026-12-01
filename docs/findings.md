@@ -3498,3 +3498,31 @@ put back afterwards.
 
 Not tested: the `--dev` build (no entitlement, so 16K pages), Direct3D 12 and Vulkan games, the
 Steam overlay, and minimizing a fullscreen game (0021, against upstream's removed focus events).
+
+## A window restored from the Dock came back smaller by its frame (fixed, #82, issue #221)
+
+Portal 2 in a window as large as the display (`setting.fullscreen 0`, 3024×1964) came back from
+Cmd-M and a click on its Dock icon as a smaller window: a black bar along the bottom, and a mouse
+pointing off. 0.4.1 (Wine 11.22) did the same. A change of resolution in the game set it right.
+
+The cause is upstream's (8374df7003, 2024). When AppKit restores a window, the window posts
+`WINDOW_DID_UNMINIMIZE`, Wine sends itself `SC_RESTORE`, and `macdrv_ShowWindow()` replaces the
+restored rect with the Cocoa frame converted to a window rect by `window_rect_from_visible()` with
+the window's current rects. Those are still the minimized ones, whose window and visible rects are
+the same, so the frame was taken for the window rect:
+`macdrv_ShowWindow rect (2,130)-(3026,2094) -> (2,130)-(3026,2094)`. Each restore from the Dock
+took the frame off the window, 6×32 pixels at Retina scale for a captioned one, and moved its client
+area down by the caption; the game kept drawing at its old size. A restore that Wine starts itself
+(`ShowWindow(SW_RESTORE)`, `WM_SYSCOMMAND`) is not affected: the frame is not read then.
+
+Wine 0051 keeps the rects a window had the last time it was not minimized and converts with those.
+With it, the same Portal 2 window, minimized through Accessibility and restored with a reopen
+event (what a Dock click sends), stayed at 1512×1014 points through two cycles, and the log shows
+`(2,130)-(3026,2094) -> (-1,101)-(3029,2097)`, the window rect from before; without it the client
+area lost 6×32 pixels each time. `tests/win/restore-cover.c` covers Wine's own restores and has a
+`watch` mode for macOS-driven ones.
+
+Not fixed here: AppKit places a window whose caption would sit under the menu bar below it, so a
+captioned window as tall as the display starts with its bottom 65 points off screen. Windows lets
+such a window cover its taskbar instead; a game in a window at the display's resolution is better
+run in its fullscreen or borderless mode.
