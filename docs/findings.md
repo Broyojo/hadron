@@ -3526,3 +3526,141 @@ Not fixed here: AppKit places a window whose caption would sit under the menu ba
 captioned window as tall as the display starts with its bottom 65 points off screen. Windows lets
 such a window cover its taskbar instead; a game in a window at the display's resolution is better
 run in its fullscreen or borderless mode.
+
+## Window tools could move a window that draws its own frame, but not resize it (fixed, #83, PR #171)
+
+Many desktop programs draw their own title bar and border: ribbon toolbars, and programs with a
+title bar of their own. Mac window tools such as Rectangle work through the Accessibility API. They
+could move such a window but not resize it.
+
+Two causes in winemac:
+
+- A program that takes the whole window as its client area (`WM_NCCALCSIZE`), or a popup with a
+  sizing border and no caption, has no frame Wine draws, and `get_cocoa_window_features` gave its
+  Cocoa window no features at all, and AppKit refuses Accessibility's size requests for a window it
+  doesn't count as resizable. Wine patch 0052 keeps such a window resizable when it has a sizing
+  border (`WS_THICKFRAME`), and answers Accessibility's size requests itself for a resizable
+  window that is borderless to AppKit. The Cocoa window stays borderless, so AppKit doesn't resize
+  it from its edges or offer it a fullscreen Space: a drag at its edge goes to the program, and
+  resizes the window only where its `WM_NCHITTEST` answers `HTLEFT`, `HTBOTTOMRIGHT` and so on, as
+  on Windows. A program that answers `HTCLIENT` everywhere (CEF, Qt and launchers keep
+  `WS_THICKFRAME` for the shadow and snapping) isn't resized from its edges. Window tools can resize
+  it, as `SetWindowPos` from FancyZones can on Windows. The same holds for a popup with a sizing
+  border that Wine frames, and for a layered window with one.
+- Some ribbon libraries give a window that isn't maximized a window region: one rectangle a pixel
+  larger than the window, set again after every size change. It doesn't change the window's outline,
+  but winemac counted any region as a shape, and a shaped window isn't resizable from the Mac side.
+  Wine patch 0053 doesn't count a region that covers the whole window as a shape, for a window that
+  draws its own frame. The region is in the window's own coordinates, at its DPI, so it's compared
+  with the window's rect at that DPI (`NtUserGetWindowRect` at `NtUserGetDpiForWindow`), not with the
+  driver's rects, which are raw monitor pixels. The first version compared it with those, so at
+  192 DPI in Retina mode a DPI-unaware ribbon program's region, half the raw size, didn't count.
+
+`tests/win/own-frame.c` opens each kind of frame and `tests/mac/ax-window.swift` asks for a new size
+through the Accessibility API, as Rectangle does (`ax-window <pid> --resize 800 500`).
+`tests/mac/drag-pid.swift` drags inside the window from a point near its edge, posted to the
+process. Measured in a scratch prefix with Hadron 0.3.3's runtime ("0.3.3"), the same runtime with
+the first version of 0052 and 0053 ("first"), and with these ("now"); `LogPixels` set to each DPI
+by hand (Hadron leaves it at 96), Retina mode on (Hadron's default):
+
+| Frame | DPI | 0.3.3 | first | now |
+|---|---|---|---|---|
+| `standard` (Wine's frame, the control) | 96 | 800×500 | 800×500 | 800×500 |
+| `popup` | 96 | refused (`kAXErrorFailure`) | 800×500 | 800×500 |
+| `popup region` | 96 | refused | 800×500 | 800×500 |
+| `nccalc region` | 96 | refused | 800×500 | 800×500 |
+| `popup layered` | 96 | refused | 800×500 | 800×500 |
+| `popup region` | 192 | refused | 800×500 | 800×500 |
+| `popup region unaware` | 192 | refused | **refused** | 800×500 |
+| `nccalc region unaware` | 192 | refused | **refused** | 800×500 |
+| `popup no-sizing` (no `WS_THICKFRAME`) | 96, 192 unaware | refused | refused | refused |
+| `popup shape`, `nccalc shape` (an elliptic region) | 96; 192 unaware (popup) | refused | refused | refused |
+
+At 96 DPI the window's DPI and the monitor's are the same, so the first version passed the unaware
+cases there too.
+
+Edges, now, at 192 DPI (`drag-pid` by 100 points to the right, from 1 point inside the right edge,
+then from 20 points inside as the control):
+
+| Frame | From the edge | From inside |
+|---|---|---|
+| `popup`, `nccalc` (`HTRIGHT` at the edge) | resized by the program: 1000 points wide | unchanged |
+| `popup hit-client`, `nccalc hit-client` (`HTCLIENT` everywhere) | unchanged | unchanged |
+
+Window tools resize every one of them. Ruling out AppKit's own edge zones takes the style mask: a
+drag posted to the process doesn't start AppKit's edge resizing even on a window with a Mac title
+bar, so `drag-pid` can't show them. With these patches the Cocoa window keeps the borderless style
+it has on 0.3.3 (`ax-window` reports subrole `AXUnknown` for `popup`, as 0.3.3 does; the first
+version made it `AXStandardWindow`, resizable to AppKit).
+
+A `nccalc` window without a region starts with a Mac title bar, until it's first sized, on 0.3.3 as
+with these patches: asked for 800×500 before that, it comes out 800×468, 32 points short.
+
+## A DPI-aware program's cursors were twice the Mac pointer's size at 192 DPI (fixed, #84, PR #181)
+
+Hadron runs programs at 96 DPI: `LogPixels` is never set, and winemac gives every display the
+system DPI. There this changes nothing. At 192 DPI, which a user or a tool such as Gentes sets
+by hand (`LogPixels` in `HKCU\Control Panel\Desktop`), the cursors went wrong.
+
+Since issue #98 (#45, Wine patch 0032, numbered 0039 before #81), a cursor covers a point per pixel, as the Mac's own do.
+Windows shows every cursor at its size in pixels, and loads a cursor in the size for the DPI: 32
+pixels at 96 DPI, 64 at 192 (200% scaling, what Windows would use on a Retina panel). So at 192 DPI
+a DPI-aware program's hourglass, and any cursor it loaded from a resource, a `.cur` or an `.ani`
+file, was 64×64 points, twice the Mac pointer.
+
+Wine patch 0054 shows every cursor at 96 / DPI points per pixel in Retina mode, the DPI of the window
+it is set for: a point per pixel at 96 DPI, as 0032 has it, and a display pixel per pixel at 192, as
+on Windows. One rule for every cursor, however it was made. The cursor cache keeps the frames as
+they were made, and the scale goes on each time the cursor is set, so one cursor set over windows of
+two DPIs is right over each. Without Retina mode a pixel is a point, as for the program's windows,
+and nothing changes. Wine swaps the arrow and a few other standard cursors for the Mac's own; they
+were never affected.
+
+`tests/win/cursor-size.c` sets a cursor over a small window under the pointer: `bitmap` (a game's
+own, from `CreateIconIndirect`, not DPI aware), `wait` (the hourglass, per-monitor DPI aware),
+`wait-unaware`, `file` (a `.cur` file with 32 and 64 pixel images, `LoadCursorFromFile`), `ani` (an
+animated cursor of two such frames) and `cache` (one hourglass over a window that isn't DPI aware,
+then over one that is). `tests/mac/nscursor-log.m` logs each `NSCursor` the process makes. With
+Hadron 0.3.3's runtime, and the same runtime with this patch's `winemac.so`, at 192 DPI unless said:
+
+| Case | Windows cursor | Window DPI | 0.3.3 | Patched |
+|---|---|---|---|---|
+| `bitmap` | 32×32 px, hot spot 5,9 | 96 | 32×32 points, 5,9 | 32×32 points, 5,9 |
+| `wait` | 64×64 px, hot spot 30,30 | 192 | 64×64 points, 30,30 | 32×32 points, 15,15 |
+| `wait-unaware` | 32×32 px, hot spot 15,15 | 96 | 32×32 points | 32×32 points |
+| `file` | 64×64 px, hot spot 10,18 | 192 | 64×64 points, 10,18 | 32×32 points, 5,9 |
+| `ani` | 64×64 px, hot spot 10,18 | 192 | 64×64 points | 32×32 points, 5,9 |
+| `cache`, first | 64×64 px | 96 | 64×64 points | 64×64 points |
+| `cache`, then | the same cursor | 192 | 64×64 points (cached) | 32×32 points, 15,15 |
+| `wait`, `file` at 96 DPI | 32×32 px | 96 | 32×32 points | 32×32 points |
+
+Over a window that isn't DPI aware, a 64-pixel cursor stays 64 points: Windows enlarges a program's
+cursors with its windows when it scales a program that isn't DPI aware, and 96 / DPI is 1 there.
+
+Only 192 DPI, the Retina display's own scale, matches Windows exactly. At 120 or 144 DPI a cursor
+still covers 96 / DPI points per pixel, so the hourglass Windows loads at 40 or 48 pixels shows at
+32 points, 64 display pixels, while the program's pixels are display pixels: relative to the
+program, the cursor is 1.6 or 1.33 times the size Windows shows it at. At Hadron's 96 DPI nothing
+changes.
+
+Cocoa applies Retina mode as it makes the `NSCursor`: the frames carry 96 / DPI, and without Retina
+mode a pixel is a point. When the mode changes, the cursor in use is made again. In Hadron the mode
+changes only when the Mac's main display changes its own mode (`check_retina_status`), never for a
+program's mode change, which Hadron emulates (Wine 0027). This wasn't measured: it would have
+changed the display mode of the Mac the tests ran on.
+
+A cursor set over none of the program's windows takes the DPI of the program's awareness: 96 for
+a program that isn't DPI aware, as on Windows, the system's for an aware one. win32u passes no
+window or the desktop window then; the desktop's DPI is the system's, whatever the program's. It
+is the process's awareness, not the thread's: win32u hands the driver a cursor while it handles a
+hardware message, with the thread made per-monitor aware for that. The cases above don't reach
+this: each sets its cursor over a window of its own.
+
+`WINEDEBUG=+cursor` gives the scale Cocoa applies: 1 without Retina mode. With `RetinaMode=n`
+the `wait` case's hourglass is 64×64 points, and the trace says 1 point per pixel (before, 0.5).
+
+`scripts/play` drops `STEAM_DYLD_INSERT_LIBRARIES` for a program (`HADRON_PROGRAM`), so the logger
+went in through a copy of `play` without that line. The same cases run with `play` as shipped, and
+`WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
+`cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
+script can't make itself active, so the cursor on screen can't be read from outside.)
