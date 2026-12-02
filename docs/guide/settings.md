@@ -110,8 +110,8 @@ a game misbehaves:
 
 ## Settings that are not variables
 
-**Retina mode** is a setting in each prefix's Windows registry, not an environment variable, so it
-cannot go in launch options or games.conf. See
+**Retina mode** and the **scaling** (192 DPI, 200%, by default) are settings in each prefix's
+Windows registry, not environment variables, so they cannot go in launch options or games.conf. See
 [Performance and display](./performance#retina-mode).
 
 ## For developers

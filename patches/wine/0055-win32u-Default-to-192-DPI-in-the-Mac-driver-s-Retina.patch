@@ -1,0 +1,71 @@
+From e511b8d724603460d502a0e1476d80fe527fb62b Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 1 Dec 2026 21:37:17 -0500
+Subject: [PATCH 55/56] win32u: Default to 192 DPI in the Mac driver's Retina
+ mode.
+
+In Retina mode a program sees a display at its backing pixels, two to a
+point: 3024x1964 for a MacBook Pro's built-in panel. Windows gives such a
+panel 200% scaling, 192 DPI. Wine still answered 96, so a program that
+sizes itself in pixels, an installer or a launcher, came out at half its
+size, and Wine never enlarged a program that isn't DPI aware.
+
+When the prefix sets no LogPixels, take 192 in Retina mode, read from the
+Mac driver's RetinaMode setting the way the driver reads it, for the
+whole prefix. LogPixels set by the user still wins, and RetinaMode=n
+keeps 96. A DPI-aware program now sees 192 DPI and the real pixels; one
+that isn't sees 96 DPI and a desktop of half the size, and its windows
+are enlarged 2x, as on Windows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/win32u/sysparams.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 26b8006a2a..2859a11141 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6010,6 +6010,26 @@ static char *get_app_compat_flags( const WCHAR *appname )
+     return compat_flags;
+ }
+ 
++#ifdef __APPLE__
++/* Whether the Mac driver runs in Retina mode: its RetinaMode setting, on unless it says
++ * otherwise. Read as the driver reads it, for the whole prefix and not per program. */
++static BOOL mac_retina_mode(void)
++{
++    char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[8 * sizeof(WCHAR)])];
++    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
++    const WCHAR *str = (const WCHAR *)value->Data;
++    BOOL ret = TRUE;
++    HKEY hkey;
++
++    if (!(hkey = reg_open_hkcu_key( "Software\\Wine\\Mac Driver" ))) return ret;
++    if (query_reg_ascii_value( hkey, "RetinaMode", value, sizeof(buffer) ) && value->Type == REG_SZ &&
++        value->DataLength >= sizeof(WCHAR))
++        ret = str[0] == 'y' || str[0] == 'Y' || str[0] == 't' || str[0] == 'T' || str[0] == '1';
++    NtClose( hkey );
++    return ret;
++}
++#endif
++
+ void sysparams_init(void)
+ {
+     WCHAR buffer[MAX_PATH+16], *p, *appname;
+@@ -6054,6 +6074,12 @@ void sysparams_init(void)
+     config_key = reg_create_ascii_key( NULL, config_keyA, 0, NULL );
+ 
+     get_dword_entry( (union sysparam_all_entry *)&entry_LOGPIXELS, 0, &system_dpi, 0 );
++#ifdef __APPLE__
++    /* In the Mac driver's Retina mode a display's pixels are its backing pixels, two to a
++     * point, so default to the scaling Windows gives such a panel: 200%. LogPixels set by
++     * the user still wins, and the mode is read as the Mac driver does, for the whole prefix. */
++    if (!system_dpi) system_dpi = mac_retina_mode() ? USER_DEFAULT_SCREEN_DPI * 2 : 0;
++#endif
+     if (!system_dpi)  /* check fallback key */
+     {
+         if ((hkey = reg_open_ascii_key( config_key, "Software\\Fonts" )))
+-- 
+2.54.0 (Apple Git-157)
+

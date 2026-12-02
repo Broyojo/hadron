@@ -3664,3 +3664,92 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Retina mode at 192 DPI, and a fullscreen game's pixels 1:1 (#85, issue #210)
+
+Since #45 a program sees a Retina display at its backing pixels (3024×1964 for a 14" MacBook Pro's
+panel), but Wine still answered 96 DPI. Windows gives such a panel 200%: a DPI-aware program reads
+192 DPI and sizes its interface for it, and one that isn't is drawn at 96 DPI and enlarged 2× by the
+system. At 96 DPI on real pixels, a program that sizes itself in pixels (Geode's installer, a
+launcher, Wine's own `notepad`) came out at half its size, and a windowed game that isn't DPI aware
+too.
+
+Wine has all of Windows' machinery: per-monitor DPI, DPI virtualization of window rects, mouse and
+surfaces, scaled window surfaces for GDI, and for Vulkan a swapchain at the program's size stretched
+by the driver (`VK_EXT_swapchain_maintenance1`, which KosmicKrisp has). Its DPI is `LogPixels`,
+Wine's version of Windows' Scale setting; with none set in the prefix it fell back to 96.
+
+Wine patch 0055 takes 192 in Retina mode when the prefix sets no `LogPixels`, reading the Mac
+driver's `RetinaMode` the way the driver does, for the whole prefix. `LogPixels` set by the user
+still wins and `RetinaMode=n` keeps 96. A prefix keeps `LogPixels` in two other places, neither the
+user's setting: `HKCU\Software\Wine\Fonts` (the DPI Wine's font cache was built at; it is rebuilt
+when the DPI changes) and the machine-wide fallback 96 from `wine.inf`, which 0055 reads after
+Retina mode. Steam game prefixes made by 0.4.1 have no `Control Panel\Desktop\LogPixels`, so they
+get 192 too.
+
+`tests/win/dpi-surface.c` sets the process's awareness, opens a captioned 800×500 window or a
+borderless one covering the monitor, fills it every frame through GDI, Direct3D 9 (Wine's), Direct3D
+11 (DXMT) or OpenGL (Zink), and prints what the program is told. Built-in display, Retina mode, no
+`LogPixels`, with 0055 and 0056:
+
+| Awareness | DPI (system, window) | Screen | Captioned 800×500 on the Mac | Borderless draws at |
+|---|---|---|---|---|
+| unaware | 96, 96 | 1512×982 | 784×522 points (2×) | 1512×982 (GDI, D3D9, D3D11, GL) |
+| system aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 |
+| per-monitor aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 (D3D9, D3D11, GL) |
+
+Before 0055 every row was the third one at 96 DPI. The display mode list is not scaled for any of
+them (`EnumDisplaySettings`: current and largest mode 3024×1964), as on Windows (SDL issue 16063
+reports a DPI-unaware process on Windows reading the monitor at 96 DPI and the desktop mode at full
+size).
+
+**A program that holds a mode it set.** A fullscreen game sets a display mode, and its Direct3D
+layer sizes the window to it. At 192 DPI that broke for a program that isn't DPI aware, because the
+monitor is reported at 96/192 of its size to it (`tests/win/d3d9fs.c`, `d3d11fs.c`, 32-bit D3D9 and
+64-bit D3D11, unaware):
+
+| Mode | Wine's D3D9 | DXMT | mtld3d |
+|---|---|---|---|
+| 1920×1080 | window 1920×1080, monitor 960×540 | window shrunk to 960×540 under a 1920×1080 picture | window 1920×1080, monitor 960×540 |
+| 3024×1964 | window 3024×1964, monitor 1512×982 | window 1512×982 under 3024×1964 | window 1512×982 under 3024×1964 |
+
+A window twice the monitor, or a picture twice the window: the game lays its menu out in a part of
+the frame and the mouse reaches half of it. mtld3d upstream found the same on any Wine prefix not at
+96 DPI and warns about it (athei/mtld3d#906, "Warn when Wine scales a DPI-unaware fullscreen game
+window"), naming the `HIGHDPIAWARE` compatibility layer as the remedy.
+
+Windows is reported to scale a monitor at 100% at a resolution other than its own (a comment in
+SDL's Windows backend, commit e72b3d8); what it does for an unaware program in fullscreen at the
+native resolution is not documented, and Microsoft's own high-DPI page calls virtualization
+insufficiently documented. Wine patch 0056 gives a program the mode's pixels 1:1 in both cases while
+it holds a mode it set with `CDS_FULLSCREEN`: the source records it (`Fullscreen` in its registry
+key) until the mode is given back, its monitor reports 96 DPI and carries `MONITOR_FLAG_UNSCALED`,
+and a window on it keeps its own DPI there (wineserver gives it its awareness's DPI and the scale to
+match) and maps to the mode's pixels unscaled (win32u), whatever its awareness: a system-aware
+program at 192 DPI is 1:1 as well. wineserver gives every top-level window its monitor's DPI again
+when the monitors change, not only when the window moves. The native-resolution case is our reading,
+not documented Windows behaviour.
+
+mtld3d left the display alone when the requested mode was already current, so Wine never learned
+that a game in fullscreen at 3024×1964 held it. mtld3d patch 0004 sets the mode once as a temporary
+change even then, remembers it, and gives it back on restore even when its size is the registry's;
+a later `Reset` or re-activation at the same mode still changes nothing. DXMT and Wine's D3D9 always
+set it.
+
+With 0055, 0056 and mtld3d 0004, every case above comes out with window, monitor and picture alike:
+1920×1080 and 3024×1964, for D3D9 (Wine's and mtld3d) and DXMT, unaware and system aware (the
+`~ HIGHDPIAWARE` layer). After the game leaves fullscreen the monitor is 1512×982 to the unaware
+program again.
+
+Open:
+
+- **Windows' exact behaviour** for an unaware program in fullscreen at the native resolution: no
+  Windows machine was available. 0056 follows the rule for other resolutions.
+- **Every display is 2×.** winemac's Retina mode doubles every display's points, so a monitor macOS
+  shows at one pixel per point gets twice its pixels and 192 DPI, and a scaled mode its backing
+  size rather than its panel's (issue #223). Each display at its panel's pixels and its own scale
+  (96 × panel pixels / points) needs winemac's single ×2 conversion made per display.
+- **A window that covers the screen** is 1482×962 points at 6,5 or 15,10 on the 1512×982 built-in
+  display (`tests/mac/window-id.swift`), with or without these patches; not yet looked into.
+- The pictures were not checked on screen: this session had no Screen Recording permission for
+  `screencapture -l`.
