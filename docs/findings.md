@@ -3741,6 +3741,21 @@ With 0055, 0056 and mtld3d 0004, every case above comes out with window, monitor
 `~ HIGHDPIAWARE` layer). After the game leaves fullscreen the monitor is 1512×982 to the unaware
 program again.
 
+Games from Steam on a runtime packaged from this branch, built-in display, BenQ RD280UG connected
+(2×, 3840×2560), each probed while running with `tests/win/window-report.c` (run in the game's
+prefix with the same Wine; it reports every top-level window's awareness, DPI and rectangles in
+real pixels, and each monitor's mode):
+
+| Game | Awareness | Its setting | Given |
+|---|---|---|---|
+| Geometry Dash (cocos2d, GLFW) | per-monitor | borderless at desktop size | 192 DPI, window 3024×1964 |
+| Teardown | per-monitor | fullscreen 1512×982 | mode held, monitor and window 1512×982, 96 DPI (unscaled) |
+| Portal 2 (mtld3d) | unaware | borderless 1512×982 | 96 DPI, window 1512×982 enlarged to 3024×1964 |
+| Five Nights at Freddy's | unaware | fullscreen 1280×720 | mode held, monitor and window 1280×720 |
+
+Subnautica did not start in that round (Steam's launch-option dialog, as before). The pictures, the
+menus' size and the mouse were not checked on screen.
+
 Open:
 
 - **Windows' exact behaviour** for an unaware program in fullscreen at the native resolution: no
