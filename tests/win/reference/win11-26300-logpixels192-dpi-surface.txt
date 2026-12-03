@@ -1,0 +1,27 @@
+== 192 unaware gdi window
+dpi: system 96, window 96; screen 1920x1080; monitor 1920x1080; current mode 3840x2160, largest mode 5120x2160
+window (92,69)-(908,608), client 800x500 at 100,100; draws at 800x500
+== 192 system gdi window
+dpi: system 192, window 192; screen 3840x2160; monitor 3840x2160; current mode 3840x2160, largest mode 5120x2160
+window (87,42)-(913,613), client 800x500 at 100,100; draws at 800x500
+== 192 permonitor gdi window
+dpi: system 192, window 192; screen 3840x2160; monitor 3840x2160; current mode 3840x2160, largest mode 5120x2160
+window (87,42)-(913,613), client 800x500 at 100,100; draws at 800x500
+== 192 unaware d3d9 cover
+dpi: system 96, window 96; screen 1920x1080; monitor 1920x1080; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(1920,1080), client 1920x1080 at 0,0; draws at 1920x1080
+== 192 permonitor d3d9 cover
+dpi: system 192, window 192; screen 3840x2160; monitor 3840x2160; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(3840,2160), client 3840x2160 at 0,0; draws at 3840x2160
+== 192 unaware d3d11 cover
+dpi: system 96, window 96; screen 1920x1080; monitor 1920x1080; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(1920,1080), client 1920x1080 at 0,0; draws at 1920x1080
+== 192 permonitor d3d11 cover
+dpi: system 192, window 192; screen 3840x2160; monitor 3840x2160; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(3840,2160), client 3840x2160 at 0,0; draws at 3840x2160
+== 192 unaware gl cover
+dpi: system 96, window 96; screen 1920x1080; monitor 1920x1080; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(1920,1080), client 1920x1080 at 0,0; draws at 1920x1080
+== 192 permonitor gl cover
+dpi: system 192, window 192; screen 3840x2160; monitor 3840x2160; current mode 3840x2160, largest mode 5120x2160
+window (0,0)-(3840,2160), client 3840x2160 at 0,0; draws at 3840x2160

@@ -28,11 +28,17 @@ size they would on a Windows laptop:
 - **Programs that don't**, many older games, launchers and installers, see a desktop of half the
   size (1512×982) and are enlarged 2× by Hadron, as Windows enlarges them: the right size, a little
   soft. Before 0.4.2 they came out half size, with tiny text.
-- **A game in fullscreen at a resolution it picks** gets exactly that resolution, up to the full
-  3024×1964, whether it supports high DPI or not.
+- **A game in exclusive fullscreen** (Direct3D 9, 10 or 11) gets exactly the resolution it picks,
+  up to the full 3024×1964. As on Windows, a game that doesn't support high DPI is treated as if
+  it did from then on, and Windows and Hadron remember that for later launches, so its windowed
+  and borderless modes then get the real pixels too.
+- **A resolution a game sets without Direct3D's fullscreen** (many OpenGL and older games) is
+  scaled for programs that don't support high DPI, as Windows scales it: 175% at 1920×1080, 150% at
+  1440×900, 100% at 1280×720 and below.
 
 So an older game is sharpest in its own **fullscreen** mode. In windowed or borderless mode at the
-desktop's size it draws at 1512×982 and is enlarged, as it would be on Windows at 200%.
+desktop's size it draws at 1512×982 and is enlarged, as it would be on Windows at 200%, until it
+has been fullscreen once.
 
 A game that draws at the full resolution draws four times as many pixels as at 1512×982, which can
 cost frame rate. To trade sharpness for speed:
@@ -44,10 +50,16 @@ cost frame rate. To trade sharpness for speed:
 
 ### Changing the scaling
 
-The scaling is Wine's `LogPixels` setting, Windows' **Scale** in Display settings: a DWORD under
-`HKEY_CURRENT_USER\Control Panel\Desktop` in a prefix's registry, 192 for 200%, 144 for 150%, 96
-for 100%. Hadron sets none, and Wine then takes 192 in Retina mode. Only change a prefix's
-registry while nothing is running in it.
+Hadron sets no scaling, and Wine then takes 200% in Retina mode with a scale of its own for each
+resolution, as Windows' **Scale** setting in Display settings does. Setting Wine's `LogPixels`, a
+DWORD under `HKEY_CURRENT_USER\Control Panel\Desktop` in a prefix's registry (192 for 200%, 144
+for 150%, 96 for 100%), is Windows' custom scaling: that scale for every resolution. Only change a
+prefix's registry while nothing is running in it.
+
+A game that has been in exclusive fullscreen is listed under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers` with
+the value `HIGHDPIAWARE`, by its full path, as on Windows. Deleting that value makes it start
+without high DPI support again, until its next exclusive fullscreen.
 
 ### Turning Retina mode off
 
