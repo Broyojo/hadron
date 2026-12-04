@@ -1,0 +1,255 @@
+From 1f270ea76767ea1fad16c78acf58f373e90fb5c3 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 20:01:10 -0500
+Subject: [PATCH] win32u: Give a window its monitor's new DPI when it next
+ moves, with WM_DPICHANGED.
+
+Measured on Windows 11 at 200%: when a display mode changes the monitor's
+DPI (168 in a 1920x1080 mode), the monitor and any new window have the new
+DPI at once, but an existing per-monitor aware window keeps the DPI it had
+until it is next moved or sized; it then gets WM_DPICHANGED with the new DPI
+and its rectangle. A program that sets 1920x1080 and then covers the screen
+with its window is told 168 at that move, and 192 when Windows sizes the
+window to the restored mode. Wine sent no WM_DPICHANGED, and its window DPI
+followed the monitor at once.
+
+Keep the window's monitor DPI, which its coordinates are kept in, as it is,
+and add the DPI its program was last given: wineserver sets it when the
+window is created, when its process becomes DPI aware, and when a top-level
+window is moved or sized, and GetDpiForWindow returns it. win32u sends
+WM_DPICHANGED to a per-monitor aware top-level window when a move changed it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/user32/win.c              |  2 +-
+ dlls/win32u/window.c           | 39 +++++++++++++++++++++++++++++++++-
+ include/ntuser.h               |  8 +++++++
+ include/wine/server_protocol.h |  3 ++-
+ server/protocol.def            |  1 +
+ server/window.c                | 26 ++++++++++++++++++++++-
+ 6 files changed, 75 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index bcf88ee21b..82adeef468 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -626,7 +626,7 @@ static LONG_PTR set_dialog_proc( HWND hwnd, LONG_PTR newval, BOOL ansi )
+  */
+ UINT WINAPI GetDpiForWindow( HWND hwnd )
+ {
+-    return NtUserGetDpiForWindow( hwnd );
++    return NtUserGetAppDpiForWindow( hwnd );
+ }
+ 
+ 
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 3a2ad979cc..37d41c6ba9 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -1266,6 +1266,29 @@ UINT get_dpi_for_window( HWND hwnd )
+     return NTUSER_DPI_CONTEXT_GET_DPI( context );
+ }
+ 
++/* the per-monitor DPI the window's program was last given, which on Windows follows a change of the
++ * monitor's DPI only when the window is next moved or sized */
++static UINT get_win_app_dpi( HWND hwnd )
++{
++    struct object_lock lock = OBJECT_LOCK_INIT;
++    const window_shm_t *window_shm = NULL;
++    NTSTATUS status;
++    UINT dpi = 0;
++
++    while ((status = get_shared_window( hwnd, &lock, &window_shm )) == STATUS_PENDING)
++        dpi = window_shm->app_dpi;
++    if (status) return 0;
++    return dpi;
++}
++
++/* what GetDpiForWindow gives the program */
++static UINT get_app_dpi_for_window( HWND hwnd )
++{
++    UINT context = get_window_dpi_awareness_context( hwnd );
++    if (NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( context )) return get_win_app_dpi( hwnd );
++    return NTUSER_DPI_CONTEXT_GET_DPI( context );
++}
++
+ /* see GetLastActivePopup */
+ static HWND get_last_active_popup( HWND hwnd )
+ {
+@@ -4135,7 +4158,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+     RECT valid_rects[2], surface_rect;
+     struct window_surface *surface;
+     struct window_rects old_rects, new_rects;
+-    UINT orig_flags, context;
++    UINT orig_flags, context, old_app_dpi, app_dpi;
+     BOOL ret = FALSE;
+ 
+     orig_flags = winpos->flags;
+@@ -4180,6 +4203,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+     }
+ 
+     context = set_thread_dpi_awareness_context( get_window_dpi_awareness_context( winpos->hwnd ));
++    old_app_dpi = get_win_app_dpi( winpos->hwnd );
+ 
+     if (!calc_winpos( winpos, &old_rects, &new_rects )) goto done;
+ 
+@@ -4268,6 +4292,16 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
+         NtUserNotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, winpos->hwnd, OBJID_WINDOW, 0 );
+ 
++    /* wineserver gave a top-level window its monitor's DPI as it moved: tell a per-monitor aware
++     * program, with the window's rectangle, as Windows does */
++    if ((app_dpi = get_win_app_dpi( winpos->hwnd )) != old_app_dpi && old_app_dpi &&
++        NTUSER_DPI_CONTEXT_IS_MONITOR_AWARE( get_window_dpi_awareness_context( winpos->hwnd )) &&
++        NtUserGetAncestor( winpos->hwnd, GA_PARENT ) == get_desktop_window())
++    {
++        RECT rect = new_rects.window;
++        send_message( winpos->hwnd, WM_DPICHANGED, MAKEWPARAM( app_dpi, app_dpi ), (LPARAM)&rect );
++    }
++
+     ret = TRUE;
+ done:
+     set_thread_dpi_awareness_context( context );
+@@ -6327,6 +6361,9 @@ ULONG_PTR WINAPI NtUserCallHwnd( HWND hwnd, DWORD code )
+     case NtUserCallHwnd_GetDpiForWindow:
+         return get_dpi_for_window( hwnd );
+ 
++    case NtUserCallHwnd_GetAppDpiForWindow:
++        return get_app_dpi_for_window( hwnd );
++
+     case NtUserCallHwnd_GetLastActivePopup:
+         return (ULONG_PTR)get_last_active_popup( hwnd );
+ 
+diff --git a/include/ntuser.h b/include/ntuser.h
+index d6b207ff6c..2109c85947 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1315,6 +1315,7 @@ enum
+     NtUserCallHwnd_IsWindowUnicode,
+     NtUserCallHwnd_IsWindowVisible,
+     NtUserCallHwnd_SetForegroundWindowInternal,
++    NtUserCallHwnd_GetAppDpiForWindow,
+     /* temporary exports */
+     NtUserGetFullWindowHandle,
+     NtUserIsCurrentProcessWindow,
+@@ -1341,6 +1342,13 @@ static inline UINT NtUserGetDpiForWindow( HWND hwnd )
+     return NtUserCallHwnd( hwnd, NtUserCallHwnd_GetDpiForWindow );
+ }
+ 
++/* the DPI GetDpiForWindow gives the program; NtUserGetDpiForWindow is the one the window's
++ * coordinates are kept in, which can differ until the window is next moved after a mode change */
++static inline UINT NtUserGetAppDpiForWindow( HWND hwnd )
++{
++    return NtUserCallHwnd( hwnd, NtUserCallHwnd_GetAppDpiForWindow );
++}
++
+ static inline HWND NtUserGetLastActivePopup( HWND hwnd )
+ {
+     return UlongToHandle( NtUserCallHwnd( hwnd, NtUserCallHwnd_GetLastActivePopup ));
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 98d73c3429..8c21538caf 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1091,6 +1091,7 @@ typedef volatile struct
+     unsigned int         fnid;
+     unsigned int         ansi;
+     unsigned int         dpi;
++    unsigned int         app_dpi;
+     struct ratio         scale;
+     data_size_t          private_size;
+     data_size_t          extra_size;
+@@ -7243,6 +7244,6 @@ union generic_reply
+     struct alpc_create_port_reply alpc_create_port_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 989
++#define SERVER_PROTOCOL_VERSION 990
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+index c0ed789e50..a727e8cd0d 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1107,6 +1107,7 @@ typedef volatile struct
+     unsigned int         fnid;             /* builtin class FNID, or 0 */
+     unsigned int         ansi;             /* window wndproc is ansi */
+     unsigned int         dpi;              /* effective DPI of the window monitor */
++    unsigned int         app_dpi;          /* DPI last given to the program for the window */
+     struct ratio         scale;            /* scale ratio of the window monitor */
+     data_size_t          private_size;     /* length of private extra bytes range */
+     data_size_t          extra_size;       /* size of the extra info */
+diff --git a/server/window.c b/server/window.c
+index 865a1fb706..a4476fc072 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -448,6 +448,7 @@ static void sync_parent_monitor_dpi( struct window *win )
+     {
+         shared->dpi         = win->parent->shared->dpi;
+         shared->scale       = win->parent->shared->scale;
++        shared->app_dpi     = win->parent->shared->app_dpi;
+     }
+     SHARED_WRITE_END;
+ 
+@@ -473,8 +474,25 @@ static void set_window_monitor_dpi( struct window *win )
+         sync_parent_monitor_dpi( child );
+ }
+ 
++/* give a window and its children the DPI that its program is told about (GetDpiForWindow,
++ * WM_DPICHANGED); on Windows a top-level window takes its monitor's new DPI when it is next moved or
++ * sized, or when its process becomes DPI aware, not when the monitor's DPI changes */
++static void set_window_app_dpi( struct window *win, unsigned int dpi )
++{
++    struct window *child;
++
++    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
++    {
++        shared->app_dpi = dpi;
++    }
++    SHARED_WRITE_END;
++
++    LIST_FOR_EACH_ENTRY( child, &win->children, struct window, entry )
++        set_window_app_dpi( child, dpi );
++}
++
+ /* the monitors changed: give every top-level window of the desktop its monitor's DPI again, as a
+- * display mode can have a DPI of its own */
++ * display mode can have a DPI of its own; what its program is told changes when it next moves */
+ void update_desktop_monitor_dpi( struct desktop *desktop )
+ {
+     struct window *win;
+@@ -774,6 +792,7 @@ static struct window *create_window( struct window *parent, struct window *owner
+         shared->private_size    = private_size;
+         shared->dpi             = dpi;
+         shared->scale           = scale;
++        shared->app_dpi         = dpi;
+         shared->extra_size      = extra_size;
+         memset( (void *)shared->extra, 0, extra_size );
+     }
+@@ -2357,6 +2376,7 @@ DECL_HANDLER(create_window)
+         {
+             shared->dpi         = parent->shared->dpi;
+             shared->scale       = parent->shared->scale;
++            shared->app_dpi     = parent->shared->app_dpi;
+         }
+     }
+     SHARED_WRITE_END;
+@@ -2883,6 +2903,9 @@ DECL_HANDLER(set_window_pos)
+     old_client = win->client_rect;
+     set_window_pos( win, previous, flags, &window_rect, &client_rect,
+                     &visible_rect, &surface_rect, &valid_rect );
++    if (is_toplevel( win ) && !is_desktop_window( win ) && (~flags & (SWP_NOMOVE | SWP_NOSIZE)) &&
++        win->shared->app_dpi != win->shared->dpi)
++        set_window_app_dpi( win, win->shared->dpi );
+     if (old_visible && is_visible( win ) && (memcmp( &old_client, &win->client_rect, sizeof(old_client) )
+         || memcmp( &old_window, &win->window_rect, sizeof(old_window) )))
+         update_cursor_pos( win->desktop );
+@@ -3459,4 +3482,5 @@ DECL_HANDLER(set_window_dpi_context)
+     SHARED_WRITE_END;
+     if (is_toplevel( win )) set_window_monitor_dpi( win );
+     else sync_parent_monitor_dpi( win );
++    set_window_app_dpi( win, win->shared->dpi );
+ }
+-- 
+2.54.0 (Apple Git-157)
+
