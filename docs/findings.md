@@ -3860,27 +3860,38 @@ they change the mode or the window. The same cases on Hadron, built-in display a
 
 The windowed and borderless matrix is unchanged.
 
+**A window's DPI follows its monitor's lazily on Windows** (`fs-awareness.c` with the monitor's
+DPI, a new window's and every `WM_DPICHANGED`; `win11-26300-permonitor200-fullscreen-window-dpi.txt`).
+A mode change sets the monitor's DPI at once (168 in 1920×1080, which a new window gets), but an
+existing per-monitor window keeps its DPI until it is next moved or sized, and then gets
+`WM_DPICHANGED` with the new one. A program already aware that sets 1920×1080 with
+`ChangeDisplaySettings` keeps 192 until it moves its window, then is told 168. D3D9 sizes its
+window before the mode changes, so its window keeps 192 throughout and is told nothing (64- and
+32-bit, five runs); DXGI tells its window 168 on entering and 192 on leaving. Direct3D 8 makes a
+program DPI aware and saves `HIGHDPIAWARE` as D3D9 does; DirectDraw's exclusive mode does neither.
+
+Wine sent no `WM_DPICHANGED` and gave every window its monitor's DPI at once. 0060 keeps the
+monitor DPI a window's coordinates are in as it was and adds the DPI its program was last given:
+wineserver sets it at creation, when the process becomes DPI aware and when a top-level window is
+moved or sized, `GetDpiForWindow` returns it, and win32u sends `WM_DPICHANGED` when a move changed
+it. mtld3d 0005 sizes the device window for the mode before setting it, as Windows' D3D9 does. That
+was not enough on a Mac: Cocoa pushed the window, at the top of the screen, below the menu bar
+(to 33 points), and the move after the mode change gave it 168. 0061 leaves a window that reaches
+only into the menu bar where the program put it, as Windows does, and hides the menu bar (and the
+Dock with it, as Cocoa requires) while such a window shows and the app is active; the menu bar
+comes back when the pointer reaches the top edge. With the three, Hadron gives the same answers as
+Windows for D3D9, the mode change and DirectDraw
+(`hadron-retina192-fullscreen-window-dpi.txt` has the run before them).
+
 Open:
 
 - A DXGI swapchain made fullscreen without `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` changed the mode
   on Windows (to 1920×1080, even for a 3840×2160 buffer); DXMT keeps the desktop mode. Not DPI;
   not yet understood.
-- **A window's DPI follows its monitor's lazily on Windows**
-  (`win11-26300-permonitor200-fullscreen-window-dpi.txt`, with the monitor's DPI, a new window's and
-  every `WM_DPICHANGED`). A mode change sets the monitor's DPI at once (168 in 1920×1080, which a new
-  window gets), but an existing per-monitor window keeps its DPI until it is next moved or sized,
-  and then gets `WM_DPICHANGED` with the new one. A program already aware that sets 1920×1080
-  with `ChangeDisplaySettings` keeps 192 until it moves its window, then is told 168; when the mode
-  is restored Windows resizes the window and tells it 192. D3D9 sizes its window before the mode
-  changes, so its window keeps 192 throughout and is told nothing (64- and 32-bit, five runs). DXGI
-  tells its window 168 on entering and 192 on leaving. A D3D8 window ends at 168 and stays there
-  after the release, without the message: not understood. One D3D9 run, made while the foreground
-  lock kept the window from the front, went to 168 as well. Wine sends no `WM_DPICHANGED` at all,
-  and Hadron's 0056 gives every window its monitor's DPI at once when the monitors change, so a
-  D3D9 window gets 168 there. Not yet run on Hadron with the new probe; following Windows means
-  moving the window's DPI at its next move or size, with the message, instead of at the change.
-- A titled window placed with its title bar under the menu bar is moved by macOS, and the program
-  sees it (Mac presentation, with the 15-point inset of screen-covering windows).
+- A D3D8 window in a 1920×1080 mode ends at 168 on Windows and stays there after the release,
+  without `WM_DPICHANGED`, where D3D9's keeps 192: not understood. Hadron's (wined3d) keeps 192.
+- When the mode is restored, Windows sizes a window that covered the screen to the restored screen
+  (and tells it 192); Hadron leaves it at the mode's size.
 - DirectDraw and Direct3D 8 measured on Windows (above); Wine's `d3d8` calls the new export (0059),
   `ddraw` rightly does not. Neither has been run on Hadron yet.
 - Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
