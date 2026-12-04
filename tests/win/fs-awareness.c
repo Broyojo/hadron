@@ -3,14 +3,16 @@
  * aware at 192 DPI by another process; this prints, from inside the program, its process, thread and
  * window awareness, the DPIs and the screen it is told about, before, while and after holding a mode.
  *
- * Usage: fs-awareness.exe <d3d9|dxgi|cds|cdsfull|none> <width> <height> [seconds] [unaware|system|gdiscaled]
+ * Usage: fs-awareness.exe <d3d9|d3d8|ddraw|dxgi|cds|cdsfull|none> <width> <height> [seconds] [unaware|system|gdiscaled|permonitor|permonitorv2]
  *   d3d9:     a D3D9 device in exclusive fullscreen at that size
+ *   d3d8:     the same with Direct3D 8
+ *   ddraw:    DirectDraw exclusive mode (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) and SetDisplayMode at that size
  *   dxgi:     a D3D11 swapchain made fullscreen with SetFullscreenState at that size
  *   none:     only the window, to see what a later launch starts as
  * The last argument sets that awareness explicitly first; without it the program is unaware by default.
  *   cds:      ChangeDisplaySettings to that size (flags 0), and a popup window covering the monitor
  *   cdsfull:  the same with CDS_FULLSCREEN, as Wine's D3D and games do
- * Build: x86_64-w64-mingw32-clang -O2 fs-awareness.c -o fs-awareness.exe -ld3d9 -ld3d11 -ldxgi -luser32 */
+ * Build: x86_64-w64-mingw32-clang -O2 fs-awareness.c fs-awareness-d3d8.c -o fs-awareness.exe -ld3d9 -lddraw -ld3d11 -ldxgi -luser32 -lshcore -ldxguid */
 #define _WIN32_WINNT 0x0A00
 #define COBJMACROS
 #include <stdio.h>
@@ -18,7 +20,27 @@
 #include <string.h>
 #include <windows.h>
 #include <d3d9.h>
+#include <ddraw.h>
 #include <d3d11.h>
+#include <shellscalingapi.h>
+
+HRESULT d3d8_create_fullscreen( HWND hwnd, UINT width, UINT height ); /* fs-awareness-d3d8.c */
+void d3d8_present(void);
+void d3d8_release(void);
+
+static WNDPROC static_proc;
+static char dpi_changes[256];
+
+/* Record each WM_DPICHANGED the window gets, with the new DPI and the rectangle Windows suggests. */
+static LRESULT CALLBACK subclass_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+{
+    if (msg == WM_DPICHANGED && strlen( dpi_changes ) < sizeof(dpi_changes) - 48)
+    {
+        RECT *r = (RECT *)lparam;
+        sprintf( dpi_changes + strlen( dpi_changes ), " %u:(%ld,%ld)-(%ld,%ld)", LOWORD(wparam), r->left, r->top, r->right, r->bottom );
+    }
+    return CallWindowProcA( static_proc, hwnd, msg, wparam, lparam );
+}
 
 static const char *awareness( DPI_AWARENESS_CONTEXT context )
 {
@@ -42,18 +64,28 @@ static void report( const char *when, HWND hwnd )
     EnumDisplaySettingsA( NULL, ENUM_CURRENT_SETTINGS, &mode );
     GetMonitorInfoA( MonitorFromPoint( (POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY ), &info );
     GetCursorPos( &cursor );
+    UINT mon_x = 0, mon_y = 0, new_dpi = 0;
+    HWND probe;
+
+    GetDpiForMonitor( MonitorFromPoint( (POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY ), MDT_EFFECTIVE_DPI, &mon_x, &mon_y );
+    if ((probe = CreateWindowA( "Static", "probe", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0 )))
+    {
+        new_dpi = GetDpiForWindow( probe );
+        DestroyWindow( probe );
+    }
     if (hwnd)
     {
         GetWindowRect( hwnd, &rect );
         GetClientRect( hwnd, &client );
     }
     printf( "%s: process %s, thread %s, window %s; dpi system %u window %u; screen %dx%d; monitor %ldx%ld; mode %lux%lu; "
-            "window (%ld,%ld)-(%ld,%ld) client %ldx%ld; cursor %ld,%ld\n",
+            "window (%ld,%ld)-(%ld,%ld) client %ldx%ld; cursor %ld,%ld; monitor dpi %u, new window dpi %u; WM_DPICHANGED%s\n",
             when, awareness( GetDpiAwarenessContextForProcess( GetCurrentProcess() ) ),
             awareness( GetThreadDpiAwarenessContext() ), hwnd ? awareness( GetWindowDpiAwarenessContext( hwnd ) ) : "-",
             GetDpiForSystem(), hwnd ? GetDpiForWindow( hwnd ) : 0, GetSystemMetrics( SM_CXSCREEN ), GetSystemMetrics( SM_CYSCREEN ),
             info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top, mode.dmPelsWidth,
-            mode.dmPelsHeight, rect.left, rect.top, rect.right, rect.bottom, client.right, client.bottom, cursor.x, cursor.y );
+            mode.dmPelsHeight, rect.left, rect.top, rect.right, rect.bottom, client.right, client.bottom, cursor.x, cursor.y,
+            mon_x, new_dpi, dpi_changes[0] ? dpi_changes : " none" );
     fflush( stdout );
 }
 
@@ -85,8 +117,11 @@ int main( int argc, char **argv )
     if (argc > 5 && !strcmp( argv[5], "unaware" )) SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_UNAWARE );
     if (argc > 5 && !strcmp( argv[5], "system" )) SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_SYSTEM_AWARE );
     if (argc > 5 && !strcmp( argv[5], "gdiscaled" )) SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED );
+    if (argc > 5 && !strcmp( argv[5], "permonitor" )) SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE );
+    if (argc > 5 && !strcmp( argv[5], "permonitorv2" )) SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 );
     report( "start", NULL );
     hwnd = CreateWindowA( "Static", "fs-awareness", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, 0, 0, 0, 0 );
+    static_proc = (WNDPROC)SetWindowLongPtrA( hwnd, GWLP_WNDPROC, (LONG_PTR)subclass_proc );
     pump( 300, NULL );
     report( "window created", hwnd );
 
@@ -110,6 +145,44 @@ int main( int argc, char **argv )
         IDirect3D9_Release( d3d );
         pump( 500, NULL );
         report( "device released", hwnd );
+    }
+    else if (!strcmp( how, "d3d8" ))
+    {
+        HRESULT hr = d3d8_create_fullscreen( hwnd, width, height );
+        printf( "CreateDevice %#lx\n", hr );
+        if (FAILED(hr)) return 1;
+        for (DWORD end = GetTickCount() + 500; GetTickCount() < end; Sleep( 16 ))
+        {
+            MSG msg;
+            while (PeekMessageA( &msg, 0, 0, 0, PM_REMOVE )) DispatchMessageA( &msg );
+            d3d8_present();
+        }
+        report( "fullscreen", hwnd );
+        pump( seconds * 1000, NULL );
+        report( "fullscreen, later", hwnd );
+        d3d8_release();
+        pump( 500, NULL );
+        report( "device released", hwnd );
+    }
+    else if (!strcmp( how, "ddraw" ))
+    {
+        IDirectDraw7 *ddraw;
+        HRESULT hr = DirectDrawCreateEx( NULL, (void **)&ddraw, &IID_IDirectDraw7, NULL );
+        printf( "DirectDrawCreateEx %#lx\n", hr );
+        if (FAILED(hr)) return 1;
+        hr = IDirectDraw7_SetCooperativeLevel( ddraw, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN );
+        printf( "SetCooperativeLevel %#lx\n", hr );
+        hr = IDirectDraw7_SetDisplayMode( ddraw, width, height, 32, 0, 0 );
+        printf( "SetDisplayMode %#lx\n", hr );
+        pump( 500, NULL );
+        report( "fullscreen", hwnd );
+        pump( seconds * 1000, NULL );
+        report( "fullscreen, later", hwnd );
+        IDirectDraw7_RestoreDisplayMode( ddraw );
+        IDirectDraw7_SetCooperativeLevel( ddraw, hwnd, DDSCL_NORMAL );
+        IDirectDraw7_Release( ddraw );
+        pump( 500, NULL );
+        report( "released", hwnd );
     }
     else if (!strcmp( how, "dxgi" ))
     {
