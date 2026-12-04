@@ -84,6 +84,55 @@ cat > "$APP/Contents/Info.plist" <<PLIST
                 <string>com.microsoft.windows-executable</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Windows installer, batch file or shortcut</string>
+            <key>CFBundleTypeIconSystemGenerated</key>
+            <integer>1</integer>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.microsoft.windows-installer</string>
+                <string>com.microsoft.windows-batch-file</string>
+                <string>com.microsoft.windows-shortcut</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.microsoft.windows-installer</string>
+            <key>UTTypeDescription</key>
+            <string>Windows Installer package</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>msi</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.microsoft.windows-batch-file</string>
+            <key>UTTypeDescription</key>
+            <string>Windows batch file</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.text</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>bat</string><string>cmd</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.microsoft.windows-shortcut</string>
+            <key>UTTypeDescription</key>
+            <string>Windows shortcut</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>lnk</string></array></dict>
+        </dict>
     </array>
     <key>CFBundleIconFile</key>
     <string>Hadron</string>

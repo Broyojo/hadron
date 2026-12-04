@@ -5,11 +5,17 @@ store's download, a tool. Steam is not needed for these.
 
 ## Ways to start a program
 
+Besides programs (`.exe`), Hadron opens what a double-click opens on Windows: an installer package
+(`.msi`), a batch file (`.bat`, `.cmd`) and a shortcut (`.lnk`). They open as Windows opens them,
+through the prefix's file associations: an `.msi` runs Windows Installer, a batch file runs in a
+console window, a shortcut starts its target. The ways below work for all of them.
+
 - **Open With:** right-click the `.exe` in Finder, choose **Open With**, then **Hadron**.
 - **Drop** the `.exe` on Hadron's icon.
 - **From Hadron's window:** choose **File → Open a Windows Program…** (⌘O), or the link **Open a
   Windows program that is not on Steam…**.
-- **From a terminal:** `hadron run program.exe [arguments]` ([the `hadron` command](./install#the-hadron-command)).
+- **From a terminal:** `hadron run program.exe [arguments]` ([the `hadron` command](./install#the-hadron-command)),
+  or `hadron run setup.msi`, `hadron run tool.bat`.
 
 Hadron does not make itself the app for `.exe` files. To open them with Hadron on a double-click,
 select one in Finder, choose **Get Info**, pick Hadron under **Open with**, and click **Change
