@@ -1,8 +1,8 @@
-From 919b748874ca04b85ceeb49c16d6484b74f89404 Mon Sep 17 00:00:00 2001
+From b7aca43263da4f91c69d954146d133e559d7f51a Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 3 Dec 2026 22:07:43 -0500
-Subject: [PATCH] ntdll: Make a copy-on-write page writable on its first write,
- as Windows does.
+Subject: [PATCH 64/64] ntdll: Make a copy-on-write page writable on its first
+ write, as Windows does.
 
 Windows reports a PAGE_WRITECOPY (or PAGE_EXECUTE_WRITECOPY) page as
 PAGE_READWRITE (PAGE_EXECUTE_READWRITE) once it has been written, in
@@ -29,14 +29,14 @@ Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
 ---
  dlls/ntdll/unix/server.c       |  1 +
  dlls/ntdll/unix/unix_private.h |  1 +
- dlls/ntdll/unix/virtual.c      | 75 ++++++++++++++++++++++++++++++++--
- 3 files changed, 74 insertions(+), 3 deletions(-)
+ dlls/ntdll/unix/virtual.c      | 92 ++++++++++++++++++++++++++++++++--
+ 3 files changed, 91 insertions(+), 3 deletions(-)
 
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
-index 606d024921..1a38ca6878 100644
+index 96fc9e774e..2f4c04c824 100644
 --- a/dlls/ntdll/unix/server.c
 +++ b/dlls/ntdll/unix/server.c
-@@ -1749,6 +1749,7 @@ void server_init_process_done(void)
+@@ -1752,6 +1752,7 @@ void server_init_process_done(void)
       * send exceptions to the debugger before the create process event that
       * is sent by init_process_done */
      signal_init_process( data->teb );
@@ -45,19 +45,19 @@ index 606d024921..1a38ca6878 100644
  
      /* Signal the parent process to continue */
 diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
-index b943b268d3..4740ee0b7c 100644
+index 1b5b629026..9671f128eb 100644
 --- a/dlls/ntdll/unix/unix_private.h
 +++ b/dlls/ntdll/unix/unix_private.h
-@@ -326,6 +326,7 @@ extern NTSTATUS virtual_clear_tls_index( ULONG index );
- extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, ULONG_PTR limit_high,
+@@ -327,6 +327,7 @@ extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_
                                              SIZE_T reserve_size, SIZE_T commit_size, BOOL guard_page );
  extern void virtual_map_user_shared_data(void);
+ extern void virtual_touch_for_write( void *addr, size_t size );
 +extern void virtual_track_writecopy(void);
  extern void virtual_init_user_shared_data(void);
  extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
  extern unsigned int virtual_locked_server_call( void *req_ptr );
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 49758175c9..cd3ee5c015 100644
+index 9e541fca84..25992549a4 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
 @@ -161,6 +161,7 @@ static const BYTE VIRTUAL_Win32Flags[16] =
@@ -139,7 +139,27 @@ index 49758175c9..cd3ee5c015 100644
  /***********************************************************************
   *           dump_view
   */
-@@ -3462,6 +3518,9 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+@@ -1317,6 +1373,19 @@ static inline BOOL is_write_watch_range( const void *addr, size_t size )
+ }
+ 
+ 
++/***********************************************************************
++ *           is_file_view_page
++ *
++ * Whether addr is in a mapped image or file, where copy-on-write pages are. virtual_mutex must
++ * be held.
++ */
++static BOOL is_file_view_page( const void *addr )
++{
++    struct file_view *view = find_view( addr, 0 );
++    return view && (view->protect & (SEC_IMAGE | SEC_FILE));
++}
++
++
+ /***********************************************************************
+  *           find_view_range
+  *
+@@ -3462,6 +3531,9 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
              IMAGE_BASE_RELOCATION *rel = (IMAGE_BASE_RELOCATION *)(ptr + dir->VirtualAddress);
              IMAGE_BASE_RELOCATION *end = (IMAGE_BASE_RELOCATION *)((char *)rel + dir->Size);
  
@@ -149,7 +169,7 @@ index 49758175c9..cd3ee5c015 100644
              while (rel && rel < end - 1 && rel->SizeOfBlock && rel->VirtualAddress < total_size)
                  rel = process_relocation_block( ptr + rel->VirtualAddress, rel, delta );
          }
-@@ -4940,6 +4999,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -4940,6 +5012,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
      ULONG_PTR err = rec->ExceptionInformation[0];
      void *addr = (void *)rec->ExceptionInformation[1];
      char *page = ROUND_ADDR( addr, host_page_mask );
@@ -157,7 +177,7 @@ index 49758175c9..cd3ee5c015 100644
      BYTE vprot;
  
      mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
-@@ -5007,10 +5067,16 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -5007,10 +5080,20 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
              mprotect_range( page, host_page_size, 0, VPROT_EXEC );
              ret = STATUS_SUCCESS;
          }
@@ -172,10 +192,14 @@ index 49758175c9..cd3ee5c015 100644
          {
 -            if ((vprot & VPROT_WRITEWATCH) || is_write_watch_range( page, 1 ))
 +            if ((vprot & VPROT_WRITEWATCH) || copied || is_write_watch_range( page, 1 ))
++                ret = STATUS_SUCCESS;
++            /* another thread's first write made the copy-on-write page writable while this
++               one waited for the mutex: its write goes through on Windows, so retry it */
++            else if (track_writecopy && (get_unix_prot( vprot ) & PROT_WRITE) && is_file_view_page( page ))
                  ret = STATUS_SUCCESS;
          }
      }
-@@ -5064,6 +5130,7 @@ static BOOL make_exception_frame_writable( char *base, size_t size )
+@@ -5064,6 +5147,7 @@ static BOOL make_exception_frame_writable( char *base, size_t size )
          if (vprot & VPROT_EXECMODE) set_page_vprot_bits( addr, host_page_size, 0, VPROT_EXECMODE );
  #endif
          if (vprot & VPROT_WRITEWATCH) set_page_vprot_bits( addr, host_page_size, 0, VPROT_WRITEWATCH );
@@ -183,7 +207,7 @@ index 49758175c9..cd3ee5c015 100644
          if (mprotect_range( addr, host_page_size, 0, 0 )) return FALSE;
          if (!(get_unix_prot( get_host_page_vprot( addr )) & PROT_WRITE)) return FALSE;
      }
-@@ -5151,9 +5218,11 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
+@@ -5151,9 +5235,11 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
      {
          BYTE vprot = get_host_page_vprot( addr + i );
          if (vprot & VPROT_WRITEWATCH) *has_write_watch = TRUE;
