@@ -3664,3 +3664,38 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Every launch waited 35 s for the Mac's own name over multicast DNS (fixed, #92, issue #238)
+
+On the mac-mini a game took about 47 s from Play to its process starting (Subnautica: window at
+85 s, title at 104 s). A `+timestamp,+service` trace of `wine cmd /c exit` against the game's
+prefix showed two gaps in wineboot: 35 s before `ProcessRunKeys RunServicesOnce`, and 10 s for the
+NDIS service, which wineboot gave up on ("receiving command result timed out", error 1053).
+`sample` of wineboot in the first gap: dnsapi → `getaddrinfo` → `mdns_addrinfo` →
+`_mdns_search_ex`, waiting in `kevent`.
+
+macOS names the computer `name.local`. wineboot's `create_computer_name_keys` resolves that name
+(`getaddrinfo` with `AI_CANONNAME | AI_DNS_ONLY`, which ws2_32 hands to dnsapi), and dnsapi's
+`get_hostinfo` resolved it again with the host's `getaddrinfo`. A `.local` name is resolved by
+multicast DNS, and macOS holds a program's multicast queries until the user answers the "find
+devices on local networks" prompt; the query waited out its 35 s timeout. The same lookup from
+Python on the mini took 0.01 s: Python has the permission, `wine` had not been asked. The NDIS
+timeout was the same wait in winedevice, which loads dnsapi; it went away with the fix.
+
+On Windows (the win11 VM, `hostprobe.exe`) `getaddrinfo` of the computer's own name answers in
+0 ms with its interfaces' addresses (link-local IPv6, then IPv4), and so do `getaddrinfo("")`,
+`DnsQuery` A and AAAA, and `gethostbyname`. Windows asks no server about its own name.
+
+**Change** (wine 0055, 0056): for a name in the `local` domain, dnsapi takes the addresses the
+default routes leave from (a connected UDP socket's source address; nothing is sent), and ws2_32's
+`getaddrinfo` lists the interfaces' addresses for the computer's own name, with or without
+`.local`, IPv6 first, each passed through `getaddrinfo` as a numeric host so service and hints
+apply as before. Other `.local` names still go to multicast DNS, as they should.
+
+**Measured** on the mini (scratch runtime, Subnautica from Steam): `wine cmd /c exit` 46 s → 3 s;
+`Subnautica.exe` started 2.4 s after Play (was 47 s), its window at 5.8 s (was 85 s), the title
+screen at about 13 s (was 104 s). `hostprobe.exe`: every own-name query 35 009 ms → 0 to 4 ms.
+
+**Open:** the local-network prompt itself still appears once a game touches the network (it
+showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
+prompt corresponds to. Measuring the remaining launch stages against Windows is next.
