@@ -3897,3 +3897,35 @@ Open:
 - Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
   Windows 11 the same entry, written by Windows or by hand, with or without `~`, starts the program
   per-monitor aware v1. Not yet compared on an older Windows.
+
+## A written copy-on-write page stayed PAGE_WRITECOPY, which stops Chromium's renderers (#87, issue #232)
+
+**Symptom.** Every renderer of the Battle.net launcher (CEF, Chrome 108, 32-bit) stopped on a
+breakpoint right after start. The reporter disassembled it: V8 freezes its flags with
+`VirtualProtect(page, 4096, PAGE_READONLY, &old)` on a page of `libcef.dll`'s `.data` it wrote, and
+breaks unless `old` is `PAGE_READWRITE`.
+
+**Measured** (`tests/win/writecopy-image.c`, `writecopy-file.c`; `win11-26300-writecopy.txt`):
+Windows reports a `PAGE_WRITECOPY` page, in an image's writable section or a `FILE_MAP_COPY` view,
+as `PAGE_READWRITE` once it has been written (`PAGE_EXECUTE_WRITECOPY` as `PAGE_EXECUTE_READWRITE`),
+in `VirtualQuery` and as `VirtualProtect`'s old protection; unwritten pages stay `PAGE_WRITECOPY`,
+page by page. A `ReadFile` into an unwritten page counts as a write. Hadron, and upstream Wine on
+every platform, reported `PAGE_WRITECOPY` for all of them: Wine maps copy-on-write pages writable
+and never sees the first write. Wine's kernel32 tests mark this `todo_wine`. It is not the 16 KiB
+host page the reporter suspected. Proton has no general fix either, only a switch that reports
+any copy-on-write page as written once `VirtualProtect` is called on it, and a GTA V special case.
+
+**Fix** (wine 0062): copy-on-write pages are mapped read-only, and the fault handler makes the
+faulting page writable and reports it as written from then on, as write watches already work; the
+kernel's writes into them (`read()`, `recvmsg()`, server replies) copy the pages first.
+Tracking starts once the signal handlers are installed (Wine writes into its own `ntdll.dll`'s
+data before that), and relocations write an image while it is temporarily writable instead of
+taking a fault per page. Hadron's output is now identical to Windows' (`hadron-writecopy.txt`).
+
+**Limits.** With host pages larger than Wine's, the first write to a host page would count for
+all its pages, as write watches do. A write by another process (`WriteProcessMemory`) leaves the
+page reported `PAGE_WRITECOPY`. Every first write to a copy-on-write page now costs a fault, as
+on Windows; not yet measured on a large game.
+
+**Open.** Point 2 of #232 (the GPU process presenting into another process's window) and point 3
+(Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate.

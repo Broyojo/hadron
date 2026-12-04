@@ -1,0 +1,49 @@
+# writecopy-image.exe (64-bit, then 32-bit) and writecopy-file.exe on Windows 11 26H2 (26300.9457)
+page  0 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  1 written query READWRITE VirtualProtect ok old READWRITE
+page  2 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  3 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  4 written query READWRITE VirtualProtect ok old READWRITE
+page  5 written query READWRITE VirtualProtect ok old READWRITE
+page  6 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  7 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  8 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  9 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 10 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 11 written query READWRITE VirtualProtect ok old READWRITE
+page 12 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 13 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 14 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 15 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  0 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  1 written query READWRITE VirtualProtect ok old READWRITE
+page  2 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  3 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  4 written query READWRITE VirtualProtect ok old READWRITE
+page  5 written query READWRITE VirtualProtect ok old READWRITE
+page  6 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  7 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  8 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page  9 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 10 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 11 written query READWRITE VirtualProtect ok old READWRITE
+page 12 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 13 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 14 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+page 15 clean   query WRITECOPY VirtualProtect ok old WRITECOPY
+WRITECOPY page 0 clean   query WRITECOPY
+WRITECOPY page 1 written query READWRITE
+WRITECOPY page 2 clean   query WRITECOPY
+WRITECOPY page 3 clean   query WRITECOPY
+WRITECOPY ReadFile into page 2: ok (16 bytes), query READWRITE
+WRITECOPY VirtualProtect written page: old READWRITE
+WRITECOPY VirtualProtect clean page: old WRITECOPY
+WRITECOPY file unchanged: yes
+EXECUTE_WRITECOPY page 0 clean   query EXECUTE_WRITECOPY
+EXECUTE_WRITECOPY page 1 written query EXECUTE_READWRITE
+EXECUTE_WRITECOPY page 2 clean   query EXECUTE_WRITECOPY
+EXECUTE_WRITECOPY page 3 clean   query EXECUTE_WRITECOPY
+EXECUTE_WRITECOPY ReadFile into page 2: ok (16 bytes), query EXECUTE_READWRITE
+EXECUTE_WRITECOPY VirtualProtect written page: old EXECUTE_READWRITE
+EXECUTE_WRITECOPY VirtualProtect clean page: old EXECUTE_WRITECOPY
+EXECUTE_WRITECOPY file unchanged: yes
