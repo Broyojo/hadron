@@ -1,0 +1,39 @@
+From 6904a4836df6d665ca035404661b8975e198c4af Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 01:37:13 -0500
+Subject: [PATCH] winemac.drv: Treat a drawn cursor or icon frame as
+ premultiplied alpha.
+
+create_cgimage_from_icon_bitmaps() draws the frame with DrawIconEx onto a
+cleared 32-bit buffer. For a frame with alpha, DrawIconEx alpha-blends the
+icon's premultiplied bitmap onto it, which leaves the colours premultiplied,
+but the buffer was given to Core Graphics as straight alpha
+(kCGImageAlphaFirst). Every partly transparent pixel of an alpha cursor or
+Dock icon came out darker: a white pixel at alpha 128 showed as grey, and
+soft cursor edges got a dark fringe. Declare it premultiplied.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/image.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/image.c b/dlls/winemac.drv/image.c
+index e9b07b2b76..4ae220d9e3 100644
+--- a/dlls/winemac.drv/image.c
++++ b/dlls/winemac.drv/image.c
+@@ -58,8 +58,10 @@ CGImageRef create_cgimage_from_icon_bitmaps(HDC hdc, HANDLE icon, HBITMAP hbmCol
+     for (i = 0, ptr = (DWORD*)color_bits; i < width * height; i++, ptr++)
+         if ((has_alpha = (*ptr & 0xff000000) != 0)) break;
+ 
++    /* DrawIconEx alpha-blends the frame onto the cleared buffer, which leaves its colours
++       premultiplied by alpha. */
+     if (has_alpha)
+-        alpha_format = kCGImageAlphaFirst;
++        alpha_format = kCGImageAlphaPremultipliedFirst;
+     else
+         alpha_format = kCGImageAlphaNoneSkipFirst;
+ 
+-- 
+2.54.0 (Apple Git-157)
+
