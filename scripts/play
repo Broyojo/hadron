@@ -220,7 +220,13 @@ fi
 # A game starts through hadron-steam.exe, Steam's stand-in; a program that is not on Steam
 # starts by itself, so that nothing tells it Steam is running.
 if [ -n "${HADRON_PROGRAM:-}" ]; then
-    set -- "$wine" "$winexe" "$@"
+    case "$(printf '%s' "$exe" | tr '[:upper:]' '[:lower:]')" in
+        *.exe|*.com) set -- "$wine" "$winexe" "$@" ;;
+        # Anything else (an installer's .msi, a .bat or .cmd, a shortcut's .lnk) opens as a
+        # double-click in Explorer opens it, through the prefix's file associations; start waits
+        # for what it started and returns its exit code.
+        *) set -- "$wine" start /wait /unix "$exe" "$@" ;;
+    esac
 else
     set -- "$wine" "$ROOT/dist/lib/wine/aarch64-windows/hadron-steam.exe" "$winexe" "$@"
 fi

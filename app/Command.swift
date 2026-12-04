@@ -16,7 +16,7 @@ func runCommand(_ arguments: [String]) -> Int32 {
         return Runtime.run("report", Array(arguments.dropFirst()), line: print)
     case "run":
         guard arguments.count >= 2 else {
-            FileHandle.standardError.write(Data("usage: hadron run <program.exe> [arguments...]\n".utf8))
+            FileHandle.standardError.write(Data("usage: hadron run <program.exe|.msi|.bat|.cmd|.lnk> [arguments...]\n".utf8))
             return 2
         }
         return Runtime.runAttached("program-run", Array(arguments.dropFirst()))
@@ -52,7 +52,8 @@ usage: hadron <command>
   uninstall   take Hadron out of Steam again
   status      say whether Steam is set up
   report      save a report file for a GitHub issue (optionally: hadron report <file.zip>)
-  run         run a Windows program that is not a Steam game: hadron run <program.exe> [arguments]
+  run         run a Windows program that is not a Steam game, or open an installer (.msi),
+              batch file (.bat, .cmd) or shortcut (.lnk): hadron run <file> [arguments]
   update      install the latest version of Hadron, if this is not it
   version     print Hadron's version
 

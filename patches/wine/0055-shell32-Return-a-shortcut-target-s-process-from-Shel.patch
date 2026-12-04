@@ -1,0 +1,204 @@
+From 5d9f89d147fda5f4e6ac4860257def7d92605db1 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 22:15:49 -0500
+Subject: [PATCH] shell32: Return a shortcut target's process from
+ ShellExecuteEx, as Windows does.
+
+On Windows, ShellExecuteEx with SEE_MASK_NOCLOSEPROCESS on a .lnk returns the
+target's process, so start /wait waits for it and returns its exit code.
+Wine opened shortcuts through the link's IContextMenu::InvokeCommand, which
+has no way to return a process, and returned none: start /wait came back at
+once with exit code 0.
+
+Open a shortcut with the open verb directly through the link object, with
+the caller's SHELLEXECUTEINFO, so that the process reaches the caller;
+InvokeCommand uses the same code.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/shell32/shell32_main.h |  1 +
+ dlls/shell32/shelllink.c    | 64 ++++++++++++++++++++++++-------------
+ dlls/shell32/shlexec.c      | 19 ++++++++++-
+ 3 files changed, 61 insertions(+), 23 deletions(-)
+
+diff --git a/dlls/shell32/shell32_main.h b/dlls/shell32/shell32_main.h
+index 299fc1978f..0ad6c1f988 100644
+--- a/dlls/shell32/shell32_main.h
++++ b/dlls/shell32/shell32_main.h
+@@ -118,6 +118,7 @@ HRESULT WINAPI ApplicationDocumentLists_Constructor(IUnknown *outer, REFIID riid
+ HRESULT WINAPI new_menu_create(IUnknown *outer, REFIID iid, void **out);
+ 
+ HRESULT IShellLink_ConstructFromFile(IUnknown * pUnkOuter, REFIID riid, LPCITEMIDLIST pidl, IUnknown **ppv);
++HRESULT shelllink_execute(IShellLinkW *link, SHELLEXECUTEINFOW *caller);
+ 
+ LPEXTRACTICONA	IExtractIconA_Constructor(LPCITEMIDLIST);
+ LPEXTRACTICONW	IExtractIconW_Constructor(LPCITEMIDLIST);
+diff --git a/dlls/shell32/shelllink.c b/dlls/shell32/shelllink.c
+index 61d0eaa9a4..7d216b4ed5 100644
+--- a/dlls/shell32/shelllink.c
++++ b/dlls/shell32/shelllink.c
+@@ -2446,27 +2446,18 @@ shelllink_get_msi_component_path( LPWSTR component )
+     return path;
+ }
+ 
+-static HRESULT WINAPI
+-ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
++/* Start the link's target. caller gives the parameters added to the link's own and the flags
++ * passed on; with SEE_MASK_NOCLOSEPROCESS it receives the target's process, as ShellExecuteEx on
++ * a shortcut returns it on Windows. */
++HRESULT shelllink_execute( IShellLinkW *iface, SHELLEXECUTEINFOW *caller )
+ {
+-    IShellLinkImpl *This = impl_from_IContextMenu(iface);
++    IShellLinkImpl *This = impl_from_IShellLinkW(iface);
+     SHELLEXECUTEINFOW sei;
+     HWND hwnd = NULL; /* FIXME: get using interface set from IObjectWithSite */
+     LPWSTR args = NULL;
+     LPWSTR path = NULL;
+     HRESULT r;
+ 
+-    TRACE("%p %p\n", This, lpici );
+-
+-    if ( lpici->cbSize < sizeof (CMINVOKECOMMANDINFO) )
+-        return E_INVALIDARG;
+-
+-    if ( lpici->lpVerb != MAKEINTRESOURCEA(This->iIdOpen) )
+-    {
+-        ERR("Unknown id %p != %d\n", lpici->lpVerb, This->iIdOpen );
+-        return E_INVALIDARG;
+-    }
+-
+     r = IShellLinkW_Resolve(&This->IShellLinkW_iface, hwnd, 0);
+     if ( FAILED( r ) )
+         return r;
+@@ -2480,31 +2471,29 @@ ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
+     else
+         path = wcsdup( This->sPath );
+ 
+-    if ( lpici->cbSize == sizeof (CMINVOKECOMMANDINFOEX) &&
+-         ( lpici->fMask & CMIC_MASK_UNICODE ) )
++    if ( This->sArgs || ( caller->lpParameters && caller->lpParameters[0] ) )
+     {
+-        LPCMINVOKECOMMANDINFOEX iciex = (LPCMINVOKECOMMANDINFOEX) lpici;
+         DWORD len = 2;
+ 
+         if ( This->sArgs )
+             len += lstrlenW( This->sArgs );
+-        if ( iciex->lpParametersW )
+-            len += lstrlenW( iciex->lpParametersW );
++        if ( caller->lpParameters )
++            len += lstrlenW( caller->lpParameters );
+ 
+         args = malloc( len * sizeof(WCHAR) );
+         args[0] = 0;
+         if ( This->sArgs )
+             lstrcatW( args, This->sArgs );
+-        if ( iciex->lpParametersW && iciex->lpParametersW[0] )
++        if ( caller->lpParameters && caller->lpParameters[0] )
+         {
+             lstrcatW( args, L" " );
+-            lstrcatW( args, iciex->lpParametersW );
++            lstrcatW( args, caller->lpParameters );
+         }
+     }
+ 
+     memset( &sei, 0, sizeof sei );
+     sei.cbSize = sizeof sei;
+-    sei.fMask = SEE_MASK_UNICODE | (lpici->fMask & (SEE_MASK_NOASYNC|SEE_MASK_NO_CONSOLE|SEE_MASK_ASYNCOK|SEE_MASK_FLAG_NO_UI));
++    sei.fMask = SEE_MASK_UNICODE | (caller->fMask & (SEE_MASK_NOASYNC|SEE_MASK_NO_CONSOLE|SEE_MASK_ASYNCOK|SEE_MASK_FLAG_NO_UI|SEE_MASK_NOCLOSEPROCESS));
+     sei.lpFile = path;
+     sei.nShow = This->iShowCmd;
+     sei.lpIDList = This->pPidl;
+@@ -2513,7 +2502,12 @@ ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
+     sei.lpVerb = L"Open";
+ 
+     if( ShellExecuteExW( &sei ) )
++    {
+         r = S_OK;
++        caller->hInstApp = sei.hInstApp;
++        if ( caller->fMask & SEE_MASK_NOCLOSEPROCESS )
++            caller->hProcess = sei.hProcess;
++    }
+     else
+         r = E_FAIL;
+ 
+@@ -2523,6 +2517,32 @@ ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
+     return r;
+ }
+ 
++static HRESULT WINAPI
++ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
++{
++    IShellLinkImpl *This = impl_from_IContextMenu(iface);
++    SHELLEXECUTEINFOW sei;
++
++    TRACE("%p %p\n", This, lpici );
++
++    if ( lpici->cbSize < sizeof (CMINVOKECOMMANDINFO) )
++        return E_INVALIDARG;
++
++    if ( lpici->lpVerb != MAKEINTRESOURCEA(This->iIdOpen) )
++    {
++        ERR("Unknown id %p != %d\n", lpici->lpVerb, This->iIdOpen );
++        return E_INVALIDARG;
++    }
++
++    memset( &sei, 0, sizeof sei );
++    sei.fMask = lpici->fMask & (SEE_MASK_NOASYNC|SEE_MASK_NO_CONSOLE|SEE_MASK_ASYNCOK|SEE_MASK_FLAG_NO_UI);
++    if ( lpici->cbSize == sizeof (CMINVOKECOMMANDINFOEX) &&
++         ( lpici->fMask & CMIC_MASK_UNICODE ) )
++        sei.lpParameters = ((LPCMINVOKECOMMANDINFOEX) lpici)->lpParametersW;
++
++    return shelllink_execute( &This->IShellLinkW_iface, &sei );
++}
++
+ static HRESULT WINAPI
+ ShellLink_GetCommandString( IContextMenu* iface, UINT_PTR idCmd, UINT uType,
+                             UINT* pwReserved, LPSTR pszName, UINT cchMax )
+diff --git a/dlls/shell32/shlexec.c b/dlls/shell32/shlexec.c
+index d2a6d5700d..6f030e089c 100644
+--- a/dlls/shell32/shlexec.c
++++ b/dlls/shell32/shlexec.c
+@@ -1376,6 +1376,21 @@ static HRESULT shellex_load_object_and_run( HKEY hkey, LPCGUID guid, LPSHELLEXEC
+ 
+     IObjectWithSite_SetSite( ows, NULL );
+ 
++    /* A shortcut opens its target directly, so that the caller gets the target's process (the
++       context menu's InvokeCommand can't return it). */
++    if ( IsEqualGUID( guid, &CLSID_ShellLink ) && ( !sei->lpVerb || !wcsicmp( sei->lpVerb, L"open" ) ) )
++    {
++        IShellLinkW *link;
++
++        r = IShellExtInit_QueryInterface( obj, &IID_IShellLinkW, (void **)&link );
++        if ( SUCCEEDED( r ) )
++        {
++            r = shelllink_execute( link, sei );
++            IShellLinkW_Release( link );
++            goto end;
++        }
++    }
++
+     r = shellex_run_context_menu_default( obj, sei );
+ 
+ end:
+@@ -1664,7 +1679,7 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
+             ((sei_tmp.fMask & SEE_MASK_CLASSALL) == SEE_MASK_CLASSNAME) ?
+                 debugstr_w(sei_tmp.lpClass) : "not used");
+ 
+-    sei->hProcess = NULL;
++    sei->hProcess = sei_tmp.hProcess = NULL;
+ 
+     /* make copies of all path/command strings */
+     if (!sei_tmp.lpFile)
+@@ -1779,6 +1794,8 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
+     if ( ERROR_SUCCESS == ShellExecute_FromContextMenu( &sei_tmp ) )
+     {
+         sei->hInstApp = (HINSTANCE) 33;
++        if (sei->fMask & SEE_MASK_NOCLOSEPROCESS)
++            sei->hProcess = sei_tmp.hProcess;
+         free(wszApplicationName);
+         if (wszParameters != parametersBuffer)
+             free(wszParameters);
+-- 
+2.54.0 (Apple Git-157)
+

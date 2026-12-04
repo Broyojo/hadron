@@ -1,0 +1,15 @@
+# A shortcut (mklnk.exe t.lnk C:\windows\system32\cmd.exe "/c ping -n 4 127.0.0.1 >nul & exit 5")
+# opened with shellexecute-wait.exe t.lnk, then with cmd's start /wait t.lnk.
+
+## Windows 11 26H2 (26300.9457)
+hProcess returned, waited 3125 ms, exit code 5
+start /wait errorlevel 5
+
+## Hadron before wine 0055 (Wine 11.23)
+hProcess NULL, waited 0 ms, exit code 12345
+start /wait /unix t.lnk: exit 0 after 1 s; the target ran on
+
+## Hadron with wine 0055, 64- and 32-bit
+hProcess returned, waited 3533 ms, exit code 5
+hProcess returned, waited 3645 ms, exit code 5
+start /wait /unix t.lnk: exit 5 after 4 s
