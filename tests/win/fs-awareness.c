@@ -125,7 +125,43 @@ int main( int argc, char **argv )
     pump( 300, NULL );
     report( "window created", hwnd );
 
-    if (!strcmp( how, "d3d9" ))
+    if (!strcmp( how, "d3d9reset" ))
+    {
+        /* As a game's video menu does: fullscreen at width x height, Reset to a second fullscreen
+           mode (arguments 6 and 7), then Reset to windowed with a back buffer of arguments 8 and 9;
+           the program itself does not move or size its window. */
+        UINT width2 = argc > 7 ? atoi( argv[6] ) : 1920, height2 = argc > 7 ? atoi( argv[7] ) : 1080;
+        UINT width3 = argc > 9 ? atoi( argv[8] ) : 1280, height3 = argc > 9 ? atoi( argv[9] ) : 720;
+        IDirect3D9 *d3d = Direct3DCreate9( D3D_SDK_VERSION );
+        D3DPRESENT_PARAMETERS pp = {.BackBufferWidth = width, .BackBufferHeight = height, .BackBufferFormat = D3DFMT_X8R8G8B8,
+                                    .BackBufferCount = 1, .SwapEffect = D3DSWAPEFFECT_DISCARD, .hDeviceWindow = hwnd,
+                                    .Windowed = FALSE, .PresentationInterval = D3DPRESENT_INTERVAL_DEFAULT};
+        IDirect3DDevice9 *device;
+        HRESULT hr = IDirect3D9_CreateDevice( d3d, D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, hwnd,
+                                              D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device );
+        printf( "CreateDevice %#lx\n", hr );
+        if (FAILED(hr)) return 1;
+        pump( seconds * 1000, device );
+        report( "fullscreen", hwnd );
+        pp.BackBufferWidth = width2;
+        pp.BackBufferHeight = height2;
+        hr = IDirect3DDevice9_Reset( device, &pp );
+        printf( "Reset fullscreen %ux%u %#lx\n", width2, height2, hr );
+        pump( seconds * 1000, device );
+        report( "second mode", hwnd );
+        pp.BackBufferWidth = width3;
+        pp.BackBufferHeight = height3;
+        pp.Windowed = TRUE;
+        hr = IDirect3DDevice9_Reset( device, &pp );
+        printf( "Reset windowed %ux%u %#lx\n", width3, height3, hr );
+        pump( seconds * 1000, device );
+        report( "windowed", hwnd );
+        IDirect3DDevice9_Release( device );
+        IDirect3D9_Release( d3d );
+        pump( 500, NULL );
+        report( "device released", hwnd );
+    }
+    else if (!strcmp( how, "d3d9" ))
     {
         IDirect3D9 *d3d = Direct3DCreate9( D3D_SDK_VERSION );
         D3DPRESENT_PARAMETERS pp = {.BackBufferWidth = width, .BackBufferHeight = height, .BackBufferFormat = D3DFMT_X8R8G8B8,
