@@ -3796,6 +3796,8 @@ a fresh copy of the program, compatibility entries cleared first):
 |---|---|---|
 | D3D9 `CreateDevice` with `Windowed = FALSE`, any size, the native one too | process, thread and existing windows turn per-monitor aware at the call; 192 DPI; stays aware after the device is released | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`: `<exe path> = HIGHDPIAWARE` |
 | DXGI `SetFullscreenState(TRUE)` (creating the swapchain changes nothing) | the same, at that call | the same |
+| D3D8 `CreateDevice` with `Windowed = FALSE` (32-bit; `d3d8.dll` has no 64-bit build) | the same as D3D9 | the same |
+| DirectDraw `SetCooperativeLevel(DDSCL_EXCLUSIVE \| DDSCL_FULLSCREEN)` and `SetDisplayMode` | stays unaware; the mode is virtualized | nothing |
 | `ChangeDisplaySettings`, with or without `CDS_FULLSCREEN` | stays unaware; the mode is virtualized | nothing |
 
 Only a program that never set an awareness is switched, and to per-monitor aware version 1 (not v2).
@@ -3836,14 +3838,14 @@ program asking for its client area at 100,100 gets it at 100,130 on Hadron: `Adj
 right (window top at 44), but macOS moves a titled window whose title bar would be under the menu bar,
 and the program sees the move. Asked for at 100,400 it lands there.
 
-Wine patches 0056 to 0058 and mtld3d and DXMT patches follow this, replacing #85's 0056 and mtld3d's
+Wine patches 0056 to 0059 and mtld3d and DXMT patches follow this, replacing #85's 0056 and mtld3d's
 0004: win32u gives each mode its own DPI when the user has not set `LogPixels` (with `LogPixels`,
 Windows' custom scaling, every mode keeps it), looks the `Layers` entry up by full path before the
 file name and makes `HIGHDPIAWARE` per-monitor aware, and a new `user32.__wine_enter_exclusive_fullscreen`
 does what Windows does on entering exclusive fullscreen: it writes the entry and, for a program that
 never set an awareness, makes the process per-monitor aware and gives its existing windows that
 context (a new wineserver request, `set_window_dpi_context`), with their rectangles' numbers as
-before. Wine's D3D9 (device created or reset fullscreen) and DXGI (`SetFullscreenState`, a swapchain
+before. Wine's D3D9 and D3D8 (device created or reset fullscreen) and DXGI (`SetFullscreenState`, a swapchain
 created fullscreen), mtld3d (`fullscreen::enter`) and DXMT (`EnterFullscreenMode`) call it before
 they change the mode or the window. The same cases on Hadron, built-in display at 3024×1964, no
 `LogPixels`:
@@ -3863,12 +3865,24 @@ Open:
 - A DXGI swapchain made fullscreen without `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` changed the mode
   on Windows (to 1920×1080, even for a 3840×2160 buffer); DXMT keeps the desktop mode. Not DPI;
   not yet understood.
-- In a 1920×1080 mode Windows gives a D3D9 fullscreen window DPI 192 and a DXGI one 168; Hadron
-  gives both 168.
+- **A window's DPI follows its monitor's lazily on Windows**
+  (`win11-26300-permonitor200-fullscreen-window-dpi.txt`, with the monitor's DPI, a new window's and
+  every `WM_DPICHANGED`). A mode change sets the monitor's DPI at once (168 in 1920×1080, which a new
+  window gets), but an existing per-monitor window keeps its DPI until it is next moved or sized,
+  and then gets `WM_DPICHANGED` with the new one. A program already aware that sets 1920×1080
+  with `ChangeDisplaySettings` keeps 192 until it moves its window, then is told 168; when the mode
+  is restored Windows resizes the window and tells it 192. D3D9 sizes its window before the mode
+  changes, so its window keeps 192 throughout and is told nothing (64- and 32-bit, five runs). DXGI
+  tells its window 168 on entering and 192 on leaving. A D3D8 window ends at 168 and stays there
+  after the release, without the message: not understood. One D3D9 run, made while the foreground
+  lock kept the window from the front, went to 168 as well. Wine sends no `WM_DPICHANGED` at all,
+  and Hadron's 0056 gives every window its monitor's DPI at once when the monitors change, so a
+  D3D9 window gets 168 there. Not yet run on Hadron with the new probe; following Windows means
+  moving the window's DPI at its next move or size, with the message, instead of at the change.
 - A titled window placed with its title bar under the menu bar is moved by macOS, and the program
   sees it (Mac presentation, with the 15-point inset of screen-covering windows).
-- DirectDraw and Direct3D 8 exclusive fullscreen not measured; Wine's `ddraw` and `d3d8` do not call
-  the new export.
+- DirectDraw and Direct3D 8 measured on Windows (above); Wine's `d3d8` calls the new export (0059),
+  `ddraw` rightly does not. Neither has been run on Hadron yet.
 - Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
   Windows 11 the same entry, written by Windows or by hand, with or without `~`, starts the program
   per-monitor aware v1. Not yet compared on an older Windows.
