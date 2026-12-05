@@ -3664,3 +3664,30 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Wine's 16-bit OpenGL pixel formats could not be drawn to (fixed, #93)
+
+Half-Life's log showed `color_format_from_pfd Unsupported format type 8235 bits 5/6/5/0` and
+`create_framebuffer glCheckFramebufferStatus returned 0x8cd6` twice at every start. Wine lists 18
+window pixel formats of 5/6/5 bits, made from the host's OpenGL configurations, but its framebuffer
+surfaces (win32u's `create_framebuffer`) had no colour format for them: the colour attachment was
+made with `GL_NONE`, the framebuffer stayed incomplete, and every clear, draw and read on such a
+window failed with `GL_INVALID_FRAMEBUFFER_OPERATION`. Upstream Wine (checked 2026-12-04) has the
+same gap.
+
+Wine patch 0055 gives 5/6/5 `GL_RGB565` and 5/5/5/1 `GL_RGB5_A1`, both formats every GL 4 driver
+must render to; Vulkan requires 5/6/5 as a colour attachment, so Zink has it. No format Hadron lists
+is 5/5/5/1, so that line is untested here.
+
+`tests/win/gl16.c` makes a context on every 16-bit window format, clears to magenta and reads the
+buffer back (the back buffer, or the front one for single-buffered formats). On the mac-mini with
+the 0.4.1 test build (932d0f8), 32- and 64-bit alike: 0 of 18 formats right before (read 0,0,0,
+error 0x506), 18 of 18 with this patch's `win32u.so`. Half-Life sets a 5/6/5 format only on two
+windows it makes while starting; its game window uses 8/8/8/8 with or without the patch, and the
+two errors are gone with it.
+
+Open: Windows lists no such formats. A Windows 11 VM with a GTX 1060 (NVIDIA driver, 32-bit
+desktop) lists 220 pixel formats and no 16-bit window format; a VM without a GPU lists 36 software
+formats, none 16-bit either. So a game that asks `ChoosePixelFormat` for 16 bits gets a 32-bit
+format there and can get 5/6/5 under Wine, and would then draw in 16-bit colour. Half-Life doesn't
+(above). Whether Wine should list them is a question for its format list, not for this patch.

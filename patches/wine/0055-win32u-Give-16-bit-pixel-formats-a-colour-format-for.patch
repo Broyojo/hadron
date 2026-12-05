@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 19:33:35 -0500
+Subject: [PATCH] win32u: Give 16-bit pixel formats a colour format for their
+ framebuffer surfaces.
+
+Half-Life chooses a 5/6/5 format first. color_format_from_pfd() had no
+format for it, so the surface's colour attachment was created with
+GL_NONE and the framebuffer stayed incomplete: every clear and draw to
+it failed with GL_INVALID_FRAMEBUFFER_OPERATION.
+---
+ dlls/win32u/opengl.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
+index 10682863a6..798c2b2142 100644
+--- a/dlls/win32u/opengl.c
++++ b/dlls/win32u/opengl.c
+@@ -731,6 +731,12 @@ static GLenum color_format_from_pfd( const struct wgl_pixel_format *desc, BOOL s
+         if (desc->pfd.cBlueBits == 10 && desc->pfd.cGreenBits == 10 &&
+             desc->pfd.cRedBits == 10 && desc->pfd.cAlphaBits == 2)
+             return GL_RGB10_A2;
++        if (desc->pfd.cBlueBits == 5 && desc->pfd.cGreenBits == 6 &&
++            desc->pfd.cRedBits == 5 && !desc->pfd.cAlphaBits)
++            return GL_RGB565;
++        if (desc->pfd.cBlueBits == 5 && desc->pfd.cGreenBits == 5 &&
++            desc->pfd.cRedBits == 5 && desc->pfd.cAlphaBits == 1)
++            return GL_RGB5_A1;
+         if (desc->pfd.cAlphaBits == 32) return GL_RGBA32UI;
+         if (desc->pfd.cAlphaBits == 16) return GL_RGBA16;
+         if (desc->pfd.cAlphaBits == 8) return srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
