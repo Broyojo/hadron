@@ -75,8 +75,9 @@ int main( int argc, char **argv )
         if (pfd.iPixelType != PFD_TYPE_RGBA || pfd.cColorBits != 16) continue;
         tried++;
         r = try_format( wc.hInstance, i, &pfd );
-        if (r > 0) good++; else if (r < 0) bad++;
+        if (r > 0) good++; else bad++;
     }
-    printf( "%d formats, %d 16-bit window formats: %d ok, %d wrong\n", count, tried, good, bad );
+    /* A format that makes no context counts as wrong: the test exercises nothing on it. */
+    printf( "%d formats, %d 16-bit window formats: %d ok, %d wrong or unusable\n", count, tried, good, bad );
     return bad ? 1 : 0;
 }
