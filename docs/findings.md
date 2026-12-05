@@ -3664,3 +3664,49 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Small strips of 8- or 16-bit indices from client memory ran 37 times slower (fixed, #96, issue #231)
+
+Z (275530), a fixed-function OpenGL game, ran at about 2 fps on Zink (#231). Its reporter found
+the pattern: about 2,700 draws a frame, each a 4-index `GL_TRIANGLE_STRIP` of `GL_UNSIGNED_SHORT`
+indices from client memory, and on Zink's driver thread KosmicKrisp ending the render encoder, running
+a compute pass and starting a new render encoder around each one.
+
+**Cause.** Metal has no 8-bit indices and always restarts a strip of 16-bit indices at 0xFFFF. With
+primitive restart off, 0xFFFF is an ordinary vertex, so KosmicKrisp rewrites such indices into 32-bit
+ones on the GPU (`requires_unroll_index_promotion` in `kk_cmd_draw.c`): for 8-bit indices of every
+topology, and for 16-bit ones of line strips, triangle strips and fans. That costs a compute pass, and
+the render pass is split around it, for every draw. OpenGL without `GL_PRIMITIVE_RESTART` is exactly
+that case.
+
+`tests/win/gl-strip-draws.c` draws Z's pattern (2,700 textured 4-index strips a frame, client arrays)
+on the mini:
+
+| Indices | Before | Mesa 0080 |
+| --- | ---: | ---: |
+| `GL_UNSIGNED_INT` | 820 fps | 818 fps |
+| `GL_UNSIGNED_SHORT` | 22 fps | 797 fps |
+| `GL_UNSIGNED_BYTE` | 23 fps | 792 fps |
+
+**Fix, Mesa 0080.** Indices from client memory are copied on the CPU before any driver sees them, by
+glthread (the usual path, Z's and the test's) or by the threaded context. A new cap,
+`widen_unrestarted_user_indices`, has them widened to 32 bits as they are copied when restart is off
+and KosmicKrisp would otherwise rewrite them. A 32-bit index draws the same vertex, so only the cost
+changes. Zink sets the cap for KosmicKrisp only. Indices in a buffer object can't be widened that way
+and still take KosmicKrisp's rewrite.
+
+**Checked.** `tests/win/gl-index-widths.c` draws strips, fans, triangles and line strips through
+vertex 0xFF or 0xFFFF with restart off, from client memory and from a buffer object; every case draws
+on both runtimes. The dEQP GLES 2, 3 and 3.1 suites, the stock runtime against one with only this
+library changed, on the mini (`~/hadron-probes/cts`, a copy of `build/gl-cts` pointed at a runtime with
+`DYLD_LIBRARY_PATH`): the same tests pass, warn and skip in each pair (GLES 2 14,312 pass, GLES 3
+42,494, GLES 3.1 35,078), GLES 3 also with `mesa_glthread=true` and `false`. Z itself was not run.
+
+**Open: KosmicKrisp's rewrite path grows memory without bound.** With 16-bit strips and restart off
+(before 0080, or from a buffer object), the test's footprint grew by about 1.7 GB a second, 6.3 GB of
+it `IOAccelerator (graphics)` in about 280,000 regions after 4 s, roughly one per draw, and it kept
+growing after the program stopped drawing and called `glFinish`. With 32-bit indices it stays at
+290 MB. A checkout runtime's watchdog stopped the test at 8.4 GB. The pool allocator suballocates
+128 KB blocks and the heap the rewritten indices go to is the device's own, so neither explains a
+region per draw; the encoders are made in autorelease pools. Next step: allocation tracing
+(Instruments' Metal resource allocations) on `gl-strip-draws.exe 300 3 - ushort 8`.

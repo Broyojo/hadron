@@ -1,0 +1,314 @@
+From ff43c667ac5592dca21d1f0f2e84c525aa59f5c9 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 03:13:44 -0500
+Subject: [PATCH] mesa, gallium, zink: Upload unrestarted user indices as
+ 32-bit ones for KosmicKrisp
+
+Metal has no 8-bit indices and always restarts a strip of 16-bit
+indices at 0xffff. So KosmicKrisp rewrites 8-bit indices, and 16-bit
+ones of a strip or fan whose primitive restart is off, into 32-bit ones
+with a compute pass before each draw, which also ends and restarts the
+render pass. An old fixed-function game that draws each quad as a
+4-index triangle strip from client memory ran at 2 fps (Hadron issue
+231).
+
+User indices are copied on the CPU anyway, by glthread or by the
+threaded context. With the new cap widen_unrestarted_user_indices they
+are widened to 32 bits as they are copied when restart is off. A
+32-bit index draws the same vertex, so nothing changes but the cost.
+Zink sets the cap on KosmicKrisp only.
+
+Generated-by: LLM
+---
+ .../auxiliary/util/u_threaded_context.c       | 84 ++++++++++++++++---
+ src/gallium/drivers/zink/zink_screen.c        |  6 ++
+ src/gallium/include/pipe/p_defines.h          |  5 ++
+ src/mesa/main/consts_exts.h                   |  7 ++
+ src/mesa/main/glthread_draw.c                 | 54 +++++++++++-
+ src/mesa/state_tracker/st_extensions.c        |  3 +
+ 6 files changed, 148 insertions(+), 11 deletions(-)
+
+diff --git a/src/gallium/auxiliary/util/u_threaded_context.c b/src/gallium/auxiliary/util/u_threaded_context.c
+index b25d6aa341a..fb135349cc6 100644
+--- a/src/gallium/auxiliary/util/u_threaded_context.c
++++ b/src/gallium/auxiliary/util/u_threaded_context.c
+@@ -4429,6 +4429,64 @@ tc_draw_single_draw_id(struct pipe_context *_pipe,
+    simplify_draw_info(&p->info);
+ }
+ 
++/* Whether user indices are uploaded as 32-bit indices
++ * (pipe_caps::widen_unrestarted_user_indices). With primitive restart off, a
++ * 32-bit index draws the same vertex as the 8- or 16-bit one it was.
++ */
++static bool
++tc_widen_user_indices(const struct threaded_context *tc,
++                      const struct pipe_draw_info *info)
++{
++   if (likely(!tc->pipe->screen->caps.widen_unrestarted_user_indices) ||
++       info->primitive_restart || info->index_size == 4)
++      return false;
++
++   return info->index_size == 1 || info->mode == MESA_PRIM_LINE_STRIP ||
++          info->mode == MESA_PRIM_TRIANGLE_STRIP ||
++          info->mode == MESA_PRIM_TRIANGLE_FAN;
++}
++
++static void
++tc_widen_indices(uint32_t *out, const void *in, unsigned index_size,
++                 unsigned count)
++{
++   if (index_size == 2) {
++      for (unsigned i = 0; i < count; i++)
++         out[i] = ((const uint16_t *)in)[i];
++   } else {
++      for (unsigned i = 0; i < count; i++)
++         out[i] = ((const uint8_t *)in)[i];
++   }
++}
++
++/* Uploads the user indices of a single draw, widened if
++ * tc_widen_user_indices says so, and returns the uploaded index size.
++ */
++static unsigned
++tc_upload_user_indices(struct threaded_context *tc,
++                       const struct pipe_draw_info *info,
++                       const struct pipe_draw_start_count_bias *draw,
++                       unsigned *offset, struct pipe_resource **buffer,
++                       struct pipe_resource **releasebuf)
++{
++   unsigned index_size = info->index_size;
++   const uint8_t *indices =
++      (const uint8_t *)info->index.user + draw->start * index_size;
++
++   if (unlikely(tc_widen_user_indices(tc, info))) {
++      uint32_t *ptr = NULL;
++      u_upload_alloc(tc->base.stream_uploader, 0, draw->count * 4, 4,
++                     offset, buffer, releasebuf, (void **)&ptr);
++      if (likely(*buffer))
++         tc_widen_indices(ptr, indices, index_size, draw->count);
++      return 4;
++   }
++
++   u_upload_data(tc->base.stream_uploader, 0, draw->count * index_size, 4,
++                 indices, offset, buffer, releasebuf);
++   return index_size;
++}
++
+ /* Single draw with user indices and drawid_offset == 0. */
+ static void
+ tc_draw_user_indices_single(struct pipe_context *_pipe,
+@@ -4452,9 +4510,8 @@ tc_draw_user_indices_single(struct pipe_context *_pipe,
+     * e.g. transfer_unmap and flush partially-uninitialized draw_vbo
+     * to the driver if it was done afterwards.
+     */
+-   u_upload_data(tc->base.stream_uploader, 0, size, 4,
+-                 (uint8_t*)info->index.user + draws[0].start * index_size,
+-                 &offset, &buffer, &releasebuf);
++   index_size = tc_upload_user_indices(tc, info, &draws[0], &offset, &buffer,
++                                       &releasebuf);
+    if (unlikely(!buffer))
+       return;
+ 
+@@ -4462,6 +4519,7 @@ tc_draw_user_indices_single(struct pipe_context *_pipe,
+       tc_add_call(tc, TC_CALL_draw_single, tc_draw_single);
+    memcpy(&p->info, info, DRAW_INFO_SIZE_WITHOUT_INDEXBUF_AND_MIN_MAX_INDEX);
+    p->info.index.resource = buffer;
++   p->info.index_size = index_size;
+    /* u_threaded_context stores start/count in min/max_index for single draws. */
+    p->info.min_index = offset >> util_logbase2(index_size);
+    p->info.max_index = draws[0].count;
+@@ -4493,9 +4551,8 @@ tc_draw_user_indices_single_draw_id(struct pipe_context *_pipe,
+     * e.g. transfer_unmap and flush partially-uninitialized draw_vbo
+     * to the driver if it was done afterwards.
+     */
+-   u_upload_data(tc->base.stream_uploader, 0, size, 4,
+-                 (uint8_t*)info->index.user + draws[0].start * index_size,
+-                 &offset, &buffer, &releasebuf);
++   index_size = tc_upload_user_indices(tc, info, &draws[0], &offset, &buffer,
++                                       &releasebuf);
+    if (unlikely(!buffer))
+       return;
+ 
+@@ -4503,6 +4560,7 @@ tc_draw_user_indices_single_draw_id(struct pipe_context *_pipe,
+       &tc_add_call(tc, TC_CALL_draw_single_drawid, tc_draw_single_drawid)->base;
+    memcpy(&p->info, info, DRAW_INFO_SIZE_WITHOUT_INDEXBUF_AND_MIN_MAX_INDEX);
+    p->info.index.resource = buffer;
++   p->info.index_size = index_size;
+    ((struct tc_draw_single_drawid*)p)->drawid_offset = drawid_offset;
+    /* u_threaded_context stores start/count in min/max_index for single draws. */
+    p->info.min_index = offset >> util_logbase2(index_size);
+@@ -4569,7 +4627,9 @@ tc_draw_user_indices_multi(struct pipe_context *_pipe,
+    struct threaded_context *tc = threaded_context(_pipe);
+    struct pipe_resource *buffer = NULL;
+    unsigned buffer_offset, total_count = 0;
+-   unsigned index_size_shift = util_logbase2(info->index_size);
++   const unsigned in_size_shift = util_logbase2(info->index_size);
++   const bool widen = tc_widen_user_indices(tc, info);
++   unsigned index_size_shift = widen ? 2 : in_size_shift;
+    uint8_t *ptr = NULL;
+ 
+    /* Get the total count. */
+@@ -4612,6 +4672,7 @@ tc_draw_user_indices_multi(struct pipe_context *_pipe,
+       memcpy(&p->info, info, DRAW_INFO_SIZE_WITHOUT_INDEXBUF_AND_MIN_MAX_INDEX);
+ 
+       p->info.index.resource = buffer;
++      p->info.index_size = 1 << index_size_shift;
+ 
+       p->num_draws = dr;
+ 
+@@ -4627,9 +4688,12 @@ tc_draw_user_indices_multi(struct pipe_context *_pipe,
+          }
+ 
+          unsigned size = count << index_size_shift;
+-         memcpy(ptr + offset,
+-                (uint8_t*)info->index.user +
+-                (draws[i + total_offset].start << index_size_shift), size);
++         const uint8_t *in = (uint8_t*)info->index.user +
++                             (draws[i + total_offset].start << in_size_shift);
++         if (unlikely(widen))
++            tc_widen_indices((uint32_t *)(ptr + offset), in, info->index_size, count);
++         else
++            memcpy(ptr + offset, in, size);
+          p->slot[i].start = (buffer_offset + offset) >> index_size_shift;
+          p->slot[i].count = count;
+          p->slot[i].index_bias = draws[i + total_offset].index_bias;
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 20e26520d49..e98d3ecc616 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -838,6 +838,12 @@ zink_init_screen_caps(struct zink_screen *screen)
+    caps->clear_scissored = true;
+    caps->invalidate_buffer = true;
+    caps->prefer_real_buffer_in_constbuf0 = true;
++   /* KosmicKrisp rewrites 8-bit indices, and 16-bit ones of a strip or fan
++    * whose restart is off, into 32-bit ones on the GPU for each draw: Metal has
++    * no 8-bit indices and always restarts 16-bit strips at 0xffff.
++    */
++   caps->widen_unrestarted_user_indices =
++      zink_driverid(screen) == VK_DRIVER_ID_MESA_KOSMICKRISP;
+    caps->packed_uniforms = true;
+    caps->shader_pack_half_float = true;
+    caps->seamless_cube_map_per_texture = true;
+diff --git a/src/gallium/include/pipe/p_defines.h b/src/gallium/include/pipe/p_defines.h
+index 7ec5596aa06..e154050f492 100644
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -1068,6 +1068,11 @@ struct pipe_caps {
+    bool shader_atomic_int64;
+    bool device_protected_surface;
+    bool prefer_real_buffer_in_constbuf0;
++   /* User indices are uploaded as 32-bit indices when primitive restart is off
++    * and they are 8-bit, or 16-bit for a line strip, triangle strip or
++    * triangle fan: the driver can draw those only by rewriting them on the GPU.
++    */
++   bool widen_unrestarted_user_indices;
+    bool gl_clamp;
+    bool texrect;
+    bool sampler_reduction_minmax;
+diff --git a/src/mesa/main/consts_exts.h b/src/mesa/main/consts_exts.h
+index 84d26b44e3e..af38c8768b3 100644
+--- a/src/mesa/main/consts_exts.h
++++ b/src/mesa/main/consts_exts.h
+@@ -745,6 +745,13 @@ struct gl_constants
+     */
+    GLboolean PreferPOTAlignedVaryings;
+ 
++   /**
++    * Upload user indices as 32-bit indices when primitive restart is off and
++    * the driver would rewrite them on the GPU otherwise (8-bit ones, 16-bit
++    * ones of a strip or fan). See pipe_caps::widen_unrestarted_user_indices.
++    */
++   GLboolean WidenUnrestartedUserIndices;
++
+ 
+    /**
+     * UBOs and SSBOs can be packed tightly by the OpenGL implementation when
+diff --git a/src/mesa/main/glthread_draw.c b/src/mesa/main/glthread_draw.c
+index 97f1bb7f94c..fedff3a7825 100644
+--- a/src/mesa/main/glthread_draw.c
++++ b/src/mesa/main/glthread_draw.c
+@@ -59,6 +59,53 @@ encode_index_type(GLenum type)
+    return (GLindextype){CLAMP(type, min, max) - min};
+ }
+ 
++/* Whether user indices of this draw are uploaded as 32-bit indices
++ * (gl_constants::WidenUnrestartedUserIndices). With primitive restart off, a
++ * 32-bit index draws the same vertex as the 8- or 16-bit one it was.
++ */
++static ALWAYS_INLINE bool
++widen_user_indices(struct gl_context *ctx, GLenum mode, unsigned index_size)
++{
++   if (likely(!ctx->Const.WidenUnrestartedUserIndices) ||
++       ctx->GLThread._PrimitiveRestart || index_size == 4)
++      return false;
++
++   return index_size == 1 || mode == GL_LINE_STRIP ||
++          mode == GL_TRIANGLE_STRIP || mode == GL_TRIANGLE_FAN;
++}
++
++static struct gl_buffer_object *
++upload_widened_indices(struct gl_context *ctx, unsigned count,
++                       unsigned index_size, const GLvoid **indices)
++{
++   struct gl_buffer_object *upload_buffer = NULL;
++   unsigned upload_offset = 0;
++   uint8_t *ptr = NULL;
++
++   assert(count);
++
++   _mesa_glthread_upload(ctx, NULL, 4 * count, &upload_offset, &upload_buffer,
++                         &ptr, 0);
++   if (!upload_buffer) {
++      _mesa_marshal_InternalSetError(GL_OUT_OF_MEMORY);
++      return NULL;
++   }
++
++   uint32_t *out = (uint32_t *)ptr;
++   if (index_size == 2) {
++      const uint16_t *in = (const uint16_t *)*indices;
++      for (unsigned i = 0; i < count; i++)
++         out[i] = in[i];
++   } else {
++      const uint8_t *in = (const uint8_t *)*indices;
++      for (unsigned i = 0; i < count; i++)
++         out[i] = in[i];
++   }
++
++   *indices = (const GLvoid*)(intptr_t)upload_offset;
++   return upload_buffer;
++}
++
+ static ALWAYS_INLINE struct gl_buffer_object *
+ upload_indices(struct gl_context *ctx, unsigned count, unsigned index_size,
+                const GLvoid **indices)
+@@ -938,7 +985,12 @@ draw_elements(GLuint drawid, GLenum mode, GLsizei count, GLenum type,
+    /* Upload indices. */
+    struct gl_buffer_object *index_buffer = NULL;
+    if (has_user_indices) {
+-      index_buffer = upload_indices(ctx, count, index_size, &indices);
++      if (unlikely(widen_user_indices(ctx, mode, index_size))) {
++         index_buffer = upload_widened_indices(ctx, count, index_size, &indices);
++         type = GL_UNSIGNED_INT;
++      } else {
++         index_buffer = upload_indices(ctx, count, index_size, &indices);
++      }
+       if (!index_buffer)
+          return; /* the error is set by upload_indices */
+    }
+diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
+index 5141068c29a..9e638ea5614 100644
+--- a/src/mesa/state_tracker/st_extensions.c
++++ b/src/mesa/state_tracker/st_extensions.c
+@@ -1650,6 +1650,9 @@ void st_init_extensions(struct pipe_screen *screen,
+    if (screen->caps.prefer_pot_aligned_varyings)
+       consts->PreferPOTAlignedVaryings = GL_TRUE;
+ 
++   if (screen->caps.widen_unrestarted_user_indices)
++      consts->WidenUnrestartedUserIndices = GL_TRUE;
++
+    unsigned max_fb_fetch_rts = screen->caps.fbfetch;
+    bool coherent_fb_fetch = screen->caps.fbfetch_coherent;
+ 
+-- 
+2.54.0 (Apple Git-157)
+
