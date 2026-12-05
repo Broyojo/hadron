@@ -1,0 +1,97 @@
+From 6c9dbb8631a1602e94e9abd3c8e3f85c9b0f56fe Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 18:56:20 -0500
+Subject: [PATCH 62/64] ntdll: Let the kernel write random bytes into a buffer
+ of ours, then copy them.
+
+get_random() had getrandom() or read() write straight into the caller's
+buffer. The kernel does not fault on a page the caller can write but the
+process has mapped read-only, a write-watched page or a copy-on-write page
+before its first write: the call fails with EFAULT and the buffer is left as
+it was. cryptbase fills its random pool in its .bss this way, so
+RtlGenRandom handed out zeros in place of its first 24 bytes per processor.
+Write into a buffer on the stack and copy from it, as the other
+NtQuerySystemInformation classes copy their results; that write faults as a
+program's own would, and the fault makes the page writable.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/ntdll/unix/system.c | 37 ++++++++++++++++++++++++++++++++-----
+ 1 file changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 135282fa3c..ba1e6ef235 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -1720,12 +1720,13 @@ static void init_logical_proc_info(void)
+     numa_info.HighestNodeNumber = numa_node_count - 1;
+ }
+ 
+-static void read_dev_urandom( void *buf, ULONG len )
++static BOOL read_dev_urandom( void *buf, ULONG len )
+ {
+     int fd = open( "/dev/urandom", O_RDONLY );
++    ssize_t ret = -1;
++
+     if (fd != -1)
+     {
+-        int ret;
+         do
+         {
+             ret = read( fd, buf, len );
+@@ -1734,9 +1735,10 @@ static void read_dev_urandom( void *buf, ULONG len )
+         close( fd );
+     }
+     else WARN( "can't open /dev/urandom\n" );
++    return ret == len;
+ }
+ 
+-void get_random( void *buf, ULONG len )
++static BOOL get_random_bytes( void *buf, ULONG len )
+ {
+ #ifdef HAVE_GETRANDOM
+     int ret;
+@@ -1746,12 +1748,37 @@ void get_random( void *buf, ULONG len )
+     }
+     while (ret == -1 && errno == EINTR);
+ 
+-    if (ret == -1 && errno == ENOSYS) read_dev_urandom( buf, len );
++    if (ret == -1 && errno == ENOSYS) return read_dev_urandom( buf, len );
++    return ret == len;
+ #else
+-    read_dev_urandom( buf, len );
++    return read_dev_urandom( buf, len );
+ #endif
+ }
+ 
++/* The kernel writes the random bytes into a buffer here and they are copied to the caller's:
++ * a kernel write into a page the caller can write but the kernel can't (a copy-on-write page
++ * before its first write, a write-watched page) fails with EFAULT instead of faulting, which left
++ * the caller's buffer as it was. A write from user space faults, and the fault makes the page
++ * writable. */
++void get_random( void *buf, ULONG len )
++{
++    char bounce[256], *ptr = buf;
++
++    while (len)
++    {
++        ULONG size = min( len, sizeof(bounce) );
++        if (!get_random_bytes( bounce, size ))
++        {
++            ERR( "can't get random bytes\n" );
++            memset( bounce, 0, size );
++        }
++        memcpy( ptr, bounce, size );
++        ptr += size;
++        len -= size;
++    }
++    memset( bounce, 0, sizeof(bounce) );
++}
++
+ /******************************************************************
+  *		init_cpu_info
+  *
+-- 
+2.54.0 (Apple Git-157)
+
