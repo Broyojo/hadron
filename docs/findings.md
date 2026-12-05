@@ -3910,3 +3910,39 @@ Open:
 - Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
   Windows 11 the same entry, written by Windows or by hand, with or without `~`, starts the program
   per-monitor aware v1. Not yet compared on an older Windows.
+
+## A fullscreen D3D9 game that loses the focus is minimised and its device lost (#95, issue #178)
+
+Issue #178: in fullscreen, clicking another window left Five Nights at Freddy's as a small window
+in the corner of the screen. `tests/win/d3d9-focus-loss.c` makes a fullscreen device at 1280×720,
+presents, and logs its window and the device while the focus goes elsewhere and comes back.
+
+On Windows 11 the window is minimised once the focus is gone, the desktop's mode is back, and
+`TestCooperativeLevel` answers `D3DERR_DEVICELOST`. Wine's d3d9 tests check the same, and that a
+plain device then answers `D3DERR_DEVICENOTRESET` until the program calls `Reset`, which sets the
+mode again. mtld3d put the desktop's mode back but left the window in place and never lost the
+device, a choice its conformance notes recorded. The window kept the rect of the game's mode: a
+1280×720 corner of the desktop.
+
+Two fixes, both needed:
+
+- **mtld3d patch 0007** loses the device and minimises the window on `WM_ACTIVATEAPP FALSE`,
+  unless the device was created with `D3DCREATE_NOWINDOWCHANGES`. Until the program's `Reset`,
+  `Present` answers `D3DERR_DEVICELOST` and sends what the frame recorded without showing it, so
+  uploads recorded in it aren't lost. An extended (D3D9Ex) device isn't lost: its presents answer
+  `S_PRESENT_OCCLUDED`, and its mode comes back on activation, as before.
+- **Wine patch 0062.** Minimising alone made FNaF come back black. Restored from the Dock, the
+  window came back at 3840×2160: winemac took the Cocoa frame as the restored rect, and that frame
+  had been set while the game's 1280×720 mode was mapped onto the whole screen. FNaF's last
+  `WM_SIZE` was then 3840×2160, and it drew its frame at (1280, 720), off its back buffer
+  (mtld3d logged the rejected `StretchRect`). A `Reset` doesn't correct that: like native D3D9,
+  mtld3d keeps its own window moves from the program. AppKit restores a window to the frame it
+  had, so the frame only says something new when AppKit moved it. winemac now keeps win32u's
+  restore rect unless it did, and the restore sends `WM_SIZE` 1280×720, as Windows does.
+
+Wine's d3d9 tests (`device`, `d3d9ex`, i686 under Hadron's Wine, mtld3d enabled), before and
+after: `test_wndproc` 4253, 4294, 4298, 4416, 4420 and 4483, `test_lost_device` 12140–12195 and
+d3d9ex `test_wndproc` 3107 pass, and no other site moves. On the mini, FNaF goes to the Dock
+when another app takes the focus, and comes back fullscreen and drawing when restored from it.
+The white strip at the notch that #178 also describes came when the small window was clicked
+again; that path is gone, but it wasn't checked on a Mac with a notch.
