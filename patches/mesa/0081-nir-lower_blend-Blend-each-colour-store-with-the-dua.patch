@@ -1,0 +1,160 @@
+From 49709cc67ee871b361b756d599ed2b76fa659c47 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 12:33:31 -0500
+Subject: [PATCH] nir/lower_blend: Blend each colour store with the dual-source
+ colour of its block
+
+A fragment shader can store its outputs in more than one block:
+nir_lower_io_vars_to_temporaries copies them before every jump to the
+end block, so a shader with an early exit stores them on that path as
+well as at the end. nir_lower_blend kept one dual-source colour per
+render target, the last one it saw, and blended every store with it,
+including stores that value does not dominate. NIR validation then
+failed after the pass (Subnautica 2 on KosmicKrisp).
+
+Each colour store now takes the dual-source store of the same render
+target in its own block. Without one there, the last dual-source colour
+is used if it dominates the store, and zero otherwise, as when the
+shader writes none.
+
+Generated-by: LLM
+---
+ src/compiler/nir/nir_lower_blend.c | 95 +++++++++++++++++++++++++++++-
+ 1 file changed, 93 insertions(+), 2 deletions(-)
+
+diff --git a/src/compiler/nir/nir_lower_blend.c b/src/compiler/nir/nir_lower_blend.c
+index 726503fdfa9..ff555254382 100644
+--- a/src/compiler/nir/nir_lower_blend.c
++++ b/src/compiler/nir/nir_lower_blend.c
+@@ -43,6 +43,11 @@
+ struct ctx {
+    const nir_lower_blend_options *options;
+    nir_def *src1[8];
++
++   /* The dual-source colour for each colour store_output that has one in its
++    * own block.
++    */
++   struct hash_table *store_src1;
+ };
+ 
+ /* Given processed factors, combine them per a blend function */
+@@ -1000,6 +1005,85 @@ color_index_for_location(unsigned location)
+       return location - FRAG_RESULT_DATA0;
+ }
+ 
++/* The dual-source colour to blend a colour store with. A shader may store its
++ * outputs in more than one block, for instance before an early exit as well as
++ * at the end (nir_lower_io_vars_to_temporaries copies them before every jump to
++ * the end block), so each store takes the dual-source store of its own block.
++ * Without one there, the last dual-source colour is used if it dominates the
++ * store, and zero otherwise.
++ */
++static nir_def *
++dual_source_color(struct ctx *ctx, nir_intrinsic_instr *store, int rt)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(ctx->store_src1, store);
++   if (entry)
++      return entry->data;
++
++   nir_def *src1 = ctx->src1[rt];
++   if (src1 && !nir_block_dominates(nir_def_block(src1), store->instr.block))
++      return NULL;
++
++   return src1;
++}
++
++/* Pairs each colour store with the dual-source store of the same render
++ * target in its block, before consume_dual_stores removes them.
++ */
++static void
++pair_dual_stores(nir_shader *shader, struct ctx *ctx)
++{
++   nir_foreach_function_impl(impl, shader) {
++      nir_metadata_require(impl, nir_metadata_dominance);
++
++      nir_foreach_block(block, impl) {
++         nir_def *src1[8] = { NULL };
++         bool any = false;
++
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *store = nir_instr_as_intrinsic(instr);
++            if (store->intrinsic != nir_intrinsic_store_output)
++               continue;
++
++            nir_io_semantics sem = nir_intrinsic_io_semantics(store);
++            int rt;
++            if (sem.dual_source_blend_index)
++               rt = color_index_for_location(sem.location);
++            else if (sem.location == FRAG_RESULT_DUAL_SRC_BLEND)
++               rt = 0;
++            else
++               continue;
++
++            if (rt >= 0 && rt < 8) {
++               src1[rt] = store->src[0].ssa;
++               any = true;
++            }
++         }
++
++         if (!any)
++            continue;
++
++         nir_foreach_instr(instr, block) {
++            if (instr->type != nir_instr_type_intrinsic)
++               continue;
++            nir_intrinsic_instr *store = nir_instr_as_intrinsic(instr);
++            if (store->intrinsic != nir_intrinsic_store_output)
++               continue;
++
++            nir_io_semantics sem = nir_intrinsic_io_semantics(store);
++            if (sem.dual_source_blend_index ||
++                sem.location == FRAG_RESULT_DUAL_SRC_BLEND)
++               continue;
++
++            int rt = color_index_for_location(sem.location);
++            if (rt >= 0 && rt < 8 && src1[rt])
++               _mesa_hash_table_insert(ctx->store_src1, store, src1[rt]);
++         }
++      }
++   }
++}
++
+ static bool
+ nir_lower_blend_instr(nir_builder *b, nir_intrinsic_instr *store, void *data)
+ {
+@@ -1104,7 +1188,8 @@ nir_lower_blend_instr(nir_builder *b, nir_intrinsic_instr *store, void *data)
+    } else if (!util_format_is_pure_integer(format) &&
+               !nir_blend_replace_rt(&options->rt[rt])) {
+       assert(!util_format_is_scaled(format));
+-      blended = nir_color_blend(b, src, ctx->src1[rt], dst, &options->rt[rt],
++      blended = nir_color_blend(b, src, dual_source_color(ctx, store, rt),
++                                dst, &options->rt[rt],
+                                 options->scalar_blend_const);
+    }
+ 
+@@ -1170,7 +1255,12 @@ nir_lower_blend(nir_shader *shader, const nir_lower_blend_options *options)
+ {
+    assert(shader->info.stage == MESA_SHADER_FRAGMENT);
+ 
+-   struct ctx ctx = { .options = options };
++   struct ctx ctx = {
++      .options = options,
++      .store_src1 = _mesa_pointer_hash_table_create(NULL),
++   };
++   pair_dual_stores(shader, &ctx);
++
+    bool progress = nir_shader_intrinsics_pass(shader, consume_dual_stores,
+                                               nir_metadata_control_flow,
+                                               ctx.src1);
+@@ -1178,5 +1268,6 @@ nir_lower_blend(nir_shader *shader, const nir_lower_blend_options *options)
+    progress |= nir_shader_intrinsics_pass(shader, nir_lower_blend_instr,
+                                           nir_metadata_control_flow,
+                                           &ctx);
++   _mesa_hash_table_destroy(ctx.store_src1, NULL);
+    return progress;
+ }
+-- 
+2.54.0 (Apple Git-157)
+

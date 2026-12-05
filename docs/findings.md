@@ -3710,3 +3710,45 @@ nothing is presented and nothing paces its frames. The first measurements here w
 macagent's `launch`, in the session, presents and stays a few command buffers ahead. There, the
 rewrite path's footprint levels off at about 3.6 GB, against 0.5 GB with 32-bit indices: heavy, as
 each rewritten draw is its own render pass, but bounded.
+
+## Subnautica 2 gets past Metal's compiler; dual-source blending broke NIR validation (fixed, #97, issue #61)
+
+Subnautica 2 (1962700, Unreal Engine 5.7, Direct3D 12 through vkd3d-proton on KosmicKrisp) was
+retried on the mini (M4, 16 GB, macOS 27.2.1) on 2026-12-05.
+
+**Metal's compiler no longer dies.** The 8 to 13 MB shaders that made `MTLCompilerService` fail
+in October (`build/logs/failed-msl/`) compile now, through `MTLDevice` as the driver does
+(`tests/mac/metal-compile-file.m`): `31300-7.metal` in 35 s plus 3 s for its pipeline, the
+compiler service at about 4 GB; three of them at once in about 50 s each, 6.4 GB together, memory
+pressure normal. In the game no compile failed in four runs. The game reaches its loading screen
+and loads its lobby map, further than ever.
+
+**It stops on compile time.** Unreal's render thread waits on single pipeline creations for up to
+819 s (`LogD3D12RHI: Waited for PSO creation`), and the game thread gives up after 120 s
+(`GameThread timed out waiting for RenderThread`); the game then shows "Application Hang
+Detected" and exits. A second start with vkd3d-proton's pipeline cache got to the lobby map and
+stopped the same way after a 102 s wait. Its footprint reached 14 GB, with swap growing. This is
+the same problem as Ready or Not's (#84): a few huge shaders, each tens of seconds in Metal's
+compiler.
+
+The size is the game's own: NIR unrolls nothing here (KosmicKrisp sets no
+`max_unroll_iterations`), and `31300-7.metal`'s 2,341 texture samples were already in its DXIL.
+Of its 204,000 lines, about 75,000 declare temporaries, about 20,000 are the per-comparison
+`math_mode(safe)` scopes of KK_WORKAROUND_14 and 12,918 carry KK_WORKAROUND_10's buffer-address
+term in a select. What each costs the compiler is the next measurement.
+
+**Fixed, Mesa 0081: dual-source blending with outputs stored in two places.** The second start
+crashed in `vkCreateGraphicsPipelines`: NIR validation failed after `nir_lower_blend`, a blend
+using a dual-source colour its store's block does not see. `nir_lower_io_vars_to_temporaries`
+copies the outputs before every jump to the end block, so a shader with an early exit stores them
+twice, and `nir_lower_blend` blended every colour store with the last dual-source colour it saw.
+Each colour store now takes the dual-source store of its own block; without one, the last
+dual-source colour if it dominates the store, and zero otherwise. With it, two more starts ran
+without a validation failure. The Vulkan CTS blend tests of the monolithic pipeline list (12,210,
+8,078 of them dual-source) give the same results with it as without, 7,141 passing and 5,069
+skipped, on the mini; their shaders store each output once, so they show only that nothing else
+changed. panvk runs the same two passes.
+
+**Open:** while the game shows its "might not have exited correctly" message box at start,
+vkd3d-proton recreates its swapchain on every present (about 60 a second, 55,000 log lines in
+15 minutes).
