@@ -3680,13 +3680,13 @@ the render pass is split around it, for every draw. OpenGL without `GL_PRIMITIVE
 that case.
 
 `tests/win/gl-strip-draws.c` draws Z's pattern (2,700 textured 4-index strips a frame, client arrays)
-on the mini:
+on the mini, its window on screen, 60 Hz:
 
 | Indices | Before | Mesa 0080 |
 | --- | ---: | ---: |
-| `GL_UNSIGNED_INT` | 820 fps | 818 fps |
-| `GL_UNSIGNED_SHORT` | 22 fps | 797 fps |
-| `GL_UNSIGNED_BYTE` | 23 fps | 792 fps |
+| `GL_UNSIGNED_INT` | 60 fps | 60 fps |
+| `GL_UNSIGNED_SHORT` | 2.3 fps | 60 fps |
+| `GL_UNSIGNED_BYTE` | | 60 fps |
 
 **Fix, Mesa 0080.** Indices from client memory are copied on the CPU before any driver sees them, by
 glthread (the usual path, Z's and the test's) or by the threaded context. A new cap,
@@ -3702,11 +3702,11 @@ library changed, on the mini (`~/hadron-probes/cts`, a copy of `build/gl-cts` po
 `DYLD_LIBRARY_PATH`): the same tests pass, warn and skip in each pair (GLES 2 14,312 pass, GLES 3
 42,494, GLES 3.1 35,078), GLES 3 also with `mesa_glthread=true` and `false`. Z itself was not run.
 
-**Open: KosmicKrisp's rewrite path grows memory without bound.** With 16-bit strips and restart off
-(before 0080, or from a buffer object), the test's footprint grew by about 1.7 GB a second, 6.3 GB of
-it `IOAccelerator (graphics)` in about 280,000 regions after 4 s, roughly one per draw, and it kept
-growing after the program stopped drawing and called `glFinish`. With 32-bit indices it stays at
-290 MB. A checkout runtime's watchdog stopped the test at 8.4 GB. The pool allocator suballocates
-128 KB blocks and the heap the rewritten indices go to is the device's own, so neither explains a
-region per draw; the encoders are made in autorelease pools. Next step: allocation tracing
-(Instruments' Metal resource allocations) on `gl-strip-draws.exe 300 3 - ushort 8`.
+**Run tests in the GUI session.** A program started over ssh runs outside the logged-in session:
+Wine makes no Mac window for it, its framebuffer is incomplete (`GL_INVALID_FRAMEBUFFER_OPERATION`),
+nothing is presented and nothing paces its frames. The first measurements here were taken that way
+(22 fps against 820, and a footprint that grew by 1.7 GB a second until the watchdog stopped it at
+8.4 GB, with over a hundred command buffers queued and unfinished); a run started through
+macagent's `launch`, in the session, presents and stays a few command buffers ahead. There, the
+rewrite path's footprint levels off at about 3.6 GB, against 0.5 GB with 32-bit indices: heavy, as
+each rewritten draw is its own render pass, but bounded.
