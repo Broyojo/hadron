@@ -3664,3 +3664,249 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Retina mode at 192 DPI, and a fullscreen game's pixels 1:1 (#85, issue #210)
+
+Since #45 a program sees a Retina display at its backing pixels (3024×1964 for a 14" MacBook Pro's
+panel), but Wine still answered 96 DPI. Windows gives such a panel 200%: a DPI-aware program reads
+192 DPI and sizes its interface for it, and one that isn't is drawn at 96 DPI and enlarged 2× by the
+system. At 96 DPI on real pixels, a program that sizes itself in pixels (Geode's installer, a
+launcher, Wine's own `notepad`) came out at half its size, and a windowed game that isn't DPI aware
+too.
+
+Wine has all of Windows' machinery: per-monitor DPI, DPI virtualization of window rects, mouse and
+surfaces, scaled window surfaces for GDI, and for Vulkan a swapchain at the program's size stretched
+by the driver (`VK_EXT_swapchain_maintenance1`, which KosmicKrisp has). Its DPI is `LogPixels`,
+Wine's version of Windows' Scale setting; with none set in the prefix it fell back to 96.
+
+Wine patch 0055 takes 192 in Retina mode when the prefix sets no `LogPixels`, reading the Mac
+driver's `RetinaMode` the way the driver does, for the whole prefix. `LogPixels` set by the user
+still wins and `RetinaMode=n` keeps 96. A prefix keeps `LogPixels` in two other places, neither the
+user's setting: `HKCU\Software\Wine\Fonts` (the DPI Wine's font cache was built at; it is rebuilt
+when the DPI changes) and the machine-wide fallback 96 from `wine.inf`, which 0055 reads after
+Retina mode. Steam game prefixes made by 0.4.1 have no `Control Panel\Desktop\LogPixels`, so they
+get 192 too.
+
+`tests/win/dpi-surface.c` sets the process's awareness, opens a captioned 800×500 window or a
+borderless one covering the monitor, fills it every frame through GDI, Direct3D 9 (Wine's), Direct3D
+11 (DXMT) or OpenGL (Zink), and prints what the program is told. Built-in display, Retina mode, no
+`LogPixels`, with 0055 and 0056:
+
+| Awareness | DPI (system, window) | Screen | Captioned 800×500 on the Mac | Borderless draws at |
+|---|---|---|---|---|
+| unaware | 96, 96 | 1512×982 | 784×522 points (2×) | 1512×982 (GDI, D3D9, D3D11, GL) |
+| system aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 |
+| per-monitor aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 (D3D9, D3D11, GL) |
+
+Before 0055 every row was the third one at 96 DPI. The display mode list is not scaled for any of
+them (`EnumDisplaySettings`: current and largest mode 3024×1964), as on Windows (SDL issue 16063
+reports a DPI-unaware process on Windows reading the monitor at 96 DPI and the desktop mode at full
+size).
+
+**A program that holds a mode it set.** A fullscreen game sets a display mode, and its Direct3D
+layer sizes the window to it. At 192 DPI that broke for a program that isn't DPI aware, because the
+monitor is reported at 96/192 of its size to it (`tests/win/d3d9fs.c`, `d3d11fs.c`, 32-bit D3D9 and
+64-bit D3D11, unaware):
+
+| Mode | Wine's D3D9 | DXMT | mtld3d |
+|---|---|---|---|
+| 1920×1080 | window 1920×1080, monitor 960×540 | window shrunk to 960×540 under a 1920×1080 picture | window 1920×1080, monitor 960×540 |
+| 3024×1964 | window 3024×1964, monitor 1512×982 | window 1512×982 under 3024×1964 | window 1512×982 under 3024×1964 |
+
+A window twice the monitor, or a picture twice the window: the game lays its menu out in a part of
+the frame and the mouse reaches half of it. mtld3d upstream found the same on any Wine prefix not at
+96 DPI and warns about it (athei/mtld3d#906, "Warn when Wine scales a DPI-unaware fullscreen game
+window"), naming the `HIGHDPIAWARE` compatibility layer as the remedy.
+
+Windows is reported to scale a monitor at 100% at a resolution other than its own (a comment in
+SDL's Windows backend, commit e72b3d8); what it does for an unaware program in fullscreen at the
+native resolution is not documented, and Microsoft's own high-DPI page calls virtualization
+insufficiently documented. Wine patch 0056 gives a program the mode's pixels 1:1 in both cases while
+it holds a mode it set with `CDS_FULLSCREEN`: the source records it (`Fullscreen` in its registry
+key) until the mode is given back, its monitor reports 96 DPI and carries `MONITOR_FLAG_UNSCALED`,
+and a window on it keeps its own DPI there (wineserver gives it its awareness's DPI and the scale to
+match) and maps to the mode's pixels unscaled (win32u), whatever its awareness: a system-aware
+program at 192 DPI is 1:1 as well. wineserver gives every top-level window its monitor's DPI again
+when the monitors change, not only when the window moves. The native-resolution case is our reading,
+not documented Windows behaviour.
+
+mtld3d left the display alone when the requested mode was already current, so Wine never learned
+that a game in fullscreen at 3024×1964 held it. mtld3d patch 0004 sets the mode once as a temporary
+change even then, remembers it, and gives it back on restore even when its size is the registry's;
+a later `Reset` or re-activation at the same mode still changes nothing. DXMT and Wine's D3D9 always
+set it.
+
+With 0055, 0056 and mtld3d 0004, every case above comes out with window, monitor and picture alike:
+1920×1080 and 3024×1964, for D3D9 (Wine's and mtld3d) and DXMT, unaware and system aware (the
+`~ HIGHDPIAWARE` layer). After the game leaves fullscreen the monitor is 1512×982 to the unaware
+program again.
+
+Games from Steam on a runtime packaged from this branch, built-in display, BenQ RD280UG connected
+(2×, 3840×2560), each probed while running with `tests/win/window-report.c` (run in the game's
+prefix with the same Wine; it reports every top-level window's awareness, DPI and rectangles in
+real pixels, and each monitor's mode):
+
+| Game | Awareness | Its setting | Given |
+|---|---|---|---|
+| Geometry Dash (cocos2d, GLFW) | per-monitor | borderless at desktop size | 192 DPI, window 3024×1964 |
+| Teardown | per-monitor | fullscreen 1512×982 | mode held, monitor and window 1512×982, 96 DPI (unscaled) |
+| Portal 2 (mtld3d) | unaware | borderless 1512×982 | 96 DPI, window 1512×982 enlarged to 3024×1964 |
+| Five Nights at Freddy's | unaware | fullscreen 1280×720 | mode held, monitor and window 1280×720 |
+
+Subnautica did not start in that round (Steam's launch-option dialog, as before). The pictures, the
+menus' size and the mouse were not checked on screen.
+
+Open:
+
+- **Windows' exact behaviour** for an unaware program in fullscreen: measured since, in #86. Direct3D
+  fullscreen makes the program DPI aware and Windows remembers it; a plain mode change stays
+  virtualized. 0056's rule is to be replaced.
+- **Every display is 2×.** winemac's Retina mode doubles every display's points, so a monitor macOS
+  shows at one pixel per point gets twice its pixels and 192 DPI, and a scaled mode its backing
+  size rather than its panel's (issue #223). Each display at its panel's pixels and its own scale
+  (96 × panel pixels / points) needs winemac's single ×2 conversion made per display.
+- **A window that covers the screen** is 1482×962 points at 6,5 or 15,10 on the 1512×982 built-in
+  display (`tests/mac/window-id.swift`), with or without these patches; not yet looked into.
+- The pictures were not checked on screen: this session had no Screen Recording permission for
+  `screencapture -l`.
+
+## What Windows does with DPI in fullscreen, measured (#86, issue #210)
+
+#85 had no Windows machine and marked two of its rules as readings. A Windows 11 VM now answers
+them: Windows 11 Pro 26H2 (build 26300.9457) under KubeVirt, a virtio GPU (`viogpudo`, 46 modes up
+to 5120×2160) at 3840×2160, which at 200% gives an unaware program 1920×1080, the shape of the
+MacBook's case. Programs run in the logged-in desktop session through a scheduled task. Outputs are
+in `tests/win/reference/`.
+
+Windows has two ways to set the scale. **Custom scaling** (`LogPixels` with `Win8DpiScaling` = 1)
+gives every display and every mode one DPI; it is the model Wine has. The **per-display scale** in
+Settings (`DisplayConfigSetDeviceInfo`; `HKCU\Control Panel\Desktop\PerMonitorSettings\<monitor>`
+`DpiValue`, steps above the recommended scale) is what users have. `tests/win/display-scale.c` reads
+and sets it. Both were measured at 200% (system DPI 192).
+
+**A borderless or windowed program** behaves as #85 has it, under both settings
+(`tests/win/dpi-surface.c`): unaware, 96 DPI and 1920×1080, its window enlarged 2×; system or
+per-monitor aware, 192 DPI and 3840×2160; the current and largest mode unscaled for all of them.
+Windowed D3D9, D3D11 and OpenGL change nothing.
+
+**Exclusive fullscreen makes an unaware program DPI aware** (`tests/win/fs-awareness.c`, each case on
+a fresh copy of the program, compatibility entries cleared first):
+
+| Unaware program does | During the run | Saved |
+|---|---|---|
+| D3D9 `CreateDevice` with `Windowed = FALSE`, any size, the native one too | process, thread and existing windows turn per-monitor aware at the call; 192 DPI; stays aware after the device is released | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`: `<exe path> = HIGHDPIAWARE` |
+| DXGI `SetFullscreenState(TRUE)` (creating the swapchain changes nothing) | the same, at that call | the same |
+| D3D8 `CreateDevice` with `Windowed = FALSE` (32-bit; `d3d8.dll` has no 64-bit build) | the same as D3D9 | the same |
+| DirectDraw `SetCooperativeLevel(DDSCL_EXCLUSIVE \| DDSCL_FULLSCREEN)` and `SetDisplayMode` | stays unaware; the mode is virtualized | nothing |
+| `ChangeDisplaySettings`, with or without `CDS_FULLSCREEN` | stays unaware; the mode is virtualized | nothing |
+
+Only a program that never set an awareness is switched, and to per-monitor aware version 1 (not v2).
+One that set unaware, GDI-scaled unaware or system aware itself stays virtualized in fullscreen (an
+explicitly unaware one sees 1097×617 in a 1920×1080 mode, a system-aware one 2194×1234), but
+Windows writes the entry for it too. The entry, written by Windows or by hand, gives per-monitor
+aware v1 at startup, before the program runs, and the program's own `SetProcessDpiAwarenessContext`
+then fails: every later launch is per-monitor aware whatever it asks for.
+
+Every later launch of that executable starts per-monitor aware from its first instruction, so its
+windowed and borderless modes then get the real pixels too. A game in exclusive fullscreen therefore
+gets the mode's pixels 1:1, as 0056 gives it, but by becoming DPI aware, and it stays aware after
+leaving fullscreen and on every later run. 0056's rule (1:1 while a mode set with `CDS_FULLSCREEN`
+is held, whatever made the change, scaled again afterwards) is not Windows' behaviour.
+
+**A plain mode change stays virtualized**, at a scale that depends on the setting:
+
+| Unaware, mode set by `ChangeDisplaySettings` | Custom scaling 200% | Per-display 200% |
+|---|---|---|
+| 3840×2160 (native) | 1920×1080 (200%) | 1920×1080 (200%) |
+| 1920×1080 | 960×540 (200%) | 1097×617 (175%) |
+| 1280×720 | not measured | 1280×720 (100%) |
+
+With the per-display scale, Windows gives each mode its own scale: the largest of the steps 100, 125,
+150, 175 and 200% up to the user's that leaves the screen at least 600 lines high. All 23 modes the
+display offers fit that rule (`win11-26300-permonitor200-mode-scale.txt`): 1920×1080 gets 175% (617
+lines), 1440×900 and 1280×1024 150% (600 and 683; width does not count), 1024×768 125%, 1280×720 and
+800×600 100%, 1600×1200 and up 200%. A D3D11 window in a 1920×1080 mode reported DPI 168 there.
+The display reports no physical size, so its recommended scale is 100% in every mode; on a panel
+whose recommended scale differs per mode, the user's setting is steps above that, which this VM
+cannot show. SDL's "100% at non-native resolutions" holds for small modes only.
+
+**Window frames differ** from Wine's (an 800×500 client area through `AdjustWindowRect` and
+`CreateWindow`): Windows 11's frame is 8 px left, right and bottom and 31 px top at 96 DPI, Wine's 4
+and 30, as Wine's default `PaddedBorderWidth` is 0 and Windows 10 and 11 use 4 px. `AdjustWindowRect`
+and the frame drawn agree in Wine, so the client area comes out right. At 200% a system-aware
+program asking for its client area at 100,100 gets it at 100,130 on Hadron: `AdjustWindowRect` is
+right (window top at 44), but macOS moves a titled window whose title bar would be under the menu bar,
+and the program sees the move. Asked for at 100,400 it lands there.
+
+Wine patches 0056 to 0059 and mtld3d and DXMT patches follow this, replacing #85's 0056 and mtld3d's
+0004: win32u gives each mode its own DPI when the user has not set `LogPixels` (with `LogPixels`,
+Windows' custom scaling, every mode keeps it), looks the `Layers` entry up by full path before the
+file name and makes `HIGHDPIAWARE` per-monitor aware, and a new `user32.__wine_enter_exclusive_fullscreen`
+does what Windows does on entering exclusive fullscreen: it writes the entry and, for a program that
+never set an awareness, makes the process per-monitor aware and gives its existing windows that
+context (a new wineserver request, `set_window_dpi_context`), with their rectangles' numbers as
+before. Wine's D3D9 and D3D8 (device created or reset fullscreen) and DXGI (`SetFullscreenState`, a swapchain
+created fullscreen), mtld3d (`fullscreen::enter`) and DXMT (`EnterFullscreenMode`) call it before
+they change the mode or the window. The same cases on Hadron, built-in display at 3024×1964, no
+`LogPixels`:
+
+| Unaware program does | Windows 11 | Hadron |
+|---|---|---|
+| D3D9 fullscreen 1920×1080 (Wine's D3D9, mtld3d) | per-monitor aware, mode 1:1, entry saved, next launch aware | the same |
+| D3D9 fullscreen at the native size (mtld3d) | the same | the same |
+| DXGI `SetFullscreenState` (DXMT) | the same | the same, but the mode stays the desktop's |
+| D3D9 fullscreen, unaware set explicitly | stays unaware, 1097×617, entry saved | the same |
+| plain mode change to 1920×1080, 1280×720 | 1097×617 (175%), 1280×720 (100%) | the same |
+
+The windowed and borderless matrix is unchanged.
+
+**A window's DPI follows its monitor's lazily on Windows** (`fs-awareness.c` with the monitor's
+DPI, a new window's and every `WM_DPICHANGED`; `win11-26300-permonitor200-fullscreen-window-dpi.txt`).
+A mode change sets the monitor's DPI at once (168 in 1920×1080, which a new window gets), but an
+existing per-monitor window keeps its DPI until it is next moved or sized, and then gets
+`WM_DPICHANGED` with the new one. A program already aware that sets 1920×1080 with
+`ChangeDisplaySettings` keeps 192 until it moves its window, then is told 168. D3D9 sizes its
+window before the mode changes, so its window keeps 192 throughout and is told nothing (64- and
+32-bit, five runs); DXGI tells its window 168 on entering and 192 on leaving. Direct3D 8 makes a
+program DPI aware and saves `HIGHDPIAWARE` as D3D9 does; DirectDraw's exclusive mode does neither.
+
+Wine sent no `WM_DPICHANGED` and gave every window its monitor's DPI at once. 0060 keeps the
+monitor DPI a window's coordinates are in as it was and adds the DPI its program was last given:
+wineserver sets it at creation, when the process becomes DPI aware and when a top-level window is
+moved or sized, `GetDpiForWindow` returns it, and win32u sends `WM_DPICHANGED` when a move changed
+it. mtld3d 0005 sizes the device window for the mode before setting it, as Windows' D3D9 does. That
+was not enough on a Mac: Cocoa pushed the window, at the top of the screen, below the menu bar
+(to 33 points), and the move after the mode change gave it 168. 0061 leaves a window that reaches
+only into the menu bar where the program put it, as Windows does, and hides the menu bar (and the
+Dock with it, as Cocoa requires) while such a window shows and the app is active; the menu bar
+comes back when the pointer reaches the top edge. With the three, Hadron gives the same answers as
+Windows for D3D9, the mode change and DirectDraw
+(`hadron-retina192-fullscreen-window-dpi.txt` has the run before them).
+
+The first 0061 decided on each window's Cocoa frame, and counted empty windows. WiX's installers
+(every Visual C++ redistributable a game's install script runs) keep a visible 0×0
+`WixBurnMessageWindow` at the top-left, which winemac shows as an empty-shaped 1×1 window in the top
+row. That hid the menu bar; Cocoa re-placed the window for the new layout (to y = 447 on the BenQ),
+which brought the menu bar back; Wine put the window back (`REASSERT_WINDOW_POSITION`, 26,000 times
+in 15 s), and so on. The window's thread never got out of handling those events to its posted
+`WM_CLOSE`, and Burn waits 15 s for it at shutdown, in each of its two processes: Among Us's first
+launch on the test build took 75 s, 65 of them in the x86 and x64 redistributables, each finished
+after 2 s. `tests/win/close-message-window.c` does what Burn does: 15 s and still running with the
+first 0061, 55 to 81 ms with the fixed one, 78 ms on Windows (win11 VM), 77 ms without 0061. 0061 now
+decides on where Wine put the window (`wineFrame`) and leaves out windows without visible content
+(`presentsVisibleContent`); a 600×400 window at y = 0 still stays there with the menu bar hidden.
+
+Open:
+
+- A DXGI swapchain made fullscreen without `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` changed the mode
+  on Windows (to 1920×1080, even for a 3840×2160 buffer); DXMT keeps the desktop mode. Not DPI;
+  not yet understood.
+- A D3D8 window in a 1920×1080 mode ends at 168 on Windows and stays there after the release,
+  without `WM_DPICHANGED`, where D3D9's keeps 192: not understood. Hadron's (wined3d) keeps 192.
+- When the mode is restored, Windows sizes a window that covered the screen to the restored screen
+  (and tells it 192); Hadron leaves it at the mode's size.
+- DirectDraw and Direct3D 8 measured on Windows (above); Wine's `d3d8` calls the new export (0059),
+  `ddraw` rightly does not. Neither has been run on Hadron yet.
+- Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
+  Windows 11 the same entry, written by Windows or by hand, with or without `~`, starts the program
+  per-monitor aware v1. Not yet compared on an older Windows.

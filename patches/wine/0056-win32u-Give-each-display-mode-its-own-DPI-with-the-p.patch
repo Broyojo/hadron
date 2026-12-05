@@ -1,0 +1,135 @@
+From 190b3bd4ecd7a7b7d6ba030171e0c2b5b6d7f99e Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 11:06:13 -0500
+Subject: [PATCH 56/58] win32u: Give each display mode its own DPI with the
+ per-display scale.
+
+Windows has two ways to scale. Custom scaling (LogPixels) gives every
+display and every mode one DPI, as Wine has done. The per-display Scale
+setting, which users have, gives each display mode its own: measured on
+Windows 11 at 200%, the largest of the steps 100, 125, 150, 175 and 200%
+that leaves the mode at least 600 lines high. A 1920x1080 mode on a 200%
+display is 175% to a program that isn't DPI aware (it sees 1097x617), a
+1280x720 one 100%; the width does not count.
+
+When the user has not set LogPixels, give a display in a mode other than
+its own that DPI. With LogPixels set, every mode keeps it, as with
+Windows' custom scaling. wineserver gives every top-level window its
+monitor's DPI again when the monitors change, as a mode change now
+changes it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/win32u/sysparams.c | 23 +++++++++++++++++++++++
+ server/user.h           |  1 +
+ server/window.c         | 11 +++++++++++
+ server/winstation.c     |  3 +++
+ 4 files changed, 38 insertions(+)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 2859a11141..8ef754231a 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -41,6 +41,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(system);
+ #define WINE_ENUM_PHYSICAL_SETTINGS  ((DWORD) -3)
+ 
+ static LONG dpi_context; /* process DPI awareness context */
++static BOOL custom_scaling; /* LogPixels is set: one DPI for every display mode */
+ 
+ static HKEY video_key, enum_key, control_key, config_key, volatile_base_key;
+ 
+@@ -2340,6 +2341,23 @@ static void source_virt_to_raw_ratio( struct source *source, UINT *num, UINT *de
+     }
+ }
+ 
++/* The DPI of a display in a mode other than its own, with Windows' per-display scale (the Scale
++ * setting): the largest of Windows' scale steps, up to the display's, that leaves the mode at least
++ * 600 lines high. Measured on Windows 11 at 200%: 1920x1080 gets 175%, 1440x900 150%, 1280x720 100%;
++ * the width does not count. With custom scaling (LogPixels set) every mode keeps the display's DPI. */
++static UINT mode_dpi( UINT dpi, UINT height )
++{
++    static const UINT steps[] = {100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500};
++    UINT i, scale = 0;
++
++    if (custom_scaling || !height) return dpi;
++    for (i = 0; i < ARRAY_SIZE(steps) && steps[i] * USER_DEFAULT_SCREEN_DPI <= dpi * 100; i++)
++        if (height * 100 >= steps[i] * 600) scale = steps[i];
++    if (!scale) scale = 100;
++    if (scale * USER_DEFAULT_SCREEN_DPI >= dpi * 100) return dpi;
++    return scale * USER_DEFAULT_SCREEN_DPI / 100;
++}
++
+ /* display_lock must be held */
+ static UINT monitor_get_dpi( struct monitor *monitor, struct ratio *scale_x, struct ratio *scale_y )
+ {
+@@ -2350,6 +2368,9 @@ static UINT monitor_get_dpi( struct monitor *monitor, struct ratio *scale_x, str
+     if (!source || !(dpi = source->dpi)) dpi = system_dpi;
+     if (source && (source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP))
+     {
++        if (source->current.dmPelsHeight != source->physical.dmPelsHeight ||
++            source->current.dmPelsWidth != source->physical.dmPelsWidth)
++            dpi = mode_dpi( dpi, source->current.dmPelsHeight );
+         x.num = source->physical.dmPelsWidth;
+         x.den = source->current.dmPelsWidth;
+         y.num = source->physical.dmPelsHeight;
+@@ -6074,6 +6095,8 @@ void sysparams_init(void)
+     config_key = reg_create_ascii_key( NULL, config_keyA, 0, NULL );
+ 
+     get_dword_entry( (union sysparam_all_entry *)&entry_LOGPIXELS, 0, &system_dpi, 0 );
++    /* LogPixels set by the user is Windows' custom scaling, one DPI for every display and mode. */
++    custom_scaling = !!system_dpi;
+ #ifdef __APPLE__
+     /* In the Mac driver's Retina mode a display's pixels are its backing pixels, two to a
+      * point, so default to the scaling Windows gives such a panel: 200%. LogPixels set by
+diff --git a/server/user.h b/server/user.h
+index b0746a1666..71b1e2819f 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -169,6 +169,7 @@ extern int rect_in_region( struct region *region, const struct rectangle *rect )
+ 
+ extern struct process *get_top_window_owner( struct desktop *desktop );
+ extern void get_virtual_screen_rect( struct desktop *desktop, struct rectangle *rect, int is_raw );
++extern void update_desktop_monitor_dpi( struct desktop *desktop );
+ extern void post_desktop_message( struct desktop *desktop, unsigned int message,
+                                   lparam_t wparam, lparam_t lparam );
+ extern void free_window_handle( struct window *win );
+diff --git a/server/window.c b/server/window.c
+index 086a77b37e..641915437d 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -473,6 +473,17 @@ static void set_window_monitor_dpi( struct window *win )
+         sync_parent_monitor_dpi( child );
+ }
+ 
++/* the monitors changed: give every top-level window of the desktop its monitor's DPI again, as a
++ * display mode can have a DPI of its own */
++void update_desktop_monitor_dpi( struct desktop *desktop )
++{
++    struct window *win;
++
++    if (!desktop->top_window) return;
++    LIST_FOR_EACH_ENTRY( win, &desktop->top_window->children, struct window, entry )
++        set_window_monitor_dpi( win );
++}
++
+ /* attach or detach the parent window thread input if necessary */
+ static void attach_parent_thread( struct window *win, bool attach )
+ {
+diff --git a/server/winstation.c b/server/winstation.c
+index e2aad1edeb..3934f79f41 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -644,6 +644,9 @@ DECL_HANDLER(set_winstation_monitors)
+     if (size && (winstation->monitors = memdup( get_req_data(), size )))
+         winstation->monitor_count = size / sizeof(*winstation->monitors);
+ 
++    LIST_FOR_EACH_ENTRY(desktop, &winstation->desktops, struct desktop, entry)
++        update_desktop_monitor_dpi( desktop );
++
+     reply->serial = winstation->monitor_serial;
+     release_object( winstation );
+ }
+-- 
+2.54.0 (Apple Git-157)
+

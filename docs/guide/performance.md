@@ -18,30 +18,58 @@ run for others.
 
 ## Retina mode
 
-Since Hadron 0.3.1, games see a Retina display at its real pixels, as Windows shows a high-density
-display: the built-in panel of a MacBook Pro is 3024×1964 to the game, not 1512×982. That gives a
-sharp picture, but a game that draws at the desktop's size now draws four times as many pixels as
-it would at the size in points, which can cost frame rate.
+Games see a Retina display at its real pixels, as Windows shows a high-density display: the
+built-in panel of a MacBook Pro is 3024×1964 to a game, not 1512×982. Since Hadron 0.4.2 it is
+also at the scaling Windows gives such a panel, **200% (192 DPI)**, so programs come out at the
+size they would on a Windows laptop:
 
-To trade sharpness for speed:
+- **Programs that support high DPI**, most games made with Unity, Unreal or another current
+  engine, see the real pixels and 192 DPI. They draw sharp, and size their menus for the scaling.
+- **Programs that don't**, many older games, launchers and installers, see a desktop of half the
+  size (1512×982) and are enlarged 2× by Hadron, as Windows enlarges them: the right size, a little
+  soft. Before 0.4.2 they came out half size, with tiny text.
+- **A game in exclusive fullscreen** (Direct3D 9, 10 or 11) gets exactly the resolution it picks,
+  up to the full 3024×1964. As on Windows, a game that doesn't support high DPI is treated as if
+  it did from then on, and Windows and Hadron remember that for later launches, so its windowed
+  and borderless modes then get the real pixels too.
+- **A resolution a game sets without Direct3D's fullscreen** (many OpenGL and older games) is
+  scaled for programs that don't support high DPI, as Windows scales it: 175% at 1920×1080, 150% at
+  1440×900, 100% at 1280×720 and below.
+
+So an older game is sharpest in its own **fullscreen** mode. In windowed or borderless mode at the
+desktop's size it draws at 1512×982 and is enlarged, as it would be on Windows at 200%, until it
+has been fullscreen once.
+
+A game that draws at the full resolution draws four times as many pixels as at 1512×982, which can
+cost frame rate. To trade sharpness for speed:
 
 - **Pick a lower resolution in the game's own settings**, such as 1512×982 (half the size each
   way) or lower.
 - For **Direct3D 10 and 11 games**, combine a lower resolution with
   [MetalFX upscaling](#metalfx-upscaling).
 
-A windowed game looks half as large on screen as it did before 0.3.1, since its pixels are now the
-display's. Windows programs are still told the display is at 96 DPI.
+### Changing the scaling
+
+Hadron sets no scaling, and Wine then takes 200% in Retina mode with a scale of its own for each
+resolution, as Windows' **Scale** setting in Display settings does. Setting Wine's `LogPixels`, a
+DWORD under `HKEY_CURRENT_USER\Control Panel\Desktop` in a prefix's registry (192 for 200%, 144
+for 150%, 96 for 100%), is Windows' custom scaling: that scale for every resolution. Only change a
+prefix's registry while nothing is running in it.
+
+A game that has been in exclusive fullscreen is listed under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers` with
+the value `HIGHDPIAWARE`, by its full path, as on Windows. Deleting that value makes it start
+without high DPI support again, until its next exclusive fullscreen.
 
 ### Turning Retina mode off
 
 Retina mode is Wine's `RetinaMode` setting, a string value under
-`HKEY_CURRENT_USER\Software\Wine\Mac Driver` in a prefix's registry. Hadron makes it the default;
-`RetinaMode` set to `n` in a prefix gives that prefix's programs the display in points again.
-Every process in a prefix has to agree on it, which is why it is a setting of the prefix (one per
-Steam game, in `steamapps/compatdata/<app id>/pfx`, and one for all
-[programs outside Steam](./windows-programs#the-shared-programs-prefix)) and not a launch option.
-Hadron has no switch for it yet; only change a prefix's registry while nothing is running in it.
+`HKEY_CURRENT_USER\Software\Wine\Mac Driver` in a prefix's registry. `RetinaMode` set to `n`
+gives that prefix's programs the display in points again, at 96 DPI. It is for comparing, when
+looking into a problem, not for everyday use. Every process in a prefix has to agree on it, which
+is why it is a setting of the prefix (one per Steam game, in `steamapps/compatdata/<app id>/pfx`,
+and one for all [programs outside Steam](./windows-programs#the-shared-programs-prefix)) and not a
+launch option.
 
 ## Resolution and fullscreen
 
@@ -52,18 +80,20 @@ way. Old games that set brightness through gamma ramps get no effect from it, as
 
 Fullscreen is a borderless window over the display, not a separate full-screen Space.
 
-::: warning Fullscreen at a resolution of another shape (Hadron 0.3.3)
-When a game runs fullscreen at a resolution whose shape differs from the screen's, such as 16:9 on
-a MacBook's taller panel, the picture should be scaled to fit with black bars, as on Windows. In
-0.3.3 part of the picture is cut off or covered by a black bar instead. A fix ([issue #137](https://github.com/Broyojo/hadron/issues/137))
-is planned for 0.4.0. Until then, a resolution with the screen's shape, or windowed mode, avoids
-the problem.
-:::
+A resolution of another shape than the screen's, such as 16:9 on a MacBook's taller panel, is
+scaled to fit with black bars, as on Windows.
 
 ### External displays
 
 With an external display, games open on the main display (the one with the menu bar), and moving a
 running game to another display is unreliable. Other displays stay on while a game is fullscreen.
+
+Retina mode treats every display as one with two pixels to a point, as a MacBook's panel and most
+4K and 5K monitors are at their default size. A monitor macOS shows at one pixel per point, such
+as a 1080p or 1440p one, is offered to games at twice its pixels and at 200%, and macOS scales the
+picture down; a 4K monitor at a scaled size such as "looks like 2560×1440" is offered at the size
+macOS draws it at (5120×2880) rather than its panel's. Giving each display its own pixels and
+scaling, as Windows does, is planned.
 
 ## MetalFX upscaling
 

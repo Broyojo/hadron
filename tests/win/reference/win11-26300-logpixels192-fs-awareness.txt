@@ -1,0 +1,62 @@
+== 192 d3d9 1920 1080 (fresh copy t\d3d9-1920-1080.exe)
+start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+fullscreen, later: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 1920,1080
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080
+== 192 d3d9 3840 2160 (fresh copy t\d3d9-3840-2160.exe)
+start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(3840,2160) client 3840x2160; cursor 1920,1080
+fullscreen, later: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(3840,2160) client 3840x2160; cursor 1920,1080
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(3840,2160) client 3840x2160; cursor 1920,1080
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080
+== 192 dxgi 1920 1080 (fresh copy t\dxgi-1920-1080.exe)
+start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+D3D11CreateDeviceAndSwapChain 0
+swapchain created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+SetFullscreenState(TRUE) 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+left fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 1920,1080
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080
+== 192 dxgi 3840 2160 (fresh copy t\dxgi-3840-2160.exe)
+start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+D3D11CreateDeviceAndSwapChain 0
+swapchain created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+SetFullscreenState(TRUE) 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+left fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 1920,1080
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080
+== 192 cdsfull 1920 1080 (fresh copy tstart: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+ChangeDisplaySettings 0
+mode set: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 960x540; monitor 960x540; mode 1920x1080; window (0,0)-(640,480) client 640x480; cursor 480,270
+covering: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 960x540; monitor 960x540; mode 1920x1080; window (0,0)-(960,540) client 960x540; cursor 480,270
+mode restored: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+== 192 cdsfull 3840 2160 (fresh copy tstart: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+ChangeDisplaySettings 0
+mode set: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+covering: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+mode restored: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+== 192 cds 1920 1080 (fresh copy tstart: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
+window created: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 960,540
+ChangeDisplaySettings 0
+mode set: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 960x540; monitor 960x540; mode 1920x1080; window (0,0)-(640,480) client 640x480; cursor 480,270
+covering: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 960x540; monitor 960x540; mode 1920x1080; window (0,0)-(960,540) client 960x540; cursor 480,270
+mode restored: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1920x1080; monitor 1920x1080; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 960,540
