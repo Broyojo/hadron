@@ -1,0 +1,127 @@
+From a07113928d291d68998fbbdc23b83c9742209fcf Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 14:02:11 -0500
+Subject: [PATCH] wsi/metal: Support stretched presentation
+
+A CAMetalLayer scales its drawable to its bounds, so report
+VK_PRESENT_SCALING_STRETCH_BIT_KHR, make sure the layer stretches
+(kCAGravityResize) when a swapchain asks for it, and do not call a
+present suboptimal when its image is stretched over a layer of another
+size.
+
+Wine creates swapchains for windows it scales for DPI that way; the
+present answered VK_SUBOPTIMAL_KHR every frame, and vkd3d-proton
+recreated its swapchain on each one.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/vulkan/wsi/wsi_common_metal.c       | 31 +++++++++++++++++++++----
+ src/vulkan/wsi/wsi_common_metal_layer.h |  3 +++
+ src/vulkan/wsi/wsi_common_metal_layer.m | 10 ++++++++
+ 3 files changed, 39 insertions(+), 5 deletions(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_metal.c b/src/vulkan/wsi/wsi_common_metal.c
+index b1e3f2ec22d..5597aa313c3 100644
+--- a/src/vulkan/wsi/wsi_common_metal.c
++++ b/src/vulkan/wsi/wsi_common_metal.c
+@@ -130,13 +130,19 @@ wsi_metal_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+       }
+ 
+       case VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR: {
+-         /* TODO: support scaling */
++         /* A CAMetalLayer scales its drawable to its bounds (contentsGravity
++          * kCAGravityResize), so an image of any size can be stretched over
++          * the surface. Other scaling and gravities are not supported.
++          */
+          VkSurfacePresentScalingCapabilitiesKHR *scaling = ext;
+-         scaling->supportedPresentScaling = 0;
++         scaling->supportedPresentScaling = VK_PRESENT_SCALING_STRETCH_BIT_KHR;
+          scaling->supportedPresentGravityX = 0;
+          scaling->supportedPresentGravityY = 0;
+-         scaling->minScaledImageExtent = caps->surfaceCapabilities.minImageExtent;
+-         scaling->maxScaledImageExtent = caps->surfaceCapabilities.maxImageExtent;
++         scaling->minScaledImageExtent = (VkExtent2D) { 1, 1 };
++         scaling->maxScaledImageExtent = (VkExtent2D) {
++            wsi_device->maxImageDimension2D,
++            wsi_device->maxImageDimension2D,
++         };
+          break;
+       }
+ 
+@@ -366,6 +372,11 @@ struct wsi_metal_swapchain {
+    /* VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR */
+    bool opaque_composition;
+ 
++   /* VK_PRESENT_SCALING_STRETCH_BIT_KHR: an image that does not match the
++    * layer's size is stretched over it, so that is not suboptimal.
++    */
++   bool stretch;
++
+    struct wsi_metal_image images[0];
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(wsi_metal_swapchain, base.base, VkSwapchainKHR,
+@@ -718,7 +729,8 @@ wsi_metal_swapchain_queue_present(struct wsi_swapchain *wsi_chain,
+ 
+    uint32_t width = 0u, height = 0u;
+    wsi_metal_layer_size(chain->surface->pLayer, &width, &height);
+-   bool is_optimal = (width == chain->extent.width && height == chain->extent.height);
++   bool is_optimal = chain->stretch ||
++                     (width == chain->extent.width && height == chain->extent.height);
+    return is_optimal ? VK_SUCCESS : VK_SUBOPTIMAL_KHR;
+ }
+ 
+@@ -951,6 +963,15 @@ wsi_metal_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    chain->current_image_index = 0;
+    chain->opaque_composition = opaque_composition;
+ 
++   const VkSwapchainPresentScalingCreateInfoKHR *scaling =
++      vk_find_struct_const(pCreateInfo->pNext,
++                           SWAPCHAIN_PRESENT_SCALING_CREATE_INFO_KHR);
++   if (scaling &&
++       (scaling->scalingBehavior & VK_PRESENT_SCALING_STRETCH_BIT_KHR)) {
++      chain->stretch = true;
++      wsi_metal_layer_set_stretch(metal_surface->pLayer);
++   }
++
+    chain->present_info = wsi_metal_create_present_info();
+    if (chain->present_info == NULL) {
+       result = VK_ERROR_OUT_OF_HOST_MEMORY;
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.h b/src/vulkan/wsi/wsi_common_metal_layer.h
+index f98fd1a1c74..05876f89a6b 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.h
++++ b/src/vulkan/wsi/wsi_common_metal_layer.h
+@@ -23,6 +23,9 @@ void
+ wsi_metal_layer_set_immediate(const CAMetalLayer *metal_layer,
+                               bool enable_immediate);
+ 
++void
++wsi_metal_layer_set_stretch(const CAMetalLayer *metal_layer);
++
+ VkResult
+ wsi_metal_layer_configure(const CAMetalLayer *metal_layer,
+    uint32_t width, uint32_t height, uint32_t image_count,
+diff --git a/src/vulkan/wsi/wsi_common_metal_layer.m b/src/vulkan/wsi/wsi_common_metal_layer.m
+index 6308d70da11..ebf6e292705 100644
+--- a/src/vulkan/wsi/wsi_common_metal_layer.m
++++ b/src/vulkan/wsi/wsi_common_metal_layer.m
+@@ -142,6 +142,16 @@
+    metal_layer.displaySyncEnabled = !enable_immediate;
+ }
+ 
++void
++wsi_metal_layer_set_stretch(const CAMetalLayer *metal_layer)
++{
++   @autoreleasepool {
++      /* Core Animation then scales the drawable to the layer's bounds, which
++       * is VK_PRESENT_SCALING_STRETCH_BIT_KHR. */
++      metal_layer.contentsGravity = kCAGravityResize;
++   }
++}
++
+ VkResult
+ wsi_metal_layer_configure(const CAMetalLayer *metal_layer,
+    uint32_t width, uint32_t height, uint32_t image_count,
+-- 
+2.54.0 (Apple Git-157)
+

@@ -3752,3 +3752,26 @@ changed. panvk runs the same two passes.
 **Open:** while the game shows its "might not have exited correctly" message box at start,
 vkd3d-proton recreates its swapchain on every present (about 60 a second, 55,000 log lines in
 15 minutes).
+
+## Vulkan swapchains were recreated on every present in windows Wine scales for DPI (fixed, #98, issue #61)
+
+The open item of #97: behind Subnautica 2's start-up message box, vkd3d-proton recreated its
+swapchain about 60 times a second, 8,300 times in one run. Every present answered
+`VK_SUBOPTIMAL_KHR`, and vkd3d-proton recreates on that. It is not the message box's doing: any
+Vulkan or Direct3D 12 program in a window Wine scales for DPI does it, which with Hadron's default
+Retina mode (192 DPI) is every program that is not DPI-aware. `tests/win/vk-hidden-swapchain.c`
+shows it in five presents.
+
+**Two bugs together.** Win32u creates the host swapchain at the program's size and asks the driver
+to stretch it to the window's pixels with `VkSwapchainPresentScalingCreateInfoEXT`, but only when
+the instance has `VK_EXT_surface_maintenance1`, and its check read `has_VK_KHR_win32_surface` after
+the line that clears it for the host's extension list. The struct was never passed (upstream Wine
+still reads the flag there, as of 2026-12-04; Wine 0055 keeps it before it is cleared). And
+Mesa's Metal WSI had stretching as a TODO: it reported no present scaling, and it called a present
+suboptimal whenever the layer's size in pixels differed from the swapchain's. Mesa 0082 reports
+`VK_PRESENT_SCALING_STRETCH_BIT_KHR` (a `CAMetalLayer` scales its drawable to its bounds), sets the
+layer's `contentsGravity` to resize when a swapchain asks to stretch, and stops calling those
+presents suboptimal.
+
+With both, the test's ten presents return `VK_SUCCESS` (they returned `VK_SUBOPTIMAL_KHR` with
+either fix alone), and Subnautica 2 creates its swapchain twice in a run, on the mini.
