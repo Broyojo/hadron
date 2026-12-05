@@ -1,0 +1,1158 @@
+From 610b5e68497243d198eca2dcfaf73ee8899a9086 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 01:31:34 -0500
+Subject: [PATCH] d3d9: Lose the device and minimise the window when a
+ fullscreen app loses the focus, as D3D9 does
+
+On Windows a plain device in fullscreen is lost when the app loses the
+focus, and its window is minimised. Once the app is active again,
+TestCooperativeLevel answers D3DERR_DEVICENOTRESET until the app's
+Reset, which sets the display mode again. An extended device is not
+lost: its presents are occluded, and the mode comes back on activation.
+
+The layer left the window in place and the device working. Once the
+desktop's mode was back, a game's window stayed at the size of the mode
+it had set, a corner of the screen (Five Nights at Freddy's, Hadron issue
+178). The device now follows native. While it is lost, Present sends
+what the frame recorded without showing it, so recorded uploads are kept.
+
+Wine's d3d9 tests, i686 under the arm64 Wine, before and after:
+test_wndproc 4253, 4294, 4298, 4416, 4420 and 4483, test_lost_device
+12140-12195 and d3d9ex test_wndproc 3107 pass now, and no other site
+moves. Their pins are gone from every leg of the baseline.
+---
+ docs/STATUS.md                  |   7 +-
+ unix/conformance/CONFORMANCE.md | 110 ++++++++++-----------
+ unix/conformance/baseline.txt   | 168 --------------------------------
+ windows/d3d9/src/cursor.rs      |  26 +++--
+ windows/d3d9/src/device.rs      |  99 ++++++++++++++++++-
+ windows/d3d9/src/fullscreen.rs  |  37 +++++--
+ windows/d3d9/src/swapchain.rs   |   3 +
+ windows/types/src/hresult.rs    |   3 +
+ windows/types/src/lib.rs        |   2 +-
+ 9 files changed, 207 insertions(+), 248 deletions(-)
+
+diff --git a/docs/STATUS.md b/docs/STATUS.md
+index c82d9f3..ca3b483 100644
+--- a/docs/STATUS.md
++++ b/docs/STATUS.md
+@@ -269,9 +269,10 @@ unless its entry says otherwise.
+   does not expect; with no export it sees a d3d9.dll without the bridge.
+ - Physical display-mode switching: the mode is meant to stay virtual, see the
+   [Fullscreen](../INSTALL.md#fullscreen) section of `INSTALL.md`.
+-- Device loss on focus changes: no exclusive mode is taken, so a focus
+-  change loses nothing, and `TestCooperativeLevel` reports `D3D_OK` across
+-  it. A device is lost only when the layer itself fails: a frame that
++- Device loss from the layer itself. (A focus loss in fullscreen loses a
++  plain device as on native: `D3DERR_DEVICELOST` while the app is inactive,
++  `D3DERR_DEVICENOTRESET` once it is back, until its `Reset`.) Otherwise a
++  device is lost only when the layer itself fails: a frame that
+   cannot be encoded or submitted to Metal, such as a depth transfer whose
+   private planes cannot be allocated, latches `D3DERR_DEVICELOST`. A frame
+   whose commands cannot be recorded because the layer's own command buffer
+diff --git a/unix/conformance/CONFORMANCE.md b/unix/conformance/CONFORMANCE.md
+index 2058216..4543c74 100644
+--- a/unix/conformance/CONFORMANCE.md
++++ b/unix/conformance/CONFORMANCE.md
+@@ -963,7 +963,7 @@ hard-to-fix or low-value defect is still `real`):
+   changes this machine's macdrv rejects, so the desktop-mode sites read zero
+   there; the fetch4 counts wobble with the attached display). Second, the
+   site's count flaps below the pin on one environment, and only a read above
+-  the pin would mean something (test_wndproc 4315, and 4298/4324/4325).
++  the pin would mean something (test_wndproc 4315, and 4324/4325).
+   Reading below the pin is tolerated and does not demand a re-record; reading
+   above it gates like any regression. The tag adds only that tolerance; the
+   divergence's nature stays in the cluster prose. Like `flaky` it is assigned
+@@ -1015,8 +1015,8 @@ Audit provenance: every cluster below was re-derived on 2026-07-20 from the
+ Wine test source, the raw actual-vs-expected failure messages
+ (`MTLD3D_CONFORMANCE_RAW_DIR`), and the implementation — independently
+ re-checked before retagging. Current classifications, counted from the
+-`Sites:` tokens below on 2026-10-25: 0 `real`, 177 `expected`, 3 `caps`,
+-7 `ceiling`, 3 `flaky`, 0 `untriaged`, 190 unique sites in all.
++`Sites:` tokens below on 2026-12-05: 0 `real`, 166 `expected`, 3 `caps`,
++6 `ceiling`, 3 `flaky`, 0 `untriaged`, 178 unique sites in all.
+ The 2026-07-20 audit recorded all 24 Apple-family subtest-legs of Wine
+ 11.0's tests `crash=0`; on Wine 11.19's tests some record `crash=1`, as the
+ 2026-10-18 note below says, and Wine 11.20's tests keep them.
+@@ -1149,6 +1149,11 @@ same counts, so none of them is `@mac2`-only.)
+ (2026-10-05: test_wndproc 4298 moved from `expected` to `ceiling`, and
+ 4324/4325 joined it, pinned at one on the `i686` and `i686+intel` device
+ legs; the cluster says why.)
++(2026-12-05, Hadron: a focus loss in fullscreen loses a plain device and
++minimises its window, as native does. test_wndproc 4253, 4294, 4298, 4416,
++4420 and 4483, test_lost_device 12140-12195 and d3d9ex test_wndproc 3107
++pass and lost their pins on every leg; read on the `i686-arm64` leg before
++and after, with no other site moving.)
+ (2026-09-30: the adapter mode table stopped leaving out sizes more than 15 %
+ from the desktop's aspect, which made 640x480 a settable mode on the Intel CI
+ image: its display runs 3840x2160 and user32 lists 640x480 for it, so a
+@@ -1260,9 +1265,10 @@ their rendering and mouse handling from the window, so the window-sized back
+ buffer is the assignment that keeps them consistent. We still do not reject
+ such a request, which is the one `expected` site left in this area.
+ 
+-The focus half follows native too: `WM_ACTIVATEAPP FALSE` puts the registry
+-mode back and `WM_ACTIVATEAPP TRUE` sets the mode and re-covers the monitor
+-again; the window is never minimised and the device is never lost. The
++The focus half follows native too: `WM_ACTIVATEAPP FALSE` loses the device,
++puts the registry mode back and minimises the window; a plain device sets
++the mode again at the app's `Reset`, an extended one on `WM_ACTIVATEAPP
++TRUE`, which also re-covers the monitor. The
+ harness pins emulated mode switching and Retina mode so window-management
+ assertions use a stable physical-pixel coordinate space.
+ 
+@@ -1300,10 +1306,10 @@ walk further):
+   follows a create or Reset, `GetSystemMetrics` and the window rect report
+   it, and the registry mode comes back when the device loses focus
+   (`WM_ACTIVATEAPP FALSE`), leaves fullscreen (windowed `Reset`, final
+-  release) or the process exits. Where we diverge from native on purpose:
+-  the mode is set again on `WM_ACTIVATEAPP TRUE` rather than at the app's
+-  next `Reset`, because the device is never reported lost and so nothing
+-  would prompt that `Reset` (test_wndproc 4298).
++  release) or the process exits. As on native, a plain device sets it
++  again at the app's next `Reset`, which the device's loss prompts
++  (test_wndproc 4298); an extended device, which is not lost, has it set
++  again on `WM_ACTIVATEAPP TRUE`.
+ 
+ #### The scaled leg
+ 
+@@ -1358,10 +1364,10 @@ baseline.
+ 
+ ### device.c/test_wndproc
+ Sites: 4215=expected
+-Sites: 4219=expected 4244=expected 4253=expected 4289=expected
+-Sites: 4294=expected 4298=ceiling 4315=ceiling 4324=ceiling 4325=ceiling
+-Sites: 4336=expected 4416=expected
+-Sites: 4420=expected 4428=expected 4483=expected 4521=expected 4541=expected
++Sites: 4219=expected 4244=expected 4289=expected
++Sites: 4315=ceiling 4324=ceiling 4325=ceiling
++Sites: 4336=expected
++Sites: 4428=expected 4521=expected 4541=expected
+ Sites: 4568=expected 4547=expected 4471=flaky
+ Sites: 4476=flaky
+ 
+@@ -1373,16 +1379,18 @@ A fullscreen create activates the focus window as native does, one
+ styled and shown, so the create's `WM_WINDOWPOSCHANGING`, `WM_ACTIVATE` and
+ `WM_SETFOCUS` on the focus window (4203) and the focus and foreground
+ windows read after it (4208/4210) pass in both iterations, the
+-`D3DCREATE_NOWINDOWCHANGES` one included. The rest of the fullscreen focus
+-lifecycle we deliberately do not drive: no focus-
+-window subclass (4219/4568), no WM_* activation/mode message generation
+-on focus loss, re-activation or mode change
+-(4244/4289/4315/4336/4428/4521/4541), no focus-window minimize
+-(4416), device-never-lost TestCooperativeLevel (4253/4294/4420/4483).
+-4298 (both iterations) expects the desktop still at the registry mode after
+-the app is re-activated, native leaving the mode-set to the app's next
+-`Reset`; we set the device's mode again on `WM_ACTIVATEAPP TRUE`, because a
+-device that is never lost gives the app no reason to `Reset`.
++`D3DCREATE_NOWINDOWCHANGES` one included. A focus loss follows native: the
++device window's subclass sees `WM_ACTIVATEAPP FALSE`, the device is lost
++(`TestCooperativeLevel` and `Present` answer `D3DERR_DEVICELOST`, `Reset`
++fails with it while the app is inactive), the registry mode is put back
++and a visible window not created with `D3DCREATE_NOWINDOWCHANGES` is
++minimised (4416). On `WM_ACTIVATEAPP TRUE` a plain device answers
++`D3DERR_DEVICENOTRESET` until the app's `Reset` (4253/4294/4420/4483), which
++sets the mode again, so the desktop is still at the registry mode after
++the app is re-activated (4298). The rest of the fullscreen focus lifecycle
++we deliberately do not drive: no focus-window subclass (4219/4568), no WM_*
++activation/mode message generation on focus loss, re-activation or mode
++change (4244/4289/4315/4336/4428/4521/4541).
+ Caveat on 4215: it fails because OUR cursor wndproc subclass replaced the
+ device window's proc — a deliberate, load-bearing hook we keep (cursor
+ realization), not a missing feature.
+@@ -1400,10 +1408,10 @@ message-observation counts; unlike `flaky`, it still rejects counts above
+ the pin. This changes no focus or activation behavior and does not establish
+ that the message contract is fixed.
+ 
+-4298, 4324 and 4325 move together now and then on i686: in one iteration
+-4298 passes, and 4324/4325, the desktop mode read back after the hidden
+-device window loses focus, fail, so the device reads `4298 2 -> 1`,
+-`4324 0 -> 1` and `4325 0 -> 1`. That happened on 2026-09-13 and again on
++4324 and 4325, the desktop mode read back after the hidden device window
++loses focus, failed now and then on i686 while the device set its mode
++again on activation, together with one of the two 4298 reads passing:
++`4298 2 -> 1`, `4324 0 -> 1` and `4325 0 -> 1`. That happened on 2026-09-13 and again on
+ 2026-10-04, the second time with no other Wine session on the machine, in
+ one of about a hundred local i686 device runs between 2026-10-01 and
+ 2026-10-05. None of the 985 i686 device legs CI ran between 2026-09-21 and
+@@ -1412,8 +1420,9 @@ the counts allow, which is conjecture: a deactivation that macdrv delivers
+ late restores the registry mode before 4298 reads it, the app is then
+ inactive when the test's `Reset` sets the device's mode again, and the
+ second `SetForegroundWindow(GetDesktopWindow())` changes no activation, so
+-no `WM_ACTIVATEAPP(FALSE)` arrives to restore it. 4298 stays the decision
+-recorded above; `ceiling` keeps its pin of two and tolerates one. 4324 and
++no `WM_ACTIVATEAPP(FALSE)` arrives to restore it. Since a plain device
++leaves the mode to the app's `Reset`, 4298 passes and carries no pin; the
++4324/4325 pins stay until a run shows the conjecture's path is gone. 4324 and
+ 4325 are pinned at one on the `i686` and `i686+intel` device legs (the
+ second carries the native leg's pins). Every other leg carries no pin, the
+ arm64 Wine's `i686-arm64` legs included, which read zero in every run so
+@@ -1423,18 +1432,12 @@ re-record on a run where they read zero drops the 4324/4325 pins from both
+ legs, and they must be put back by hand, as they were after the 2026-10-18
+ re-record onto the 11.19 tests.
+ 
+-4253/4294/4420/4483 are the kept device-loss divergence, not an unwritten
+-stub: no exclusive mode is ever taken, so nothing is ever lost, and
+-`TestCooperativeLevel` answers `D3D_OK` across a focus change. The
+-transition is detectable (the device window's subclass already handles
+-`WM_ACTIVATEAPP` for the registry-mode restore), so this is a decision
+-rather than a gap: reporting a loss that did not happen sends every
+-fullscreen game through releasing and rebuilding its whole `D3DPOOL_DEFAULT`
+-working set on each activation change, which costs frame time and risks the
+-game's own recreate path, for a device that lost nothing. The
+-`D3DERR_DEVICENOTRESET` half is real and implemented: a failed `Reset`
+-latches it until one succeeds. Listed under Deliberately not implemented
+-in `docs/STATUS.md`.
++4253/4294/4420/4483 pass: a focus loss in fullscreen loses a plain device,
++as on native, and it waits for `Reset` once the app is active again. The
++application releases and rebuilds its `D3DPOOL_DEFAULT` resources then, as
++it does on Windows. While it is lost, `Present` sends what the frame
++recorded without showing it, so uploads recorded in it are not dropped. The
++`D3DERR_DEVICENOTRESET` a failed `Reset` latches is unchanged.
+ 
+ 4547 is `expected`, and follows from the same no-modeset decision as the
+ message sites above. Both mode-change `Reset`s expect the device window to be
+@@ -1657,18 +1660,6 @@ branch. Our rename-on-DISCARD model returns fresh backing by design, and
+ DISCARD contents are spec-undefined, so our behavior is legal. Intent to
+ keep (the rename model is core).
+ 
+-### device.c/test_lost_device
+-Sites: 12140=expected 12142=expected 12149=expected 12151=expected
+-Sites: 12195=expected
+-
+-Focus-loss/device-lost lifecycle: TestCooperativeLevel/Present/Reset must
+-report DEVICELOST/DEVICENOTRESET across a fullscreen focus cycle. Our
+-device is never lost to focus by design (no exclusive fullscreen, no GPU
+-loss on Metal). The non-OK `TestCooperativeLevel` answers we give are the
+-DEVICENOTRESET latch a failed `Reset` leaves behind, which is the windowed
+-API contract test_reset exercises, and the DEVICELOST a frame the layer
+-failed to encode or submit latches, which no focus change produces.
+-
+ ### device.c/test_check_device_format
+ Sites: 12685=expected 12690=expected
+ 
+@@ -2139,7 +2130,7 @@ run under Wine counts it; 2049 and 2051 accept no `D3D_OK` at all. The
+ 
+ ### d3d9ex.c/test_wndproc
+ Sites: 2920=expected 2924=expected
+-Sites: 2949=expected 2957=expected 3007=expected 3036=expected 3107=expected
++Sites: 2949=expected 2957=expected 3007=expected 3036=expected
+ Sites: 3183=expected 3203=expected 3209=expected 3230=expected
+ 
+ The extended copy of `device.c/test_wndproc`, and the same decisions. The
+@@ -2148,10 +2139,11 @@ the focus and foreground windows after it (2913, 2915) pass, as `device.c`
+ 4203/4208/4210 do. Not driven: activation or mode message generation on
+ focus loss, re-activation or mode change (2949, 3007, 3036, 3183, 3203),
+ the cursor subclass on the device
+-window rather than a subclass of the focus window (2920, 2924, 3230), no
+-focus-window minimize (3107), and a `WINDOWPOS` the message walk never
++window rather than a subclass of the focus window (2920, 2924, 3230), and a
++`WINDOWPOS` the message walk never
+ reaches (3209, as `device.c` 4547). 2957 expects `S_PRESENT_OCCLUDED` from
+-`CheckDeviceState` after the focus loss, the occlusion decision above.
++`CheckDeviceState` after the focus loss, the occlusion decision above. The
++focus window is minimised on the focus loss, as native does (3107 passes).
+ 
+ On the `@mac2` legs d3d9ex runs on the display's own mode because the
+ runner starts the prefix's session again after `device.c/test_mode_change`
+@@ -2163,7 +2155,7 @@ ones included, reads:
+ | Count | Sites |
+ | --- | --- |
+ | 2 | 2920, 2924, 2949, 2957, 3007, 3036, 3230 |
+-| 1 | 3107, 3183, 3203, 3209 |
++| 1 | 3183, 3203, 3209 |
+ 
+ ### d3d9ex.c/test_wndproc_windowed
+ Sites: 3331=expected 3345=expected 3349=expected 3356=expected 3399=expected
+diff --git a/unix/conformance/baseline.txt b/unix/conformance/baseline.txt
+index ec93c27..12dc7e0 100644
+--- a/unix/conformance/baseline.txt
++++ b/unix/conformance/baseline.txt
+@@ -15,20 +15,14 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4324 count=1
+   device.c:4325 count=1
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -50,11 +44,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -128,7 +117,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -155,20 +143,14 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4324 count=1
+   device.c:4325 count=1
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -190,11 +172,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -269,7 +246,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -296,16 +272,10 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -332,11 +302,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -410,7 +375,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -437,16 +401,10 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -468,11 +426,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -578,7 +531,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -605,18 +557,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -638,11 +584,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -716,7 +657,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -743,18 +683,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -776,11 +710,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -855,7 +784,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -882,16 +810,10 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -918,11 +840,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -996,7 +913,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1023,16 +939,10 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1054,11 +964,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -1164,7 +1069,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1191,18 +1095,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1224,11 +1122,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -1303,7 +1196,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1330,18 +1222,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1363,11 +1249,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -1443,7 +1324,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1470,18 +1350,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1503,11 +1377,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -1614,7 +1483,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1641,18 +1509,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1674,11 +1536,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -1752,7 +1609,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1779,18 +1635,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1812,11 +1662,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12780 count=72
+   device.c:12819 count=477
+@@ -1891,7 +1736,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+@@ -1918,18 +1762,12 @@
+   device.c:4215 count=2
+   device.c:4219 count=2
+   device.c:4244 count=2
+-  device.c:4253 count=2
+   device.c:4289 count=1
+-  device.c:4294 count=2
+-  device.c:4298 count=2
+   device.c:4315 count=2
+   device.c:4336 count=2
+-  device.c:4416 count=1
+-  device.c:4420 count=2
+   device.c:4428 count=2
+   device.c:4471 count=1
+   device.c:4476 count=1
+-  device.c:4483 count=2
+   device.c:4521 count=1
+   device.c:4541 count=1
+   device.c:4547 count=1
+@@ -1951,11 +1789,6 @@
+   device.c:8697 count=30
+   device.c:10070 count=1
+   device.c:10075 count=1
+-  device.c:12140 count=1
+-  device.c:12142 count=1
+-  device.c:12149 count=1
+-  device.c:12151 count=1
+-  device.c:12195 count=1
+   device.c:12685 count=1
+   device.c:12690 count=1
+   device.c:12780 count=72
+@@ -2061,7 +1894,6 @@
+   d3d9ex.c:2957 count=2
+   d3d9ex.c:3007 count=2
+   d3d9ex.c:3036 count=2
+-  d3d9ex.c:3107 count=1
+   d3d9ex.c:3183 count=1
+   d3d9ex.c:3203 count=1
+   d3d9ex.c:3209 count=1
+diff --git a/windows/d3d9/src/cursor.rs b/windows/d3d9/src/cursor.rs
+index ad86788..0c77a2b 100644
+--- a/windows/d3d9/src/cursor.rs
++++ b/windows/d3d9/src/cursor.rs
+@@ -1715,11 +1715,13 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
+             cur.dirty(), current_thread_id(),
+         );
+     } else if msg == WM_ACTIVATEAPP {
+-        // The D3D9 fullscreen mode contract, both halves. Deactivation puts
+-        // the registry display mode back, as native D3D9 does; the window
+-        // stays where it is (no minimise, no device loss). Activation re-sets
+-        // the device's mode and re-covers the monitor, deferred to the next
+-        // pump (see `WM_APP_REACTIVATE_FULLSCREEN`). `WM_ACTIVATEAPP` reaches
++        // The D3D9 fullscreen focus contract, both halves, as native D3D9
++        // has it. Deactivation loses the device, puts the registry display
++        // mode back and minimises the window. Activation leaves a plain
++        // device waiting for the application's `Reset`, which sets the mode
++        // and the window again; an extended device has its mode set again
++        // and the monitor re-covered, deferred to the next pump (see
++        // `WM_APP_REACTIVATE_FULLSCREEN`). `WM_ACTIVATEAPP` reaches
+         // every top-level window of the thread, so the subclassed device
+         // window sees it even when the focus window was the active one.
+         // The deactivation takes the window, not the device: its restore
+@@ -1727,12 +1729,22 @@ extern "system" fn cursor_wnd_proc(hwnd: *mut c_void, msg: u32, wp: usize, lp: i
+         // this procedure and borrow the device mutably.
+         // SAFETY: see WM_SETCURSOR branch — `dev_ptr` is live for the
+         // lifetime of the subclass.
+-        let fullscreen = unsafe { (*dev_ptr).fullscreen_window() };
++        let dev = unsafe { &*dev_ptr };
++        let fullscreen = dev.fullscreen_window();
+         if let Some(window) = fullscreen
+             && wp == 0
+         {
+-            crate::fullscreen::deactivate(window);
++            dev.lose_focus();
++            crate::fullscreen::deactivate(window, dev.manages_window());
++        } else if fullscreen.is_some() && !dev.is_extended() {
++            dev.regain_focus();
++            debug!(
++                target: LOG_TARGET,
++                "wndproc WM_ACTIVATEAPP TRUE on a fullscreen device; it waits for Reset tid={}",
++                current_thread_id(),
++            );
+         } else if fullscreen.is_some() {
++            dev.regain_focus();
+             debug!(
+                 target: LOG_TARGET,
+                 "wndproc WM_ACTIVATEAPP TRUE on a fullscreen device; re-assert posted tid={}",
+diff --git a/windows/d3d9/src/device.rs b/windows/d3d9/src/device.rs
+index 3dbd9ba..687feec 100644
+--- a/windows/d3d9/src/device.rs
++++ b/windows/d3d9/src/device.rs
+@@ -1,7 +1,7 @@
+ use core::{ffi::c_void, mem::MaybeUninit, ops::DerefMut, ptr::NonNull};
+ use std::sync::{
+     Arc, Mutex,
+-    atomic::{AtomicU32, AtomicU64, Ordering},
++    atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
+ };
+ 
+ use log::{debug, error, info, trace, warn};
+@@ -367,6 +367,14 @@ bitflags::bitflags! {
+     }
+ }
+ 
++
++/// [`DeviceInner::focus`]: no focus loss holds the device.
++pub const FOCUS_ACTIVE: u8 = 0;
++/// [`DeviceInner::focus`]: the application lost the focus in fullscreen and is still inactive.
++pub const FOCUS_LOST: u8 = 1;
++/// [`DeviceInner::focus`]: the application is active again; a plain device waits for its `Reset`.
++pub const FOCUS_NOT_RESET: u8 = 2;
++
+ pub struct DeviceInner {
+     // Metal handles / presentation.
+     device_handle: MetalHandle<MTLDeviceKind>,
+@@ -412,6 +420,12 @@ pub struct DeviceInner {
+     ///
+     /// See [`DeviceFlags`].
+     flags: DeviceFlags,
++    /// Where the device stands after the application lost the focus in fullscreen.
++    ///
++    /// One of [`FOCUS_ACTIVE`], [`FOCUS_LOST`] and [`FOCUS_NOT_RESET`]. The
++    /// device window's subclass, which takes no API lock, writes it, so it is
++    /// atomic.
++    focus: AtomicU8,
+     /// Window state saved when this device took its window fullscreen.
+     ///
+     /// `Some` exactly while the device is fullscreen. Restored (and cleared)
+@@ -3562,6 +3576,7 @@ impl Direct3DDevice9 {
+             depth_stencil_handle: info.depth_stencil_handle,
+             depth_stencil_format: info.depth_stencil_format,
+             flags: info.initial_flags,
++            focus: AtomicU8::new(FOCUS_ACTIVE),
+             frame_latency: mtld3d_core::frame_latency::FrameLatency::new(
+                 info.config.present_max_frame_latency,
+             ),
+@@ -3838,6 +3853,70 @@ impl DeviceInner {
+         self.flags.contains(DeviceFlags::NOT_RESET)
+     }
+ 
++    /// The application lost the focus while this device was fullscreen.
++    ///
++    /// Native D3D9 then loses a plain device: `TestCooperativeLevel` and
++    /// `Present` answer `D3DERR_DEVICELOST` and `Reset` fails with it until
++    /// the application is active again. An extended device only has its
++    /// presents occluded.
++    pub fn lose_focus(&self) {
++        let _ = self.focus.compare_exchange(
++            FOCUS_ACTIVE,
++            FOCUS_LOST,
++            Ordering::AcqRel,
++            Ordering::Acquire,
++        );
++    }
++
++    /// The application is active again after a focus loss.
++    ///
++    /// A plain device now waits for the application's `Reset`
++    /// (`D3DERR_DEVICENOTRESET`), which sets the display mode again; an
++    /// extended device goes on at once.
++    pub fn regain_focus(&self) {
++        let next = if self.is_extended() {
++            FOCUS_ACTIVE
++        } else {
++            FOCUS_NOT_RESET
++        };
++        let _ = self.focus.compare_exchange(FOCUS_LOST, next, Ordering::AcqRel, Ordering::Acquire);
++    }
++
++    /// `true` while the application is inactive after losing the focus in fullscreen.
++    pub fn focus_lost(&self) -> bool {
++        self.focus.load(Ordering::Acquire) == FOCUS_LOST
++    }
++
++    /// What `TestCooperativeLevel` answers for a focus loss, `None` without one.
++    pub fn focus_cooperative_level(&self) -> Option<i32> {
++        match self.focus.load(Ordering::Acquire) {
++            FOCUS_LOST => Some(mtld3d_types::D3DERR_DEVICELOST),
++            FOCUS_NOT_RESET => Some(mtld3d_types::D3DERR_DEVICENOTRESET),
++            _ => None,
++        }
++    }
++
++    /// What a present answers while a focus loss holds the device, `None` without one.
++    ///
++    /// `D3DERR_DEVICELOST` on a plain device until its `Reset`,
++    /// `S_PRESENT_OCCLUDED` on an extended one while the application is
++    /// inactive. Nothing is shown, but the frame is sent without a present:
++    /// it holds what the application recorded, uploads included, which must
++    /// reach the GPU and must not pile up while the device stays lost.
++    pub fn focus_lost_present(&mut self) -> Option<i32> {
++        if self.focus.load(Ordering::Acquire) == FOCUS_ACTIVE {
++            return None;
++        }
++        if self.flush_current_frame_blocking().is_err() {
++            self.discard_unsendable_frame();
++        }
++        Some(if self.is_extended() {
++            mtld3d_types::S_PRESENT_OCCLUDED
++        } else {
++            mtld3d_types::D3DERR_DEVICELOST
++        })
++    }
++
+     /// `true` for a device an interface `Direct3DCreate9Ex` made created.
+     pub const fn is_extended(&self) -> bool {
+         self.flags.contains(DeviceFlags::EXTENDED)
+@@ -4755,9 +4834,10 @@ struct ParentIUnknownVtbl {
+ extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
+     let _api = device_api_lock(this);
+     let _timer = device_timer(this, DeviceSubCategory::Misc);
+-    // No exclusive mode is ever taken, so focus changes never lose the device.
+     // The non-OK answers are the failure latch a step the layer could not
+-    // complete leaves behind (a failed encode, submission or capture) and the
++    // complete leaves behind (a failed encode, submission or capture), a focus
++    // loss in fullscreen (DEVICELOST while the application is inactive,
++    // DEVICENOTRESET once it is active again, until its `Reset`), and the
+     // DEVICENOTRESET a failed implicit-resource rebuild leaves.
+     // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
+     let object = unsafe { InPtr::<Direct3DDevice9>::opt(this) };
+@@ -4774,6 +4854,9 @@ extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
+     {
+         return hr;
+     }
++    if let Some(hr) = object.as_ref().and_then(|obj| obj.inner().focus_cooperative_level()) {
++        return hr;
++    }
+     let not_reset = object.is_some_and(|obj| obj.inner().needs_reset());
+     if not_reset {
+         mtld3d_types::D3DERR_DEVICENOTRESET
+@@ -5252,6 +5335,12 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
+         return D3DERR_INVALIDCALL;
+     };
+     let dev = obj.inner();
++    // Native D3D9 refuses a plain device's `Reset` while the application is
++    // inactive after a focus loss; it succeeds once the application is back.
++    if !dev.is_extended() && dev.focus_lost() {
++        debug!(target: LOG_TARGET, "Reset while the application is inactive after a focus loss → DEVICELOST");
++        return mtld3d_types::D3DERR_DEVICELOST;
++    }
+     // What the line a Reset writes compares against, and whether the device
+     // already waits for a successful Reset: a game retries a failing one
+     // every frame, and a success then is a recovery.
+@@ -5605,6 +5694,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
+         dev.reset_to_defaults();
+     }
+     dev.flags.remove(DeviceFlags::NOT_RESET);
++    dev.focus.store(FOCUS_ACTIVE, Ordering::Release);
+ 
+     // 9. On the existing attachment, defer the PresentationInterval change
+     //    to a later frame's first `nextDrawable`. Mutating the attachment
+@@ -6117,6 +6207,9 @@ fn present_impl(
+         return D3DERR_INVALIDCALL;
+     };
+     let dev = obj.inner();
++    if let Some(hr) = dev.focus_lost_present() {
++        return hr;
++    }
+     if dev.needs_reset() {
+         return mtld3d_types::D3DERR_DEVICENOTRESET;
+     }
+diff --git a/windows/d3d9/src/fullscreen.rs b/windows/d3d9/src/fullscreen.rs
+index 185af84..0569bbf 100644
+--- a/windows/d3d9/src/fullscreen.rs
++++ b/windows/d3d9/src/fullscreen.rs
+@@ -464,6 +464,7 @@ unsafe extern "system" {
+     fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
+     fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+     fn IsWindow(hwnd: *mut c_void) -> i32;
++    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+     fn IsZoomed(hwnd: *mut c_void) -> i32;
+     fn MonitorFromPoint(point: Point, flags: u32) -> *mut c_void;
+     fn SetWindowPos(
+@@ -475,8 +476,12 @@ unsafe extern "system" {
+         cy: i32,
+         flags: u32,
+     ) -> i32;
++    fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+ }
+ 
++/// `ShowWindow`'s `SW_MINIMIZE`.
++const SW_MINIMIZE: i32 = 6;
++
+ // Win32 LONG is 32-bit; `SetWindowLongPtrW` only exists on 64-bit Windows,
+ // while 32-bit user32 exports `SetWindowLongW` (the header is a #define
+ // alias). Declare a single Rust-side `SetWindowLongPtrW` symbol per arch
+@@ -1086,7 +1091,10 @@ pub fn update(saved: &mut SavedWindow, mode: Option<ModeRequest>) {
+     );
+ }
+ 
+-/// Re-assert the mode and the monitor rect after the app is activated again.
++/// Re-assert an extended device's mode and monitor rect after the app is activated again.
++///
++/// A plain device is lost on a focus loss and waits for the app's `Reset`
++/// instead, which sets both, as native D3D9 leaves them to it.
+ ///
+ /// The focus-regain half of the mode contract: deactivation put the registry
+ /// mode back (see the cursor subclass's `WM_ACTIVATEAPP` handling), so the
+@@ -1109,22 +1117,37 @@ pub fn reactivate(saved: &mut SavedWindow) {
+     );
+ }
+ 
+-/// Put the registry display mode back after the app lost focus.
++/// Put the registry display mode back and minimise the window after the app lost focus.
+ ///
+ /// The focus-loss half of the mode contract, run from the cursor subclass's
+-/// `WM_ACTIVATEAPP FALSE`. The window stays where it is: native D3D9 neither
+-/// minimises it nor loses the device, and [`reactivate`] re-covers the
+-/// monitor when the app comes back.
++/// `WM_ACTIVATEAPP FALSE`. Native D3D9 minimises a visible fullscreen window
++/// then, unless the device was created with `D3DCREATE_NOWINDOWCHANGES`
++/// (`manage_window` false): on Windows 11 the window is iconic once the focus
++/// is gone (`tests/win/d3d9-focus-loss.c` in Hadron), which the conformance
++/// suite checks too (`IsIconic` on the focus window). Left in place, the window kept the
++/// rect of the mode the app had set, a corner of the desktop once the
++/// registry mode was back. The device is lost with it (see the cursor
++/// subclass's `WM_ACTIVATEAPP`): restoring the window activates the app
++/// again, and its `Reset` sets the mode and the window, or for an extended
++/// device [`reactivate`] does.
+ ///
+ /// It takes the window rather than the session: the restore broadcasts
+ /// `WM_DISPLAYCHANGE` synchronously, which can re-enter the subclass and
+ /// borrow the device mutably, so no borrow of the device may span it.
+-pub fn deactivate(hwnd: *mut c_void) {
++pub fn deactivate(hwnd: *mut c_void, manage_window: bool) {
+     let restore = restore_registry_mode();
++    // SAFETY: plain user32 calls on a window handle; a stale handle fails them.
++    let minimise = manage_window && unsafe { IsWindowVisible(hwnd) } != 0;
++    if minimise {
++        let _driving = DrivingGuard::new(hwnd);
++        // SAFETY: as above.
++        unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
++    }
+     log!(
+         target: LOG_TARGET,
+         if restore.failed() { Level::Warn } else { Level::Info },
+-        "app deactivated, fullscreen window {hwnd:p} left in place: {restore}",
++        "app deactivated, fullscreen window {hwnd:p} {}: {restore}",
++        if minimise { "minimised" } else { "left in place" },
+     );
+ }
+ 
+diff --git a/windows/d3d9/src/swapchain.rs b/windows/d3d9/src/swapchain.rs
+index e2dc2ea..006d51a 100644
+--- a/windows/d3d9/src/swapchain.rs
++++ b/windows/d3d9/src/swapchain.rs
+@@ -401,6 +401,9 @@ extern "system" fn swapchain_present(
+                 chain.presentation_interval);
+         }
+     }
++    if let Some(hr) = dev.focus_lost_present() {
++        return hr;
++    }
+     if dev.needs_reset() {
+         return D3DERR_DEVICENOTRESET;
+     }
+diff --git a/windows/types/src/hresult.rs b/windows/types/src/hresult.rs
+index 17cbe5f..d53c7de 100644
+--- a/windows/types/src/hresult.rs
++++ b/windows/types/src/hresult.rs
+@@ -48,6 +48,9 @@ pub const E_OUTOFMEMORY: i32 = 0x8007_000e_u32.cast_signed();
+ /// `D3DERR_DEVICELOST`: native device work failed and rendering cannot continue.
+ pub const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32.cast_signed();
+ 
++/// `S_PRESENT_OCCLUDED`: an extended device's present was not shown, the window being occluded.
++pub const S_PRESENT_OCCLUDED: i32 = 0x0876_0868;
++
+ /// `D3DERR_OUTOFVIDEOMEMORY`: the device ran out of the memory it renders from.
+ ///
+ /// The out-of-memory code `IDirect3DDevice9Ex::PresentEx` and
+diff --git a/windows/types/src/lib.rs b/windows/types/src/lib.rs
+index d075cb2..415408d 100644
+--- a/windows/types/src/lib.rs
++++ b/windows/types/src/lib.rs
+@@ -39,7 +39,7 @@ pub use hresult::{
+     D3D_OK, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DRIVERINTERNALERROR,
+     D3DERR_INVALIDCALL, D3DERR_MOREDATA, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND,
+     D3DERR_OUTOFVIDEOMEMORY, D3DERR_UNSUPPORTEDTEXTUREFILTER, D3DOK_NOAUTOGEN, E_FAIL,
+-    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE,
++    E_NOINTERFACE, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_PRESENT_OCCLUDED,
+ };
+ pub use index_buffer::{D3DINDEXBUFFER_DESC, IDirect3DIndexBuffer9Vtbl};
+ pub use primitive::{
+-- 
+2.54.0 (Apple Git-157)
+
