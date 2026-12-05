@@ -3883,6 +3883,19 @@ comes back when the pointer reaches the top edge. With the three, Hadron gives t
 Windows for D3D9, the mode change and DirectDraw
 (`hadron-retina192-fullscreen-window-dpi.txt` has the run before them).
 
+The first 0061 decided on each window's Cocoa frame, and counted empty windows. WiX's installers
+(every Visual C++ redistributable a game's install script runs) keep a visible 0×0
+`WixBurnMessageWindow` at the top-left, which winemac shows as an empty-shaped 1×1 window in the top
+row. That hid the menu bar; Cocoa re-placed the window for the new layout (to y = 447 on the BenQ),
+which brought the menu bar back; Wine put the window back (`REASSERT_WINDOW_POSITION`, 26,000 times
+in 15 s), and so on. The window's thread never got out of handling those events to its posted
+`WM_CLOSE`, and Burn waits 15 s for it at shutdown, in each of its two processes: Among Us's first
+launch on the test build took 75 s, 65 of them in the x86 and x64 redistributables, each finished
+after 2 s. `tests/win/close-message-window.c` does what Burn does: 15 s and still running with the
+first 0061, 55 to 81 ms with the fixed one, 78 ms on Windows (win11 VM), 77 ms without 0061. 0061 now
+decides on where Wine put the window (`wineFrame`) and leaves out windows without visible content
+(`presentsVisibleContent`); a 600×400 window at y = 0 still stays there with the menu bar hidden.
+
 Open:
 
 - A DXGI swapchain made fullscreen without `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` changed the mode
