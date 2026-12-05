@@ -1,4 +1,4 @@
-From 610b5e68497243d198eca2dcfaf73ee8899a9086 Mon Sep 17 00:00:00 2001
+From c6640576ca50fd5a88e907c9aab74535b0abab52 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 01:31:34 -0500
 Subject: [PATCH] d3d9: Lose the device and minimise the window when a
@@ -25,12 +25,12 @@ moves. Their pins are gone from every leg of the baseline.
  unix/conformance/CONFORMANCE.md | 110 ++++++++++-----------
  unix/conformance/baseline.txt   | 168 --------------------------------
  windows/d3d9/src/cursor.rs      |  26 +++--
- windows/d3d9/src/device.rs      |  99 ++++++++++++++++++-
+ windows/d3d9/src/device.rs      |  95 +++++++++++++++++-
  windows/d3d9/src/fullscreen.rs  |  37 +++++--
  windows/d3d9/src/swapchain.rs   |   3 +
  windows/types/src/hresult.rs    |   3 +
  windows/types/src/lib.rs        |   2 +-
- 9 files changed, 207 insertions(+), 248 deletions(-)
+ 9 files changed, 203 insertions(+), 248 deletions(-)
 
 diff --git a/docs/STATUS.md b/docs/STATUS.md
 index c82d9f3..ca3b483 100644
@@ -858,7 +858,7 @@ index ad86788..0c77a2b 100644
                  target: LOG_TARGET,
                  "wndproc WM_ACTIVATEAPP TRUE on a fullscreen device; re-assert posted tid={}",
 diff --git a/windows/d3d9/src/device.rs b/windows/d3d9/src/device.rs
-index 3dbd9ba..687feec 100644
+index 3dbd9ba..cebfdf9 100644
 --- a/windows/d3d9/src/device.rs
 +++ b/windows/d3d9/src/device.rs
 @@ -1,7 +1,7 @@
@@ -906,7 +906,7 @@ index 3dbd9ba..687feec 100644
              frame_latency: mtld3d_core::frame_latency::FrameLatency::new(
                  info.config.present_max_frame_latency,
              ),
-@@ -3838,6 +3853,70 @@ impl DeviceInner {
+@@ -3838,6 +3853,66 @@ impl DeviceInner {
          self.flags.contains(DeviceFlags::NOT_RESET)
      }
  
@@ -915,14 +915,10 @@ index 3dbd9ba..687feec 100644
 +    /// Native D3D9 then loses a plain device: `TestCooperativeLevel` and
 +    /// `Present` answer `D3DERR_DEVICELOST` and `Reset` fails with it until
 +    /// the application is active again. An extended device only has its
-+    /// presents occluded.
++    /// presents occluded. A device still waiting for its `Reset` after an
++    /// earlier loss is lost again.
 +    pub fn lose_focus(&self) {
-+        let _ = self.focus.compare_exchange(
-+            FOCUS_ACTIVE,
-+            FOCUS_LOST,
-+            Ordering::AcqRel,
-+            Ordering::Acquire,
-+        );
++        self.focus.store(FOCUS_LOST, Ordering::Release);
 +    }
 +
 +    /// The application is active again after a focus loss.
@@ -977,7 +973,7 @@ index 3dbd9ba..687feec 100644
      /// `true` for a device an interface `Direct3DCreate9Ex` made created.
      pub const fn is_extended(&self) -> bool {
          self.flags.contains(DeviceFlags::EXTENDED)
-@@ -4755,9 +4834,10 @@ struct ParentIUnknownVtbl {
+@@ -4755,9 +4830,10 @@ struct ParentIUnknownVtbl {
  extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
      let _api = device_api_lock(this);
      let _timer = device_timer(this, DeviceSubCategory::Misc);
@@ -990,7 +986,7 @@ index 3dbd9ba..687feec 100644
      // DEVICENOTRESET a failed implicit-resource rebuild leaves.
      // SAFETY: vtable thunk; `this` is *mut Direct3DDevice9 per IDirect3DDevice9 ABI.
      let object = unsafe { InPtr::<Direct3DDevice9>::opt(this) };
-@@ -4774,6 +4854,9 @@ extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
+@@ -4774,6 +4850,9 @@ extern "system" fn device_test_cooperative_level(this: *mut c_void) -> i32 {
      {
          return hr;
      }
@@ -1000,7 +996,7 @@ index 3dbd9ba..687feec 100644
      let not_reset = object.is_some_and(|obj| obj.inner().needs_reset());
      if not_reset {
          mtld3d_types::D3DERR_DEVICENOTRESET
-@@ -5252,6 +5335,12 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
+@@ -5252,6 +5331,12 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
          return D3DERR_INVALIDCALL;
      };
      let dev = obj.inner();
@@ -1013,7 +1009,7 @@ index 3dbd9ba..687feec 100644
      // What the line a Reset writes compares against, and whether the device
      // already waits for a successful Reset: a game retries a failing one
      // every frame, and a success then is a recovery.
-@@ -5605,6 +5694,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
+@@ -5605,6 +5690,7 @@ fn reset_impl(this: *mut c_void, present_params: *mut c_void, call: ResetCall) -
          dev.reset_to_defaults();
      }
      dev.flags.remove(DeviceFlags::NOT_RESET);
@@ -1021,7 +1017,7 @@ index 3dbd9ba..687feec 100644
  
      // 9. On the existing attachment, defer the PresentationInterval change
      //    to a later frame's first `nextDrawable`. Mutating the attachment
-@@ -6117,6 +6207,9 @@ fn present_impl(
+@@ -6117,6 +6203,9 @@ fn present_impl(
          return D3DERR_INVALIDCALL;
      };
      let dev = obj.inner();
