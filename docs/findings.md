@@ -3681,7 +3681,8 @@ is 5/5/5/1, so that line is untested here.
 
 `tests/win/gl16.c` makes a context on every 16-bit window format, clears to magenta and reads the
 buffer back (the back buffer, or the front one for single-buffered formats). On the mac-mini with
-the 0.4.1 test build (932d0f8), 32- and 64-bit alike: 0 of 18 formats right before (read 0,0,0,
+the 0.4.1 test build (932d0f8), started in its desktop session (from an ssh login winemac can't
+reach the window server and Wine runs without a display driver), 32- and 64-bit alike: 0 of 18 formats right before (read 0,0,0,
 error 0x506), 18 of 18 with this patch's `win32u.so`. Half-Life sets a 5/6/5 format only on two
 windows it makes while starting; its game window uses 8/8/8/8 with or without the patch, and the
 two errors are gone with it.
