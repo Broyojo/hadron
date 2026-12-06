@@ -1,4 +1,4 @@
-From 761b475db781477714a04322172eadeedf657139 Mon Sep 17 00:00:00 2001
+From aaf5ba848a6980c9cde4ffcd67bf84f7d3d7b889 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 14:02:10 -0500
 Subject: [PATCH] kk: Keep compiled shaders between processes
@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 46 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 470766c3844..deb5afe5d94 100644
+index b080541e770..e6b24688fba 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -347,6 +347,18 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
@@ -61,10 +61,10 @@ index 470766c3844..deb5afe5d94 100644
     kk_query_table_finish(dev, &dev->occlusion_queries);
     kk_destroy_sampler_heap(dev, &dev->samplers);
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 9355506de3f..47ca9f0fc91 100644
+index 4c45ca54e10..5f392b9d8fb 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
-@@ -1032,6 +1032,37 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+@@ -1036,6 +1036,37 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
     STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
     memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
     memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);

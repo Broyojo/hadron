@@ -1,4 +1,4 @@
-From 009a2f4a98c6a826e1eeb5c39937e21e52c522a0 Mon Sep 17 00:00:00 2001
+From 0996e467804ec0aa094a395044aab61f96743f2d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 13:46:07 -0400
 Subject: [PATCH] kk: Implement VK_KHR_compute_shader_derivatives
@@ -32,10 +32,10 @@ index dc76d7f3bd8..58b505c2f00 100644
  nir_fisnan(nir_builder *b, nir_def *x)
  {
 diff --git a/src/compiler/nir/nir_lower_tex.c b/src/compiler/nir/nir_lower_tex.c
-index b96d7347ab7..1009a4fcb0a 100644
+index 75daa7645c5..3138e85fa2e 100644
 --- a/src/compiler/nir/nir_lower_tex.c
 +++ b/src/compiler/nir/nir_lower_tex.c
-@@ -703,12 +703,11 @@ replace_gradient_with_lod(nir_builder *b, nir_def *lod, nir_tex_instr *tex)
+@@ -714,12 +714,11 @@ replace_gradient_with_lod(nir_builder *b, nir_def *lod, nir_tex_instr *tex)
     tex->op = nir_texop_txl;
  }
  
@@ -51,7 +51,7 @@ index b96d7347ab7..1009a4fcb0a 100644
  
     /* Use textureSize() to get the width and height of LOD 0 */
     nir_def *size = nir_i2f32(b,
-@@ -847,22 +846,16 @@ lower_gradient_cube_map(nir_builder *b, nir_tex_instr *tex,
+@@ -858,22 +857,16 @@ lower_gradient_cube_map(nir_builder *b, nir_tex_instr *tex,
                          nir_imm_float(b, 0.5f),
                          nir_flog2(b, nir_fmul(b, L, nir_fmul(b, L, M)))));
  
@@ -80,7 +80,7 @@ index b96d7347ab7..1009a4fcb0a 100644
  
     /* Use textureSize() to get the width and height of LOD 0 */
     unsigned component_mask;
-@@ -905,10 +898,17 @@ lower_gradient(nir_builder *b, nir_tex_instr *tex,
+@@ -916,10 +909,17 @@ lower_gradient(nir_builder *b, nir_tex_instr *tex,
     }
  
     /* lod = log2(rho).  We're ignoring GL state biases for now. */
@@ -272,7 +272,7 @@ index 00000000000..3e6e53aa6d5
 +   return nir_shader_tex_pass(nir, lower_lod, nir_metadata_control_flow, NULL);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index ba889ebed0a..e9e1d5eda41 100644
+index be58d63d490..30054348116 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -143,6 +143,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
@@ -355,10 +355,10 @@ index b2bacb06df7..c511a44d562 100644
  
     *pSampler = kk_sampler_to_handle(sampler);
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index e647d516d6b..30b2f7fcee9 100644
+index 10a6c1c41df..c1d4b15e16f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -81,6 +81,9 @@ kk_preprocess_nir(UNUSED struct vk_physical_device *vk_pdev, nir_shader *nir,
+@@ -89,6 +89,9 @@ kk_preprocess_nir(struct vk_physical_device *vk_pdev, nir_shader *nir,
     nir_lower_compute_system_values_options csv_options = {
        .has_base_global_invocation_id = 0,
        .has_base_workgroup_id = true,
@@ -368,7 +368,7 @@ index e647d516d6b..30b2f7fcee9 100644
     };
     NIR_PASS(_, nir, nir_lower_compute_system_values, &csv_options);
  }
-@@ -736,9 +739,17 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -744,9 +747,17 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
     NIR_PASS(_, nir, nir_vk_lower_ycbcr_tex, lookup_ycbcr_conversion,
              &ycbcr_state);
  

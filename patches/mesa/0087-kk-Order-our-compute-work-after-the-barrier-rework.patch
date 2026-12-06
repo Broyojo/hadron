@@ -1,0 +1,253 @@
+From 59e3b50c07b5d66eaec669596f59638996597bb9 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 6 Dec 2026 13:13:41 -0500
+Subject: [PATCH] kk: Order our compute work after the barrier rework
+
+The barrier rework ends encoders without a full barrier and no longer
+puts barriers around internal kernels; each caller orders their output
+itself. The code our patches add relied on both:
+
+- The statistics work run after a render pass opened the compute encoder
+  before the barrier for the render pass was queued, so the barrier was
+  never applied and cs_get_compute asserted.
+- Copying and resetting statistics and transform feedback queries waited
+  only for dispatches, but the shaders of the draws count them too.
+- The stage map had no entry for the transform feedback and command
+  preprocess stages and asserted.
+- What the generated commands, byte-count draws and transform feedback
+  counter kernels write is read by later dispatches and draws without a
+  barrier; kk_cmd_internal_writes_done() now orders it.
+- The geometry prefix sum and the tessellation and geometry statistics
+  read counts written by the dispatch just before them.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/bridge/vk_to_mtl_map.c |  6 +++++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c | 35 +++++++++++++++++++++-----
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h |  2 ++
+ src/kosmickrisp/vulkan/kk_cmd_dgc.c    |  1 +
+ src/kosmickrisp/vulkan/kk_cmd_draw.c   | 17 +++++++++++++
+ src/kosmickrisp/vulkan/kk_cmd_xfb.c    | 11 ++++++++
+ src/kosmickrisp/vulkan/kk_query_pool.c |  7 ++++++
+ 7 files changed, 73 insertions(+), 6 deletions(-)
+
+diff --git a/src/kosmickrisp/bridge/vk_to_mtl_map.c b/src/kosmickrisp/bridge/vk_to_mtl_map.c
+index e63c1a08f4c..171316a7399 100644
+--- a/src/kosmickrisp/bridge/vk_to_mtl_map.c
++++ b/src/kosmickrisp/bridge/vk_to_mtl_map.c
+@@ -405,6 +405,12 @@ vk_pipeline_stages_to_mtl_stages(VkPipelineStageFlagBits2 stages, bool is_src,
+       } else if (stage == VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT) {
+          result |= MTL_STAGES_ALL_RENDER_ENCODER &
+                    ~(MTL_STAGE_FRAGMENT | MTL_STAGE_TILE);
++      } else if (stage == VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT) {
++         /* Vertex shaders write the buffers, compute dispatches the counters. */
++         result |= MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH;
++      } else if (stage == VK_PIPELINE_STAGE_2_COMMAND_PREPROCESS_BIT_EXT) {
++         /* Generated commands are expanded by compute dispatches. */
++         result |= MTL_STAGE_DISPATCH;
+       } else if (stage == VK_PIPELINE_STAGE_2_HOST_BIT) {
+          /* HOST is a pseudo-stage that cannot build dependency chains. */
+       } else {
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 0d2672fa9b4..6d53ca0ae60 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -625,6 +625,19 @@ flush_post_render_writes(struct kk_cmd_buffer *cmd)
+ 
+    uint32_t stats_count = util_dynarray_num_elements(&cmd->post_render_stats,
+                                                      struct kk_stats_op);
++   uint32_t write_count = util_dynarray_num_elements(&cmd->post_render_writes,
++                                                     struct libkk_imm_write);
++   if (!stats_count && !write_count)
++      return;
++
++   /* Both read or write what the render pass produced, so both wait for it.
++    * The barrier is applied when the compute encoder is opened, which the
++    * first of them does.
++    */
++   cmd->barrier.pending.after |=
++      MTL_STAGES_ALL_RENDER_ENCODER & kk_enabled_stages(dev);
++   cmd->barrier.pending.before |= MTL_STAGE_DISPATCH;
++
+    if (stats_count) {
+       kk_run_stats_ops(cmd, cmd->post_render_stats.data, stats_count);
+       util_dynarray_clear(&cmd->post_render_stats);
+@@ -632,14 +645,9 @@ flush_post_render_writes(struct kk_cmd_buffer *cmd)
+ 
+    assert(cmd->metal.render == NULL);
+ 
+-   if (!util_dynarray_num_elements(&cmd->post_render_writes,
+-                                   struct libkk_imm_write))
++   if (!write_count)
+       return;
+ 
+-   cmd->barrier.pending.after |=
+-      MTL_STAGES_ALL_RENDER_ENCODER & kk_enabled_stages(dev);
+-   cmd->barrier.pending.before |= MTL_STAGE_DISPATCH;
+-
+    util_dynarray_foreach(&cmd->post_render_writes, struct libkk_imm_write, w) {
+       libkk_write_u32(cmd, kk_grid_1d(1), true, (uint64_t)w->address, w->value);
+    }
+@@ -1119,6 +1127,21 @@ kk_cmd_buffer_flush_push_descriptors(struct kk_cmd_buffer *cmd,
+    desc->push_dirty = 0;
+ }
+ 
++/* Internal kernels are not followed by a barrier: make what the last ones
++ * wrote visible to later dispatches and draws, which read it as indirect
++ * arguments, index or vertex data.
++ */
++void
++kk_cmd_internal_writes_done(struct kk_cmd_buffer *cmd)
++{
++   mtl_compute_encoder *enc = cs_get_compute(cmd);
++   mtl_barrier_after_stages(enc, MTL_STAGE_DISPATCH,
++                            MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH,
++                            MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH, MTL_STAGE_DISPATCH,
++                                    MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++}
++
+ void
+ kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+                     bool pre_gfx, enum libkk_program idx, void *data,
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 6977f897e2c..d2cf99d96c5 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -538,6 +538,8 @@ kk_grid_is_indirect(struct kk_grid grid)
+    return grid.mode != KK_GRID_DIRECT;
+ }
+ 
++void kk_cmd_internal_writes_done(struct kk_cmd_buffer *cmd);
++
+ void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+                          bool pre_gfx, enum libkk_program idx, void *data,
+                          size_t data_size);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_dgc.c b/src/kosmickrisp/vulkan/kk_cmd_dgc.c
+index d1486084d6d..c4f44466cb6 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_dgc.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_dgc.c
+@@ -225,6 +225,7 @@ kk_dgc_process(struct kk_cmd_buffer *cmd,
+       return;
+ 
+    libkk_dgc_process(cmd, kk_grid_1d(params->max_seq), true, gpu.gpu);
++   kk_cmd_internal_writes_done(cmd);
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index 3acd98a971e..87431552dde 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -2570,6 +2570,10 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+    uint64_t c_invocations = clip ? stats->addr[KK_STAT_C_INVOCATIONS] : 0u;
+    uint64_t c_primitives = clip ? stats->addr[KK_STAT_C_PRIMITIVES] : 0u;
+    if (gfx->tess.statistic || c_invocations || c_primitives) {
++      /* Reads the counts and draw the tessellator just wrote. */
++      mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH,
++                                       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+       uint32_t verts_per_prim = mesa_vertices_per_prim(gfx->tess.prim);
+       libkk_tess_stats(cmd, kk_grid_1d(1), true, gfx->tess.out_draws_addr,
+                        gfx->tess.statistic, verts_per_prim,
+@@ -2718,8 +2722,15 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+    }
+ 
+    if (gs->prefix_sum) {
++      /* Sums the counts the count pass above wrote. */
++      mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH,
++                                       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+       libkk_prefix_sum_geom(cmd, kk_grid_1d(1024u * gs->count_words), true,
+                             geometry_params);
++      mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH,
++                                       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+    }
+ 
+    if (gs->xfb) {
+@@ -2744,6 +2755,10 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+        (stats->addr[KK_STAT_GS_INVOCATIONS] || stats_counts)) {
+       const struct vk_dynamic_graphics_state *dyn =
+          &cmd->vk.dynamic_graphics_state;
++      /* Reads the counts the geometry passes above wrote. */
++      mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
++                                       MTL_STAGE_DISPATCH,
++                                       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+       libkk_gs_stats(cmd, kk_grid_1d(1), true, geometry_params,
+                      gs->invocations, gs->count_words, gs->prefix_sum,
+                      dyn->rs.rasterization_stream, gs->static_count[0],
+@@ -3291,6 +3306,7 @@ kk_CmdDrawIndirectByteCountEXT(VkCommandBuffer commandBuffer,
+                          vk_buffer_address(&counter->vk, counterBufferOffset),
+                          counterOffset, vertexStride, instanceCount,
+                          firstInstance);
++   kk_cmd_internal_writes_done(cmd);
+ 
+    const struct vk_dynamic_graphics_state *dyn =
+       &cmd->vk.dynamic_graphics_state;
+@@ -3479,6 +3495,7 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
+                        bufs.cmd_stride_B / 4, data.restart,
+                        copy ? 1 : data.flatshade_first, !gs_restart,
+                        copy ? MESA_PRIM_POINTS : data.prim);
++      kk_cmd_internal_writes_done(cmd);
+ 
+       if (!emulated)
+          data.prim = u_decomposed_prim(data.prim);
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_xfb.c b/src/kosmickrisp/vulkan/kk_cmd_xfb.c
+index b90b1e2aa93..2ea971ff9e3 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_xfb.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_xfb.c
+@@ -5,6 +5,7 @@
+ 
+ #include "kk_buffer.h"
+ #include "kk_cmd_buffer.h"
++#include "kosmickrisp/bridge/mtl_encoder.h"
+ #include "kk_entrypoints.h"
+ 
+ #include "kosmickrisp/libkk/kk_query.h"
+@@ -76,6 +77,8 @@ kk_CmdBeginTransformFeedbackEXT(VkCommandBuffer commandBuffer,
+       }
+    }
+ 
++   /* The draws read the offsets the copies just wrote. */
++   kk_cmd_internal_writes_done(cmd);
+    gfx->xfb.offsets = offsets.gpu;
+ }
+ 
+@@ -92,6 +95,14 @@ kk_CmdEndTransformFeedbackEXT(VkCommandBuffer commandBuffer,
+    if (!gfx->xfb.offsets)
+       return;
+ 
++   /* The draws of earlier render encoders advanced the offsets. */
++   mtl_compute_encoder *enc = cs_get_compute(cmd);
++   mtl_barrier_after_queue_stages(enc, MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH,
++                                  MTL_STAGE_DISPATCH,
++                                  MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++   mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH, MTL_STAGE_DISPATCH,
++                                    MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
++
+    for (uint32_t i = 0; i < KK_MAX_XFB_BUFFERS; i++) {
+       uint64_t counter =
+          kk_xfb_counter_addr(i, firstCounterBuffer, counterBufferCount,
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 59654bb015a..16ceda6bfa1 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -331,6 +331,13 @@ kk_query_stages(struct kk_query_pool *pool)
+    if (kk_pool_is_oq(pool))
+       stages |= MTL_STAGE_FRAGMENT;
+ 
++   /* Pipeline statistics and transform feedback queries are also counted by
++    * the shaders of the draws. */
++   if (pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS)
++      stages |= MTL_STAGE_VERTEX | MTL_STAGE_FRAGMENT;
++   if (pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT)
++      stages |= MTL_STAGE_VERTEX;
++
+    return stages;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

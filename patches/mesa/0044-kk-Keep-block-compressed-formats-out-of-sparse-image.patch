@@ -1,4 +1,4 @@
-From 0f462e315bd8f54cd75fda2475d5ba4bbfd68db7 Mon Sep 17 00:00:00 2001
+From f81a5aac1f583e1c608419b54dd991d18ea70c33 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 22:46:47 -0400
 Subject: [PATCH] kk: Keep block-compressed formats out of sparse images

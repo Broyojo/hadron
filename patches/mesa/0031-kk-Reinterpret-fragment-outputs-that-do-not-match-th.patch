@@ -1,4 +1,4 @@
-From 91a527b41be6edf91660a5824d73920a1fe6e101 Mon Sep 17 00:00:00 2001
+From 3ff0243427b62da6c9db3d8fa26b3a9de26dc8b0 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 15:20:51 -0400
 Subject: [PATCH] kk: Reinterpret fragment outputs that do not match the

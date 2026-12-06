@@ -1,4 +1,4 @@
-From 3e8b9292344dd7080fd9a17cc9da56141a903aa0 Mon Sep 17 00:00:00 2001
+From 23f5ad6ffc547bef889a00f8eb23ed8b42af58b5 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 17:33:25 -0400
 Subject: [PATCH] nir: Keep atan2's scaled division from being reassociated

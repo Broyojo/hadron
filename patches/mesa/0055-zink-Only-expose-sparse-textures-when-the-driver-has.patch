@@ -1,4 +1,4 @@
-From 2490c7043f7177cd21c5df0e68295cc2a615dabb Mon Sep 17 00:00:00 2001
+From 83ce584fbfd3f045ba67b6ca08498899bc01eba6 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 02:19:05 -0400
 Subject: [PATCH] zink: Only expose sparse textures when the driver has sparse
