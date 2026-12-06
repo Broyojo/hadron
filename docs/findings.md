@@ -3824,3 +3824,60 @@ that has used the feature (a min/max sampler, a sparse buffer), and build a full
 pipeline compiled without one meets it; the sparse buffer store guard (Mesa 0018), which compiles
 every shader that stores to a buffer twice, guarded and plain, and grows 2,147 of these pipelines
 by half or more; then custom border colours and null descriptors.
+
+## The min/max filter emulation cost every game, used or not; it is now built only once used (fixed, #100, issue #61)
+
+#99 measured the emulations' cost in compile time. They cost run time too, in every game, because
+the emulated read sits behind a check of the sampler's mode at every filtered float texture read.
+
+**Run time.** A Metal kernel of 200 texture reads (`metal-compile-file` and a dispatch benchmark,
+M4, best of 5 dispatches of a million threads) took 28 ms with plain reads, 43 ms with only the
+per-read check, 54 ms with the check and the emulation in a loop (Mesa 0083). In a game, Teardown's
+menu (High quality, 1920x1080, Metal HUD's GPU time per frame over 3 minutes of the same scene)
+took 113 ms with every emulation, 98 ms without the min/max one and 91 ms without any. Teardown
+creates no min/max sampler, so all of it was spent on a feature it never uses.
+
+**Ways tried.** A Metal function constant that switches the emulation off removes its run-time
+cost completely (26 ms), but Metal's front end still optimises all of it before the constant is
+applied: a 2,000-read kernel took 103 s to compile with the constant off, as without it. One
+shared `noinline` copy of the emulation called from every read, behind the constant, compiled in
+14 s (8 s plain) and ran at 26 ms; but NIR to MSL inlines every function, so it would need
+function support there or the emulation rewritten in MSL. A visible function called through a
+function table compiled fast but left the common path at 54 ms.
+
+**The fix (Mesa 0084).** KosmicKrisp translates each shader to MSL twice, with and without the
+emulation, builds the pipelines from the sources without it and keeps the emulated sources,
+serialized and compressed. The device's first min/max sampler marks the emulation live, and from
+then on a pipeline is rebuilt from the emulated sources when a draw or dispatch next uses it; the
+replaced pipelines stay alive until the shader is destroyed, since command buffers recorded before
+may still use them, and a draw after the rebuild re-binds the render pipeline. The pipeline cache
+keeps both sets of sources. A command buffer recorded before the first min/max sampler exists, and
+executed with it afterwards, still filters that sampler as an average: a min/max sampler written
+into a descriptor heap between recording and execution is the one case this does not cover.
+
+**Checks.** The CTS sampler reduce cases (`pipeline.monolithic.sampler.*.{mag,min}_reduce.*`)
+give the same results as before: 4,248 pass, 21,222 not supported. `tools/minmax-test` now has two
+modes the CTS does not reach, `late` (samplers created after the pipeline) and `reuse` (the
+pipeline also used before they exist), and `minmax-draw` (`run.sh draw [late|reuse]`) does the
+same from a fragment shader, with the first min/max sampler created between two draws of one
+command buffer. All pass; a build with the rebuild switched off fails both late modes, so the path
+is really taken. Teardown's menu takes 98 ms per frame, as without the emulation. The CTS cases and both tests
+were run again on KosmicKrisp built from the pinned Mesa with this queue applied, with the same
+results; Teardown and the replay ran a build that also had the KosmicKrisp disk cache, which is not
+in this queue (the replay with that cache off).
+
+**Subnautica 2's 9,171 pipelines**, replayed as in #99:
+
+| Variant | Metal source | KosmicKrisp | Metal compile | Slowest | Over 120 s |
+|---|---|---|---|---|---|
+| emulation in a loop (Mesa 0083) | 6,621 MB | 549 s | 9,013 s | 132 s | 4 |
+| no emulation (measurement only) | 3,130 MB | 232 s | 4,052 s | 8.1 s | 0 |
+| built once used (Mesa 0084) | 3,130 MB | 1,110 s | 3,375 s | 5.3 s | 0 |
+
+**Next.** Translating twice and compressing doubles KosmicKrisp's own share, to a quarter of the
+total; keeping the NIR before the emulation instead, and translating it only when needed, would
+remove that. KosmicKrisp also keeps every pipeline's MSL text in memory for the pipeline cache,
+and the vertex shader a copy of the other stages': about 3 GB for Subnautica 2's pipelines, which
+matters within 16 GB. Then the sparse buffer store guard (Subnautica 2 creates one sparse buffer,
+so for it the guard is live), custom border colours and null descriptors.
+
