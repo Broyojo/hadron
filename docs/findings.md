@@ -3933,6 +3933,10 @@ experimental flags, and the device creates the memory cache. `scripts/play` puts
 game's prefix (`pfx/shadercache`, beside vkd3d-proton's), with a limit of 8 GB per game: Mesa's
 default, `~/.cache` with 1 GB for every program together, is smaller than Subnautica 2's 3.3 GB.
 Zink's OpenGL games now get a cache of their own the same way.
+Mesa keys the cache by the driver's build, so a Hadron update that changes KosmicKrisp starts a
+new set beside the old one, which stays until the limit makes Mesa drop it: a game as large as
+Subnautica 2 can hold two sets, 6-7 GB, for a while. Each experimental driver build did the same
+on the test Mac (13 GB after three builds).
 
 **Measured.** The game's shader step, as the game logs it (wall time since it opened its cache file):
 
