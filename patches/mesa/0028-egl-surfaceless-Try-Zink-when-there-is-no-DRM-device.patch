@@ -1,4 +1,4 @@
-From e5902b511a886a69294bb2c6b7f92f147052dcb6 Mon Sep 17 00:00:00 2001
+From 8598c28dee0aee9d7fe2f5103f418dba9822d484 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 13:12:49 -0400
 Subject: [PATCH] egl/surfaceless: Try Zink when there is no DRM device

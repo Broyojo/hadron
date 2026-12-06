@@ -1,4 +1,4 @@
-From 27a5fd5939aba30e03c80a1d0b66c0d7c117f140 Mon Sep 17 00:00:00 2001
+From 7f388c80d8ecb731b4ed31c66a592a14e29791e8 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 21:00:45 -0400
 Subject: [PATCH] kk: Add sparse buffers
@@ -239,7 +239,7 @@ index 422479468c7..8f260b2a4c5 100644
  
  extern enum kk_experimental kk_mesa_experimental_flags;
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index aef9c7d3d06..17b34fd7da5 100644
+index 2562bc4c598..e31684cb3c1 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -255,6 +255,8 @@ kk_get_device_features(
@@ -251,7 +251,7 @@ index aef9c7d3d06..17b34fd7da5 100644
        .shaderSampledImageArrayDynamicIndexing = true,
        .shaderStorageBufferArrayDynamicIndexing = true,
        .shaderStorageImageArrayDynamicIndexing = true,
-@@ -1254,7 +1256,8 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
+@@ -1258,7 +1260,8 @@ kk_enumerate_physical_devices(struct vk_instance *_instance)
  
     pdev->queue_families[pdev->queue_family_count++] = (struct kk_queue_family){
        .queue_flags =

@@ -1,4 +1,4 @@
-From 1d87a209366715eb1e8a3b824fb5081de6e09b99 Mon Sep 17 00:00:00 2001
+From 11ec7579d83c9054c6e59ec6c64b4b40bded803e Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 22:01:36 -0400
 Subject: [PATCH] kk: Order sparse mapping updates and allow texel views of

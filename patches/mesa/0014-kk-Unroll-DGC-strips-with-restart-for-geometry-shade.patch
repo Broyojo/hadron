@@ -1,4 +1,4 @@
-From 16c3c90390ffb8e374e8a7464d532372eacdbb05 Mon Sep 17 00:00:00 2001
+From 2eb71dfff00b24338ba9f84dd12e012a6c324766 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 10:33:07 -0400
 Subject: [PATCH] kk: Unroll DGC strips with restart for geometry shaders
@@ -33,20 +33,20 @@ index f0bf0afe535..fbec1ec088d 100644
 +                        emulate_flatshade_last, mode, scratch);
  }
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 7292ee09f4c..3a4fa2dd3dc 100644
+index 62afcf5fe54..eada227b515 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2352,7 +2352,8 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
-    enum mesa_prim mode = kk_gs_in_prim(cmd);
+@@ -2447,7 +2447,8 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+    mtl_compute_encoder *enc = cs_get_compute(cmd);
  
     if (restart) {
 -      draw = kk_draw_without_restart(cmd, data, draw);
 +      if (!data->unrolled)
 +         draw = kk_draw_without_restart(cmd, data, draw);
        mode = u_decomposed_prim(mode);
-    }
  
-@@ -3030,14 +3031,16 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
+       mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
+@@ -3195,14 +3196,16 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
        kk_stats_draw(cmd, &data);
  
     if (params.has_ib && data.indexed) {
@@ -67,7 +67,7 @@ index 7292ee09f4c..3a4fa2dd3dc 100644
  
        if (!emulated)
           data.prim = u_decomposed_prim(data.prim);
-@@ -3045,7 +3048,7 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
+@@ -3210,7 +3213,7 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
        data.index_buffer.range = dev->heap->size_B - sizeof(struct poly_heap);
        data.index_buffer_el_size_B = 4u;
        data.restart_index = UINT32_MAX;

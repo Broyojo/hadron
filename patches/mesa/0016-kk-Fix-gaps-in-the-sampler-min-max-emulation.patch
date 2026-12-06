@@ -1,4 +1,4 @@
-From 63e95a7224a42ed064064fb2a19a31e98abf3bcb Mon Sep 17 00:00:00 2001
+From 4e3248fdb2797c66c08ec586d3789b8ee5c5bf5a Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 10:33:07 -0400
 Subject: [PATCH] kk: Fix gaps in the sampler min/max emulation
@@ -14,10 +14,10 @@ Generated-by: LLM
  6 files changed, 191 insertions(+), 70 deletions(-)
 
 diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
-index 7eac0594195..d051cafe6a5 100644
+index e37423d6cba..ee42f5e4938 100644
 --- a/src/compiler/nir/nir.c
 +++ b/src/compiler/nir/nir.c
-@@ -3540,6 +3540,9 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
+@@ -3609,6 +3609,9 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
     case nir_texop_lod:
        return 2;
  
@@ -27,7 +27,7 @@ index 7eac0594195..d051cafe6a5 100644
     case nir_texop_texture_samples:
     case nir_texop_query_levels:
     case nir_texop_samples_identical:
-@@ -3547,7 +3550,6 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
+@@ -3616,7 +3619,6 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
     case nir_texop_fragment_mask_fetch_amd:
     case nir_texop_image_min_lod_agx:
     case nir_texop_has_custom_border_color_agx:
@@ -36,7 +36,7 @@ index 7eac0594195..d051cafe6a5 100644
     case nir_texop_sparse_residency_txf_intel:
        return 1;
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
-index 75da653947a..06c4b84efb4 100644
+index 9143440c19c..604c9c75e81 100644
 --- a/src/kosmickrisp/compiler/msl_private.h
 +++ b/src/kosmickrisp/compiler/msl_private.h
 @@ -57,6 +57,8 @@ const char *msl_uint_type(uint8_t bit_size, uint8_t num_components);
@@ -49,7 +49,7 @@ index 75da653947a..06c4b84efb4 100644
  void msl_src_as_const(struct nir_to_msl_ctx *ctx, nir_src *src);
  
 diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
-index f71bc2b91b3..304aa3b74bd 100644
+index 6393bee7383..3799f79c0da 100644
 --- a/src/kosmickrisp/compiler/msl_type_inference.c
 +++ b/src/kosmickrisp/compiler/msl_type_inference.c
 @@ -761,6 +761,16 @@ msl_bitcast_for_src(struct hash_table *types, nir_src *src)
@@ -70,7 +70,7 @@ index f71bc2b91b3..304aa3b74bd 100644
  emit_src_component(struct nir_to_msl_ctx *ctx, nir_src *src, unsigned comp)
  {
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 216f19919d0..7011952833f 100644
+index e8b8f48d368..dddb8374390 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -240,7 +240,8 @@ alu_src_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr, int srcn)
@@ -84,7 +84,7 @@ index 216f19919d0..7011952833f 100644
           P(ctx, "as_type<%s>(", bitcast);
        P(ctx, "t%d_c", src->src.ssa->index);
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 17e9f10e6fa..68271931e76 100644
+index 356c748711c..e9941fa2718 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -289,6 +289,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,

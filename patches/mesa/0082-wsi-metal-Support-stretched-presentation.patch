@@ -1,4 +1,4 @@
-From a07113928d291d68998fbbdc23b83c9742209fcf Mon Sep 17 00:00:00 2001
+From 80e6086acbc28173fa15c7fd98ad50f4d55587a6 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 14:02:11 -0500
 Subject: [PATCH] wsi/metal: Support stretched presentation

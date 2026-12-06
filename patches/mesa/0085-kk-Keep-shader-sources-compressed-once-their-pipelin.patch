@@ -1,4 +1,4 @@
-From 35845fce055d5450577bde4d6d5b0243f66f9990 Mon Sep 17 00:00:00 2001
+From fb09e3379d4059f86614102f67174549fc8b7b36 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sun, 6 Dec 2026 02:09:45 -0500
 Subject: [PATCH] kk: Keep shader sources compressed once their pipelines are
@@ -24,10 +24,10 @@ Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
  2 files changed, 120 insertions(+), 22 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 9e27a72e5b4..98679c1ad76 100644
+index 061b46ba6ef..7477f57665c 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1134,6 +1134,68 @@ kk_msl_free(struct msl_compile_data *data)
+@@ -1142,6 +1142,68 @@ kk_msl_free(struct msl_compile_data *data)
  {
     ralloc_free((void *)data->entrypoint_name);
     ralloc_free((void *)data->code);
@@ -96,7 +96,7 @@ index 9e27a72e5b4..98679c1ad76 100644
  }
  
  /* Releases a shader's pipelines and sources */
-@@ -1173,16 +1235,11 @@ kk_shader_release(struct kk_shader *shader)
+@@ -1181,16 +1243,11 @@ kk_shader_release(struct kk_shader *shader)
        pipe->gfx.gs_pre = NULL;
  
        /* Serialization data. */
@@ -116,7 +116,7 @@ index 9e27a72e5b4..98679c1ad76 100644
  
     kk_msl_free(&shader->gs_main);
     kk_msl_free(&shader->gs_count);
-@@ -1903,9 +1960,14 @@ kk_compile_compute_pipeline(struct kk_device *device,
+@@ -1911,9 +1968,14 @@ kk_compile_compute_pipeline(struct kk_device *device,
  {
     struct kk_physical_device *pdev = kk_device_physical(device);
  
@@ -134,7 +134,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     if (library == NULL)
        return VK_ERROR_INVALID_SHADER_NV;
  
-@@ -2025,6 +2087,8 @@ kk_compile_depth_stencil_state(struct kk_device *device,
+@@ -2033,6 +2095,8 @@ kk_compile_depth_stencil_state(struct kk_device *device,
  static void
  kk_msl_copy(struct msl_compile_data *dst, const struct msl_compile_data *src)
  {
@@ -143,7 +143,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     dst->code = ralloc_strdup(NULL, src->code);
     dst->entrypoint_name = ralloc_strdup(NULL, src->entrypoint_name);
  }
-@@ -2157,9 +2221,14 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+@@ -2165,9 +2229,14 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
     mesa_shader_stage vs_stage =
        raster_stages ? util_last_bit(raster_stages) - 1u : MESA_SHADER_VERTEX;
     const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
@@ -161,7 +161,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     if (vertex_library == NULL)
        return NULL;
  
-@@ -2167,9 +2236,13 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+@@ -2175,9 +2244,13 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
        mtl_new_library_function_descriptor(vertex_library,
                                            vs_data->entrypoint_name);
  
@@ -178,7 +178,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     if (fragment_library == NULL)
        goto destroy_vertex;
     mtl_function_descriptor *fragment_function =
-@@ -2688,9 +2761,16 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2696,9 +2769,16 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
     struct kk_physical_device *pdev = kk_device_physical(dev);
  
     enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
@@ -198,7 +198,7 @@ index 9e27a72e5b4..98679c1ad76 100644
  
     /* The min/max filter emulation adds work at every filtered texture read,
      * and makes large shaders much slower to compile, but few programs create
-@@ -2759,6 +2839,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2767,6 +2847,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
        return result;
     }
  
@@ -207,7 +207,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     memcpy(shaders_out, out, shader_count * sizeof(*shaders_out));
     return VK_SUCCESS;
  }
-@@ -2776,12 +2858,20 @@ kk_has_gs_main(const struct kk_shader_info *info)
+@@ -2784,12 +2866,20 @@ kk_has_gs_main(const struct kk_shader_info *info)
  static void
  kk_msl_serialize(const struct msl_compile_data *data, struct blob *blob)
  {
@@ -230,7 +230,7 @@ index 9e27a72e5b4..98679c1ad76 100644
  }
  
  /* Writes the sources a shader's pipelines are built from */
-@@ -3000,6 +3090,7 @@ kk_shader_build_minmax(struct kk_device *dev, struct kk_shader *shader)
+@@ -3008,6 +3098,7 @@ kk_shader_build_minmax(struct kk_device *dev, struct kk_shader *shader)
        shadow->pipeline.gfx.ds_handle = ds;
     }
     shader->pipeline = built;
@@ -238,7 +238,7 @@ index 9e27a72e5b4..98679c1ad76 100644
     p_atomic_set(&shader->minmax.shadow, shadow);
  
  out:
-@@ -3059,6 +3150,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -3067,6 +3158,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
     if (result != VK_SUCCESS)
        goto fail;
  

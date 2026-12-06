@@ -1,4 +1,4 @@
-From 35389a131cb920a708772a337c34b138320359df Mon Sep 17 00:00:00 2001
+From c2b26031222e9a92f7a7109e63f998bac747c4f3 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 00:21:09 -0400
 Subject: [PATCH] kk: Copy between 3D and layered images through a buffer slice
@@ -10,10 +10,10 @@ Generated-by: LLM
  1 file changed, 42 insertions(+), 25 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-index 67bb33ffbd3..413f22bdaad 100644
+index 9f7ada9efe9..f0754e25a77 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
-@@ -189,13 +189,8 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
+@@ -195,13 +195,8 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
  
     struct kk_buffer_image_copy_info info;
  
@@ -27,7 +27,7 @@ index 67bb33ffbd3..413f22bdaad 100644
  
     struct mtl_size src_size = vk_extent_3d_to_mtl_size(&region->extent);
     struct mtl_size dst_size = vk_extent_3d_to_mtl_size(&region->extent);
-@@ -222,26 +217,41 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
+@@ -228,26 +223,41 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
     struct mtl_origin dst_origin =
        vk_offset_3d_to_mtl_origin(&region->dstOffset);
  
@@ -84,7 +84,7 @@ index 67bb33ffbd3..413f22bdaad 100644
        info.mtl_data.options = src_options;
        mtl_copy_from_texture_to_buffer(encoder, &info.mtl_data);
  
-@@ -250,9 +260,9 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
+@@ -257,9 +267,9 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
        info.mtl_data.image = dst_plane->mtl_handle;
        info.mtl_data.image_size = dst_size;
        info.mtl_data.image_origin = dst_origin;
@@ -96,7 +96,7 @@ index 67bb33ffbd3..413f22bdaad 100644
        info.mtl_data.options = dst_options;
        mtl_copy_from_buffer_to_texture(encoder, &info.mtl_data);
  
-@@ -377,9 +387,16 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+@@ -388,9 +398,16 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
              util_format_get_stride(src_format, region->extent.width);
           const uint32_t buffer_size_2d_B = util_format_get_2d_size(
              src_format, buffer_stride_B, region->extent.height);

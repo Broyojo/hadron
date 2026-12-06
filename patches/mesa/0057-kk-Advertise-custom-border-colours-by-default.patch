@@ -1,4 +1,4 @@
-From 29607ae185e5b4427d4f7a1b61b49fe0898d0d37 Mon Sep 17 00:00:00 2001
+From 6e13116725b7cd4fe6d2b731691ea1149703e0cb Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 02:27:05 -0400
 Subject: [PATCH] kk: Advertise custom border colours by default
@@ -36,7 +36,7 @@ index 8f260b2a4c5..3eb46a7362b 100644
     KK_EXPERIMENTAL_IMAGE_VIEW_MIN_LOD = 1ull << 1,
     /* Using allowGPUOptimizedContents for this format causes
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 54f573cf72b..30e31a24b38 100644
+index b5ac74a50a0..6684d440339 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -172,10 +172,10 @@ kk_get_device_extensions(const struct kk_instance *instance,

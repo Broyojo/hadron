@@ -1,4 +1,4 @@
-From c2bca8c374285813f097f7e4e6814f24e0227a06 Mon Sep 17 00:00:00 2001
+From dd024f85fc1c2d39f4d7cd6ae31bcb64915346dd Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 23:18:26 -0400
 Subject: [PATCH] kk: Count primitives and vertices between restart indices in
@@ -86,10 +86,10 @@ index 99e63e16c64..c4bfeacda4a 100644
  libkk_tess_stats(constant uint32_t *out_draw, global uint32_t *tes_count,
                   uint32_t verts_per_prim, global uint64_t *tes_invocations,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index b39f4572dfc..a41f42c6e0b 100644
+index e9e3bf78880..48fea067952 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -366,8 +366,18 @@ kk_run_stats_ops(struct kk_cmd_buffer *cmd, const struct kk_stats_op *ops,
+@@ -561,8 +561,18 @@ kk_run_stats_ops(struct kk_cmd_buffer *cmd, const struct kk_stats_op *ops,
           continue;
        }
  
@@ -110,7 +110,7 @@ index b39f4572dfc..a41f42c6e0b 100644
           total += ops[end].count;
           end++;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index fc71b9da7cd..5a7d48d36b7 100644
+index a6195dd30c0..6945ab21553 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -252,6 +252,10 @@ struct kk_stats_op {
@@ -125,10 +125,10 @@ index fc71b9da7cd..5a7d48d36b7 100644
  
  struct kk_conditional_rendering_state {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 86c955acb8f..07f88134757 100644
+index bbabcbe15e8..f5fbb9d1d10 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2553,6 +2553,31 @@ kk_stats_draw(struct kk_cmd_buffer *cmd, const struct kk_draw_command *data)
+@@ -2655,6 +2655,31 @@ kk_stats_draw(struct kk_cmd_buffer *cmd, const struct kk_draw_command *data)
     if (!any)
        return;
  

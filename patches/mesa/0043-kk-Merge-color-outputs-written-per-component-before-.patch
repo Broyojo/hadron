@@ -1,4 +1,4 @@
-From 9b42117ac41b7d1c76b2d25b5367ac329011a661 Mon Sep 17 00:00:00 2001
+From cfab1a9116ac2e3324cbea569c5d71fe0cb02023 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 21:33:00 -0400
 Subject: [PATCH] kk: Merge color outputs written per component before blend
@@ -10,10 +10,10 @@ Generated-by: LLM
  1 file changed, 124 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d882f928b42..c205d2e418f 100644
+index fa7e425adfd..5ef6ac71323 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -449,6 +449,129 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
+@@ -457,6 +457,129 @@ kk_get_logical_color_att_index(const struct vk_graphics_pipeline_state *state,
     return (state->cal) ? state->cal->color_map[i] : i;
  }
  
@@ -143,7 +143,7 @@ index d882f928b42..c205d2e418f 100644
  static void
  kk_lower_fs_blend(nir_shader *nir,
                    const struct vk_graphics_pipeline_state *state)
-@@ -507,6 +630,7 @@ kk_lower_fs_blend(nir_shader *nir,
+@@ -515,6 +638,7 @@ kk_lower_fs_blend(nir_shader *nir,
     }
     /* Fold constant offset srcs for IO. */
     NIR_PASS(_, nir, nir_opt_constant_folding);

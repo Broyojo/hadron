@@ -1,4 +1,4 @@
-From 9e7e38d66e92939573d9e5366f50f18a2ce95bc2 Mon Sep 17 00:00:00 2001
+From 6a1cb4172c7c6fec13a4cc90ed1b39c72378c2ef Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 12:00:25 -0400
 Subject: [PATCH] kk: Save MSL that fails to compile in MESA_KK_FAILED_MSL_DIR

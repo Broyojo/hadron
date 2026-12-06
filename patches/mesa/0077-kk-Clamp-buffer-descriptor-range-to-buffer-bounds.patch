@@ -1,4 +1,4 @@
-From 8557bad1612e0eb720b12b414c0cf0a4e3e2fd2d Mon Sep 17 00:00:00 2001
+From 3a32d30a1b18ac8b137ecc59f36b8b59be0b5968 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 24 Oct 2026 19:30:16 -0400
 Subject: [PATCH] kk: Clamp buffer descriptor range to buffer bounds

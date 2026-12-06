@@ -1,4 +1,4 @@
-From 49709cc67ee871b361b756d599ed2b76fa659c47 Mon Sep 17 00:00:00 2001
+From 48aa0e331504888772724a5004b2d0ea2a5d1364 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 12:33:31 -0500
 Subject: [PATCH] nir/lower_blend: Blend each colour store with the dual-source

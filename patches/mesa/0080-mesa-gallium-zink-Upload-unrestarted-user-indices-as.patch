@@ -1,4 +1,4 @@
-From ff43c667ac5592dca21d1f0f2e84c525aa59f5c9 Mon Sep 17 00:00:00 2001
+From b88aff3093a75bbb075424bb6f4380b7d06694da Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 03:13:44 -0500
 Subject: [PATCH] mesa, gallium, zink: Upload unrestarted user indices as
@@ -296,7 +296,7 @@ index 97f1bb7f94c..fedff3a7825 100644
           return; /* the error is set by upload_indices */
     }
 diff --git a/src/mesa/state_tracker/st_extensions.c b/src/mesa/state_tracker/st_extensions.c
-index 5141068c29a..9e638ea5614 100644
+index 7c738287f2c..5af3e121c7c 100644
 --- a/src/mesa/state_tracker/st_extensions.c
 +++ b/src/mesa/state_tracker/st_extensions.c
 @@ -1650,6 +1650,9 @@ void st_init_extensions(struct pipe_screen *screen,
