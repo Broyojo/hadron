@@ -73,8 +73,8 @@ This protects the Mac: a game that fills unified memory fast enough can otherwis
 can make the limits stricter with [settings](./settings#memory-watchdog). A memory log of each
 session is kept next to its log, as `~/Library/Logs/Hadron/<app id>-<date>.mem.log`.
 
-Keep some disk space free. FEX's cache of translated code lives in each game's prefix and can grow
-to several GB for a large game.
+Keep some disk space free. FEX's cache of translated code and the graphics driver's cache of
+compiled shaders live in each game's prefix, and each can grow to several GB for a large game.
 
 ## Save a report
 

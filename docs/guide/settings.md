@@ -108,6 +108,13 @@ a game misbehaves:
 | `FEX_DISKCACHE=0` | Turns off FEX's cache of translated code. The cache is on by default and kept in the game's prefix, up to 4 GiB per cache file, so later starts translate less. Turning it off rules the cache out. |
 | `FEX_SMCCHECKS=full` | Checks code for changes before every run, for programs that rewrite their own code. Slow. The default is `mtrack`. |
 
+### Shader caches
+
+| Setting | What it does |
+|---|---|
+| `MESA_SHADER_CACHE_MAX_SIZE=<size>` | The most the graphics driver's cache of compiled shaders may take for one game, as `512M` or `8G`; 8G by default. Past it, the oldest shaders are dropped and compile again when next used. |
+| `MESA_SHADER_CACHE_DISABLE=1` | Turns the driver's shader cache off, so every start compiles every shader. Rules the cache out. |
+
 ## Settings that are not variables
 
 **Retina mode** is a setting in each prefix's Windows registry, not an environment variable, so it

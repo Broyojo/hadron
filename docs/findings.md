@@ -3918,3 +3918,40 @@ instead needs the pipeline state that shapes the build kept with it. At the same
 run, `footprint` divided the game's 16.0 GB into 7.2 GB of Metal allocations (`IOAccelerator`,
 60,247 regions), 5.0 GB of small `malloc` blocks and 2.6 GB untagged (the game's own Windows
 heap and FEX); what the Metal allocations hold is next.
+
+## KosmicKrisp compiled every shader again in every process; it now keeps them on disk (fixed, #102, issue #61)
+
+KosmicKrisp computed a pipeline cache UUID but never created Mesa's disk cache, and its device never
+created the in-memory cache Vulkan's runtime uses when a program passes no pipeline cache. Each start
+compiled every pipeline again: SPIR-V to NIR, NIR to MSL, then Metal. Subnautica 2's own shader step
+("Compiling Initial Shaders", 6,807 pipelines from the game's pipeline cache file) took 1,722 s on the
+16 GB mini, at every start.
+
+**The fix (Mesa 0086).** The physical device creates the disk cache as NVK does, identified by the GPU
+family, the MSL version, the workarounds in effect (which follow the macOS version) and the debug and
+experimental flags, and the device creates the memory cache. `scripts/play` puts the cache in the
+game's prefix (`pfx/shadercache`, beside vkd3d-proton's), with a limit of 8 GB per game: Mesa's
+default, `~/.cache` with 1 GB for every program together, is smaller than Subnautica 2's 3.3 GB.
+Zink's OpenGL games now get a cache of their own the same way.
+
+**Measured.** The game's shader step, as the game logs it (wall time since it opened its cache file):
+
+| Start | Time | Cache after |
+|---|---|---|
+| no disk cache (every start) | 1,722 s | none |
+| first with the cache (ended early, see below) | | 2.3 GB |
+| second | 748 s | 3.3 GB |
+| third | 420 s | 3.3 GB |
+
+The first start ended about seven minutes into the step: a submission on the game's 3D queue had not
+completed after 5 s, Unreal's render thread then stopped answering for 120 s and the game exited;
+KosmicKrisp reported no Metal error and did not mark the device lost itself (the lost-device errors
+came from vkd3d-proton's waits afterwards). Not seen in about six other long runs; open. Two starts
+after it were stopped by the watchdog at critical memory pressure while the mini's nightly backup
+held 3.5 GB, and are not counted. What is left of the 420 s has not been measured yet: Metal's own
+compile of the cached MSL is the first suspect.
+
+**Checks.** The Vulkan CTS pipeline cache list (#97, 15,128 cases), run on KosmicKrisp built from
+the pinned Mesa with this queue applied, gives the same results as without the cache, with it cold
+and warm: 10,281 pass, the same one failure. The run took 77 s cold and 67 s warm, and left a
+519 MB cache. The game's runs above used the same build.
