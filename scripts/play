@@ -264,6 +264,16 @@ fi
 mkdir -p "$HADRON_LOGS/failed-msl"
 set -- "MESA_KK_FAILED_MSL_DIR=$HADRON_LOGS/failed-msl" "$@"
 [ -n "$vkd3d_cache" ] && set -- "VKD3D_SHADER_CACHE_PATH=$vkd3d_cache" "$@"
+# Mesa's drivers (KosmicKrisp, Zink) keep compiled shaders in the game's prefix too, so that a
+# second start compiles nothing Mesa has seen, and removing a game removes its cache. Mesa's own
+# default, ~/.cache with 1 GB for every game together, is smaller than one large game's: Subnautica
+# 2's pipelines take 3.3 GB (docs/findings.md #102). MESA_SHADER_CACHE_DIR and
+# MESA_SHADER_CACHE_MAX_SIZE set by the user go through unchanged.
+if [ -z "$MESA_SHADER_CACHE_DIR" ]; then
+    mkdir -p "$PREFIX/shadercache"
+    set -- "MESA_SHADER_CACHE_DIR=$PREFIX/shadercache" "$@"
+fi
+[ -z "$MESA_SHADER_CACHE_MAX_SIZE" ] && set -- "MESA_SHADER_CACHE_MAX_SIZE=8G" "$@"
 # A D3D12 game that waits for each frame to be shown before it starts the next (a swapchain with a
 # latency handle, at its default latency of 1) gets to run one frame ahead. Here a frame takes two
 # to four refresh cycles to be reported as shown, and the GPU, idle while the game waits and

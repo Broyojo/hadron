@@ -1,0 +1,107 @@
+From 761b475db781477714a04322172eadeedf657139 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 14:02:10 -0500
+Subject: [PATCH] kk: Keep compiled shaders between processes
+
+The physical device computed a pipeline cache UUID but never created
+its disk cache, and the device never created the memory cache that
+pipelines use when the application passes none. Every process compiled
+every shader again, through NIR and MSL generation, before Metal's own
+cache could be asked.
+
+Create the disk cache as NVK does, identified by the GPU family, the MSL
+version, the workarounds in effect (which follow the macOS version) and
+the debug and experimental flags, and create the device memory cache.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_device.c          | 15 ++++++++++
+ src/kosmickrisp/vulkan/kk_physical_device.c | 31 +++++++++++++++++++++
+ 2 files changed, 46 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 470766c3844..deb5afe5d94 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -347,6 +347,18 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       dev->has_queue = true;
+    }
+ 
++   /* The cache pipelines use when the application passes none; through the
++    * physical device's disk cache, it also keeps shaders between processes.
++    */
++   struct vk_pipeline_cache_create_info cache_info = {
++      .weak_ref = true,
++   };
++   dev->vk.mem_cache = vk_pipeline_cache_create(&dev->vk, &cache_info, NULL);
++   if (dev->vk.mem_cache == NULL) {
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto fail_queue;
++   }
++
+    result = kk_device_init_meta(dev);
+    if (result != VK_SUCCESS)
+       goto fail_mem_cache;
+@@ -413,6 +425,8 @@ fail_query_table:
+ fail_meta:
+    kk_device_finish_meta(dev);
+ fail_mem_cache:
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
++fail_queue:
+    if (dev->has_queue) {
+       kk_queue_finish(dev, &dev->queue);
+       dev->has_queue = false;
+@@ -448,6 +462,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+ 
+    /* Meta first since it may destroy Vulkan objects */
+    kk_device_finish_meta(dev);
++   vk_pipeline_cache_destroy(dev->vk.mem_cache, NULL);
+    kk_device_finish_lib(dev);
+    kk_query_table_finish(dev, &dev->occlusion_queries);
+    kk_destroy_sampler_heap(dev, &dev->samplers);
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index 9355506de3f..47ca9f0fc91 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -1032,6 +1032,37 @@ kk_physical_device_init_pipeline_cache(struct kk_physical_device *pdev)
+    STATIC_ASSERT(BLAKE3_KEY_LEN >= VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.pipelineCacheUUID, blake3, VK_UUID_SIZE);
+    memcpy(pdev->vk.properties.shaderBinaryUUID, blake3, VK_UUID_SIZE);
++
++#ifdef ENABLE_SHADER_CACHE
++   /* The disk cache keeps the shaders the vk_pipeline runtime serializes, so
++    * that a pipeline compiled in an earlier process skips NIR and MSL
++    * generation. What the MSL depends on besides the shader and its state
++    * keys goes into the cache's identity: the GPU family, the MSL version,
++    * the workarounds in effect (which also follow the macOS version) and the
++    * debug and experimental flags.
++    */
++   char renderer[32];
++   snprintf(renderer, sizeof(renderer), "kk_apple%u_msl%u",
++            pdev->info.gpu_apple_family, (unsigned)pdev->info.msl_version);
++
++   char driver_id[BLAKE3_HEX_LEN];
++   _mesa_blake3_format(driver_id, blake3);
++
++   blake3_hasher flags_ctx;
++   _mesa_blake3_init(&flags_ctx);
++   _mesa_blake3_update(&flags_ctx, &pdev->settings.disabled_workarounds,
++                       sizeof(pdev->settings.disabled_workarounds));
++   _mesa_blake3_update(&flags_ctx, &kk_mesa_debug_flags,
++                       sizeof(kk_mesa_debug_flags));
++   _mesa_blake3_update(&flags_ctx, &kk_mesa_experimental_flags,
++                       sizeof(kk_mesa_experimental_flags));
++   unsigned char flags_hash[BLAKE3_KEY_LEN];
++   _mesa_blake3_final(&flags_ctx, flags_hash);
++   uint64_t driver_flags;
++   memcpy(&driver_flags, flags_hash, sizeof(driver_flags));
++
++   pdev->vk.disk_cache = disk_cache_create(renderer, driver_id, driver_flags);
++#endif
+ }
+ 
+ static void
+-- 
+2.54.0 (Apple Git-157)
+
