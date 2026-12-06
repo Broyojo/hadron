@@ -1,0 +1,187 @@
+From 37317899a8bd34d71579005ea497e1462df18544 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 15:11:15 -0500
+Subject: [PATCH] kk: Take the emulated min/max filter's taps in a loop
+
+The sampler min/max emulation unrolled its reduction: every float
+texture read got the read itself plus 8 more (16 for 3D textures), each
+with its own coordinate and weight code, all guarded by a check of the
+sampler's mode at run time. vkd3d-proton enables
+VK_EXT_sampler_filter_minmax on every device, so every shader carried
+this; a Direct3D 12 compute shader with about 650 reads became 23 MB of
+MSL that took Metal 147 s to compile.
+
+Take the taps in a loop whose trip count is only known when the shader
+runs (taps per level times levels), so that each read carries one
+emulated tap. Minimum and maximum are order-independent, so reducing
+over every tap at once gives the same result as reducing each level and
+then the two. A nearest filter now reads one texel and not eight.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_nir_lower_sampler_minmax.c      | 121 +++++++++++++-----
+ 1 file changed, 86 insertions(+), 35 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_sampler_minmax.c b/src/kosmickrisp/vulkan/kk_nir_lower_sampler_minmax.c
+index b33fcfcf366..5a7d60ace09 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_sampler_minmax.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_sampler_minmax.c
+@@ -179,36 +179,83 @@ kk_reduce(nir_builder *b, nir_def *is_min, struct kk_texel x,
+    };
+ }
+ 
++static const struct glsl_type *
++kk_texel_var_type(nir_def *def)
++{
++   return glsl_vector_type(def->bit_size == 16 ? GLSL_TYPE_UINT16
++                                               : GLSL_TYPE_UINT,
++                           def->num_components);
++}
++
++/* Reduces the texels a filter reads, at one level or two: 2^dims taps a level
++ * when the filter is linear, one when it is nearest. The taps are taken in a
++ * loop whose trip count is only known when the shader runs, so that every
++ * texture read carries one emulated tap and not the 8 (16 for 3D) an
++ * unrolled reduction would: a shader with hundreds of reads otherwise grows
++ * by megabytes of source that Metal has to compile. Minimum and maximum are
++ * order-independent, so reducing over every tap at once gives what reducing
++ * each level and then the two levels gives.
++ */
+ static struct kk_texel
+-kk_reduce_level(nir_builder *b, const nir_tex_instr *tex, nir_def *coord,
+-                nir_def *offset, nir_def *level, nir_def *is_min,
+-                nir_def *linear, nir_def *unnormalized, unsigned dims)
++kk_reduce_taps(nir_builder *b, const nir_tex_instr *tex, nir_def *coord,
++               nir_def *offset, nir_def *level0, nir_def *level1,
++               nir_def *two_levels, nir_def *is_min, nir_def *linear,
++               nir_def *unnormalized, unsigned dims, unsigned value_comps)
+ {
+    bool cube = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE;
+    struct kk_cube_face face;
+-   nir_def *size = kk_level_size(b, tex, nir_f2i32(b, level), dims);
+-   size = nir_bcsel(b, unnormalized,
+-                    nir_fadd_imm(b, nir_fmul_imm(b, size, 0.0), 1.0), size);
+    nir_def *uv = cube ? kk_cube_uv(b, coord, &face)
+                       : nir_trim_vector(b, coord, dims);
+-   nir_def *p = nir_fmul(b, uv, size);
+-   if (offset)
+-      p = nir_fadd(b, p, nir_i2f32(b, nir_trim_vector(b, offset, dims)));
+-   p = nir_bcsel(b, linear, nir_fadd_imm(b, p, -0.5), p);
+ 
+-   nir_def *base = nir_ffloor(b, p);
+-   nir_def *frac =
+-      nir_bcsel(b, linear, nir_fsub(b, p, base), nir_fmul_imm(b, p, 0.0));
++   nir_def *taps = nir_bcsel(b, linear, nir_imm_int(b, 1 << dims),
++                             nir_imm_int(b, 1));
++   nir_def *count = nir_bcsel(b, two_levels, nir_ishl_imm(b, taps, 1), taps);
++
++   nir_def *value_init = nir_undef(b, value_comps, tex->def.bit_size);
++   nir_variable *value_var = nir_local_variable_create(
++      b->impl, kk_texel_var_type(value_init), "minmax_value");
++   nir_store_var(b, value_var, value_init, BITFIELD_MASK(value_comps));
++   nir_variable *code_var = NULL;
++   if (tex->is_sparse) {
++      nir_def *code_init = nir_undef(b, 1, tex->def.bit_size);
++      code_var = nir_local_variable_create(
++         b->impl, kk_texel_var_type(code_init), "minmax_code");
++      nir_store_var(b, code_var, code_init, 1);
++   }
++   nir_variable *tap_var =
++      nir_local_variable_create(b->impl, glsl_uint_type(), "minmax_tap");
++   nir_store_var(b, tap_var, nir_imm_int(b, 0), 1);
++
++   nir_push_loop(b);
++   {
++      nir_def *i = nir_load_var(b, tap_var);
++      nir_break_if(b, nir_uge(b, i, count));
++
++      nir_def *level = nir_bcsel(b, nir_uge(b, i, taps), level1, level0);
++      nir_def *corner = nir_iand(b, i, nir_iadd_imm(b, taps, -1));
++
++      nir_def *size = kk_level_size(b, tex, nir_f2i32(b, level), dims);
++      size = nir_bcsel(b, unnormalized,
++                       nir_fadd_imm(b, nir_fmul_imm(b, size, 0.0), 1.0), size);
++      nir_def *p = nir_fmul(b, uv, size);
++      if (offset)
++         p = nir_fadd(b, p, nir_i2f32(b, nir_trim_vector(b, offset, dims)));
++      p = nir_bcsel(b, linear, nir_fadd_imm(b, p, -0.5), p);
++
++      nir_def *base = nir_ffloor(b, p);
++      nir_def *frac =
++         nir_bcsel(b, linear, nir_fsub(b, p, base), nir_fmul_imm(b, p, 0.0));
+ 
+-   struct kk_texel result = {0};
+-   for (unsigned corner = 0; corner < (1u << dims); corner++) {
+       nir_def *texel[3];
+       nir_def *used = nir_imm_true(b);
+       for (unsigned c = 0; c < dims; c++) {
+-         bool high = corner & BITFIELD_BIT(c);
+-         texel[c] = nir_fadd_imm(b, nir_channel(b, base, c), high ? 1.5 : 0.5);
+-         if (high)
+-            used = nir_iand(b, used, nir_fgt_imm(b, nir_channel(b, frac, c), 0));
++         nir_def *high = nir_i2b(b, nir_iand_imm(b, nir_ushr_imm(b, corner, c), 1));
++         texel[c] = nir_fadd(b, nir_channel(b, base, c),
++                             nir_bcsel(b, high, nir_imm_float(b, 1.5),
++                                       nir_imm_float(b, 0.5)));
++         used = nir_iand(b, used,
++                         nir_ior(b, nir_inot(b, high),
++                                 nir_fgt_imm(b, nir_channel(b, frac, c), 0)));
+       }
+ 
+       nir_def *centre = nir_fdiv(b, nir_vec(b, texel, dims), size);
+@@ -225,14 +272,25 @@ kk_reduce_level(nir_builder *b, const nir_tex_instr *tex, nir_def *coord,
+       struct kk_texel sample = kk_sample_lod(
+          b, tex, nir_vec(b, comps, tex->coord_components), level);
+ 
+-      if (result.value == NULL)
+-         result = sample;
+-      else
+-         result = kk_texel_select(b, used, kk_reduce(b, is_min, result, sample),
+-                                  result);
++      struct kk_texel acc = {
++         .value = nir_load_var(b, value_var),
++         .code = code_var ? nir_load_var(b, code_var) : NULL,
++      };
++      struct kk_texel next = kk_texel_select(
++         b, nir_ieq_imm(b, i, 0), sample, kk_reduce(b, is_min, acc, sample));
++      next = kk_texel_select(b, used, next, acc);
++      nir_store_var(b, value_var, next.value, BITFIELD_MASK(value_comps));
++      if (code_var)
++         nir_store_var(b, code_var, next.code, 1);
++
++      nir_store_var(b, tap_var, nir_iadd_imm(b, i, 1), 1);
+    }
++   nir_pop_loop(b, NULL);
+ 
+-   return result;
++   return (struct kk_texel){
++      .value = nir_load_var(b, value_var),
++      .code = code_var ? nir_load_var(b, code_var) : NULL,
++   };
+ }
+ 
+ static bool
+@@ -368,16 +426,9 @@ lower_sampler_minmax(nir_builder *b, nir_tex_instr *tex, void *data)
+       struct kk_texel inner;
+       nir_push_if(b, nir_ior(b, linear, two_levels));
+       {
+-         struct kk_texel r0 =
+-            kk_reduce_level(b, tex, coord, offset, level0, is_min, linear,
+-                            unnormalized, dims);
+-         nir_push_if(b, two_levels);
+-         struct kk_texel r1 =
+-            kk_reduce_level(b, tex, coord, offset, level1, is_min, linear,
+-                            unnormalized, dims);
+-         struct kk_texel both = kk_reduce(b, is_min, r0, r1);
+-         nir_pop_if(b, NULL);
+-         inner = kk_texel_phi(b, both, r0);
++         inner = kk_reduce_taps(b, tex, coord, offset, level0, level1,
++                                two_levels, is_min, linear, unnormalized, dims,
++                                value_comps);
+       }
+       nir_pop_if(b, NULL);
+       emulated = kk_texel_phi(b, inner, undef);
+-- 
+2.54.0 (Apple Git-157)
+

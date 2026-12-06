@@ -3775,3 +3775,52 @@ presents suboptimal.
 
 With both, the test's ten presents return `VK_SUCCESS` (they returned `VK_SUBOPTIMAL_KHR` with
 either fix alone), and Subnautica 2 creates its swapchain twice in a run, on the mini.
+
+## Most of Subnautica 2's shader size was the driver's emulations; the min/max one now loops (fixed in part, #99, issue #61)
+
+#97 said the size of Subnautica 2's shaders was the game's own. It is not: most of it is
+KosmicKrisp's emulations, which went into every shader because vkd3d-proton turns on the features
+they emulate whether a game uses them or not.
+
+**How it was measured.** Fossilize's capture layer (`VK_LOADER_LAYERS_ENABLE=VK_LAYER_fossilize`,
+built from ValveSoftware/Fossilize with three Linux-only calls guarded) recorded every pipeline of
+a 20-minute run: 3,609 graphics and 6,011 compute. `fossilize-replay` then compiled all of them
+again, outside the game, with each driver variant in turn, 4 threads, the KosmicKrisp cache off,
+on the mini (M4, macOS 27.2.1). A local timer in `kk_compile_shaders` logged each pipeline's time
+in KosmicKrisp and in Metal's compiler, and a local switch left out one emulation at a time
+(wrong results where a program uses it; measurement only). Two things nearly spoiled it: Metal's
+on-disk shader cache is shared by every process of a user, so a variant that emits the same
+source as an earlier run or game is served from it (each variant's sources started with their own
+comment, which no cache entry matches); and in-game times say little, since they depend on what
+else is compiling (the same build's longest pipeline wait was 102 s in one run, 13 s in another).
+
+| Variant | Metal source | Metal compile, summed | Slowest pipeline | Over 120 s | Failed |
+|---|---|---|---|---|---|
+| min/max emulation unrolled (before) | 9,591 MB | 19,228 s | 975 s | 18 | 7 |
+| min/max emulation in a loop (Mesa 0083) | 6,314 MB | 9,013 s | 132 s | 4 | 0 |
+| no min/max emulation | 2,985 MB | 4,052 s | 8.1 s | 0 | 0 |
+| ... nor sparse buffer store guard | 2,251 MB | 3,288 s | 3.1 s | 0 | 0 |
+| ... nor custom border colours | 2,802 MB | 3,661 s | 8.0 s | 0 | 0 |
+| ... nor null descriptor checks | 2,803 MB | 3,952 s | 7.1 s | 0 | 0 |
+| ... nor image view min LOD | 2,985 MB | 3,368 s | 5.3 s | 0 | 0 |
+
+The seven that failed did so after 25 to 35 minutes each in Metal's compiler. The min-LOD
+variant's sources are the same as the line above it (vkd3d-proton does not enable `minLod`), so
+the difference in their times, 17%, is the noise of a summed time; sizes are exact.
+
+**Sampler min/max (Mesa 0012, 0016).** Metal takes `reductionMode` on every GPU but honours it
+only from Apple family 10: on the M4 under macOS 27.2.1 every mode still returns the weighted
+average (`tools/metal-probes/minmax*.m`, Metal 3, Metal 4 and argument buffers). So M1 to M4 need
+the emulation. It unrolled 8 reads (16 for 3D) with their coordinates and weights at every float
+texture read, behind a run-time check of the sampler's mode; Mesa 0083 takes the taps in a loop
+whose trip count is known only when the shader runs, so each read carries one emulated tap. The
+CTS sampler reduce cases (`pipeline.monolithic.sampler.*.{mag,min}_reduce.*`, 25,470 run, 2,640
+of them colour min/max through the emulation) give the same results as before: 4,248 pass,
+21,222 not supported. Subnautica 2 created no min/max sampler in a whole run, yet even looped the
+emulation is two thirds of its Metal compile time.
+
+**Next**, measured in this order of cost: compile the emulations only into the shaders of a device
+that has used the feature (a min/max sampler, a sparse buffer), and build a full variant when a
+pipeline compiled without one meets it; the sparse buffer store guard (Mesa 0018), which compiles
+every shader that stores to a buffer twice, guarded and plain, and grows 2,147 of these pipelines
+by half or more; then custom border colours and null descriptors.
