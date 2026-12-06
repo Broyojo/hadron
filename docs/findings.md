@@ -4021,3 +4021,16 @@ which is within what runs of the same build vary by. The barrier rework neither 
 the menu anything that shows. The new driver's shader step took 29 minutes, a cold one, since a
 driver update starts a new cache set (#102); the old driver's 15 minutes with the cache it already
 had. Footprint 17.6 and 16.2 GB, with 4.6 and 4.3 GB of swap, as before.
+
+OpenGL ES through Zink, built on the mini with `scripts/fetch.sh mesa` and `scripts/build-vulkan.sh`
+from this branch, against the installed runtime: ES 2 (14,312 pass), ES 3 (42,494) and ES 3.1
+(35,078) give the same result for every test.
+
+A first build on the mini used its macOS 26.5 SDK, the newest its Command Line Tools had then
+(Homebrew's clang otherwise picks the 15.4 SDK, which has no Metal 4 headers and fails). That build
+failed `texture.multisample.samples_3.sample_mask_only` and `samples_4.sample_mask_only` in ES 3.1
+every time: draws wrote samples that the sample mask excludes. The same source built with the
+27.2 SDK passes them. Running the 26.5 build's Zink with the old KosmicKrisp still fails, so the
+difference is on the Zink side; the only SDK-dependent code in the tree is in KosmicKrisp's
+texture views (`MAC_OS_VERSION_27_0`), so what changes is not known. Hadron targets macOS 27 and is
+built with its SDK; a build with an older SDK is not a tested configuration.
