@@ -1,0 +1,753 @@
+From eff50ca7e40612de53e666ebed93e5d4e4ae3681 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 6 Dec 2026 01:03:56 -0500
+Subject: [PATCH] kk: Build the min/max filter emulation only once a min/max
+ sampler exists
+
+Below Apple family 10, every filtered float texture read carries the
+sampler min/max emulation and a check of the sampler's mode, because
+vkd3d-proton enables VK_EXT_sampler_filter_minmax on every device. Most
+programs never create a min/max sampler, yet they pay for it: Teardown's
+menu scene takes 113 ms of GPU time per frame with it and 98 ms without
+it, and the largest Subnautica 2 compute shaders take minutes for Metal
+to compile.
+
+Translate each shader to MSL twice, with and without the emulation.
+Build the pipelines from the sources without it and keep the emulated
+sources, serialized and compressed. Creating the device's first min/max
+sampler marks the emulation live; from then on a pipeline is rebuilt
+from the emulated sources when a draw or dispatch next uses it. The
+pipelines it replaces stay alive until the shader is destroyed, since
+command buffers recorded earlier may still reference them. The pipeline
+cache stores both sets of sources, so a cached shader works whether or
+not the device has a min/max sampler.
+
+A pipeline whose emulated build differs in anything besides its
+sources keeps using the emulated build alone.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h   |   3 +
+ src/kosmickrisp/vulkan/kk_cmd_dispatch.c |   5 +-
+ src/kosmickrisp/vulkan/kk_cmd_draw.c     |   9 +-
+ src/kosmickrisp/vulkan/kk_device.c       |   3 +
+ src/kosmickrisp/vulkan/kk_device.h       |   8 +
+ src/kosmickrisp/vulkan/kk_sampler.c      |   4 +
+ src/kosmickrisp/vulkan/kk_shader.c       | 401 +++++++++++++++++++----
+ src/kosmickrisp/vulkan/kk_shader.h       |  28 ++
+ 8 files changed, 391 insertions(+), 70 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index eced6407731..5298a3d95a7 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -165,6 +165,9 @@ struct kk_graphics_state {
+ 
+    mtl_depth_stencil_state *depth_stencil_state;
+    uint8_t fs_variant_bound;
++   /* The vertex shader's render pipeline when it was last set, which changes
++    * when kk_shader_build_minmax rebuilds it */
++   mtl_render_pipeline_state *render_bound;
+    bool depth_bounds_active;
+    mtl_render_pass_descriptor *render_pass_descriptor;
+    bool is_depth_stencil_dynamic;
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+index 758169703b0..f41bb54b6fb 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
+@@ -34,8 +34,9 @@ kk_flush_compute_state(struct kk_cmd_buffer *cmd)
+    if (desc->root.addr)
+       kk_cmd_bind_root_to_argument_table(cmd, desc->root.addr);
+ 
+-   mtl_compute_set_pipeline_state(
+-      encoder, cmd->state.shaders[MESA_SHADER_COMPUTE]->pipeline.cs);
++   struct kk_shader *cs = cmd->state.shaders[MESA_SHADER_COMPUTE];
++   kk_shader_update_minmax(kk_cmd_buffer_device(cmd), cs);
++   mtl_compute_set_pipeline_state(encoder, cs->pipeline.cs);
+ }
+ 
+ static void
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+index fcb1f3f9fce..3ab9616a323 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
+@@ -1057,9 +1057,12 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+    unsigned variant =
+       (kk_stats_fs_counter(cmd) != 0u ? KK_FS_VARIANT_STATS : 0u) |
+       (gfx->depth_bounds_active ? KK_FS_VARIANT_DEPTH_BOUNDS : 0u);
+-   if (IS_SHADER_DIRTY(VERTEX) || variant != gfx->fs_variant_bound) {
+-      struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
++   kk_shader_update_minmax(device, vs);
++   if (IS_SHADER_DIRTY(VERTEX) || variant != gfx->fs_variant_bound ||
++       vs->pipeline.gfx.render != gfx->render_bound) {
+       mtl_render_pipeline_state *render = vs->pipeline.gfx.render;
++      gfx->render_bound = render;
+       if (variant) {
+          mtl_render_pipeline_state *variant_render =
+             kk_shader_get_fs_variant_pipeline(device, vs, variant);
+@@ -2396,6 +2399,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+ 
+    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+    struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
++   kk_shader_update_minmax(kk_cmd_buffer_device(cmd), vs);
+ 
+    struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+    uint32_t input_patch_size = dyn->ts.patch_control_points;
+@@ -2531,6 +2535,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+    struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
+    struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
+    const struct poly_gs_info *gs = kk_gs_info(cmd);
++   kk_shader_update_minmax(kk_cmd_buffer_device(cmd), vs);
+    uint64_t vertex_params = gfx->per_draw_data.vertex_params;
+    uint64_t geometry_params = gfx->per_draw_data.geometry_params;
+    enum poly_gs_shape shape = gs->shape;
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+index 1bd4dc57cc7..deb5afe5d94 100644
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -397,6 +397,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+       goto fail_sparse_residency;
+    memset(dev->atomic64.bo->cpu, 0, KK_ATOMIC64_ARENA_SIZE);
+    simple_mtx_init(&dev->atomic64.lock, mtx_plain);
++   simple_mtx_init(&dev->minmax.lock, mtx_plain);
+ 
+    result = kk_device_init_lib(dev);
+    if (result != VK_SUCCESS)
+@@ -412,6 +413,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    return VK_SUCCESS;
+ 
+ fail_atomic64:
++   simple_mtx_destroy(&dev->minmax.lock);
+    simple_mtx_destroy(&dev->atomic64.lock);
+    kk_destroy_bo(dev, dev->atomic64.bo);
+ fail_sparse_residency:
+@@ -469,6 +471,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+    if (dev->heap)
+       kk_destroy_bo(dev, dev->heap);
+ 
++   simple_mtx_destroy(&dev->minmax.lock);
+    simple_mtx_destroy(&dev->atomic64.lock);
+    kk_destroy_bo(dev, dev->atomic64.bo);
+    kk_device_finish_sparse_residency(dev);
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+index f4d44baa8f7..e09d66d842b 100644
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -122,6 +122,14 @@ struct kk_device {
+       simple_mtx_t lock;
+       uint32_t locked;
+    } atomic64;
++
++   /* Below Apple family 10 min/max filtering is emulated in shaders. Until the
++    * first min/max sampler exists, pipelines are built without the emulation;
++    * live is set then, and the lock guards rebuilding them with it. */
++   struct {
++      simple_mtx_t lock;
++      uint32_t live;
++   } minmax;
+ };
+ 
+ void kk_device_lock_atomic64(struct kk_device *dev, uint32_t classes);
+diff --git a/src/kosmickrisp/vulkan/kk_sampler.c b/src/kosmickrisp/vulkan/kk_sampler.c
+index 3cde641e928..b8f7611583e 100644
+--- a/src/kosmickrisp/vulkan/kk_sampler.c
++++ b/src/kosmickrisp/vulkan/kk_sampler.c
+@@ -280,6 +280,10 @@ kk_CreateSampler(VkDevice device, const VkSamplerCreateInfo *pCreateInfo,
+          reduction_info->reductionMode == VK_SAMPLER_REDUCTION_MODE_MIN
+             ? KK_SAMPLER_MINMAX_MIN
+             : KK_SAMPLER_MINMAX_MAX;
++
++      /* Pipelines built before now leave the emulation out; they get it at
++       * their next use. */
++      p_atomic_set(&dev->minmax.live, 1u);
+    }
+ 
+    *pSampler = kk_sampler_to_handle(sampler);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index c0d723ad87c..9e27a72e5b4 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -22,6 +22,7 @@
+ #include "kosmickrisp/compiler/nir_to_msl.h"
+ 
+ #include "nir_builder.h"
++#include "util/compress.h"
+ #include "nir_control_flow.h"
+ #include "nir_lower_blend.h"
+ 
+@@ -1135,12 +1136,10 @@ kk_msl_free(struct msl_compile_data *data)
+    ralloc_free((void *)data->code);
+ }
+ 
++/* Releases a shader's pipelines and sources */
+ static void
+-kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+-                  const VkAllocationCallbacks *pAllocator)
++kk_shader_release(struct kk_shader *shader)
+ {
+-   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
+-
+    struct kk_pipeline_handles *pipe = &shader->pipeline;
+ 
+    if (shader->info.stage == MESA_SHADER_COMPUTE) {
+@@ -1190,6 +1189,20 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+    kk_msl_free(&shader->gs_pre);
+    for (uint32_t i = 0; i < ARRAY_SIZE(shader->fs_variants); i++)
+       kk_msl_free(&shader->fs_variants[i]);
++}
++
++static void
++kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
++                  const VkAllocationCallbacks *pAllocator)
++{
++   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
++
++   kk_shader_release(shader);
++   if (shader->minmax.shadow) {
++      kk_shader_release(shader->minmax.shadow);
++      free(shader->minmax.shadow);
++   }
++   free(shader->minmax.data);
+ 
+    vk_shader_free(&dev->vk, pAllocator, &shader->vk);
+ }
+@@ -2283,11 +2296,26 @@ kk_shader_get_fs_variant_pipeline(struct kk_device *dev, struct kk_shader *vs,
+    if (render || !(vs->info.fs_variant_mask & BITFIELD_BIT(variant)))
+       return render;
+ 
+-   render = kk_new_render_pipeline(dev, vs, &vs->fs_variants[variant - 1]);
+-   if (render == NULL)
+-      return NULL;
++   /* Build from the sources the other pipelines come from, which
++    * kk_shader_build_minmax may be switching to the emulated ones. */
++   bool minmax = p_atomic_read(&vs->minmax.data) != NULL;
++   if (minmax) {
++      simple_mtx_lock(&dev->minmax.lock);
++      render = p_atomic_read(slot);
++      if (render) {
++         simple_mtx_unlock(&dev->minmax.lock);
++         return render;
++      }
++   }
++
++   struct kk_shader *src = vs->minmax.shadow ? vs->minmax.shadow : vs;
++   render = kk_new_render_pipeline(dev, src, &src->fs_variants[variant - 1]);
++   mtl_render_pipeline_state *old =
++      render ? p_atomic_cmpxchg(slot, NULL, render) : NULL;
++
++   if (minmax)
++      simple_mtx_unlock(&dev->minmax.lock);
+ 
+-   mtl_render_pipeline_state *old = p_atomic_cmpxchg(slot, NULL, render);
+    if (old) {
+       mtl_release(render);
+       return old;
+@@ -2447,20 +2475,24 @@ kk_create_passthrough_gs(struct kk_device *dev, nir_shader *prev,
+    return gs;
+ }
+ 
++static VkResult kk_shader_build_pipelines(struct kk_device *dev,
++                                          struct kk_shader *shader);
++static VkResult kk_shader_keep_minmax(struct kk_shader *shader,
++                                      const struct kk_shader *emulated);
++
++/* Translates the shaders to MSL, and with build_pipelines, builds their
++ * pipelines too. Takes ownership of the NIR. */
+ static VkResult
+-kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+-                   struct vk_shader_compile_info *infos,
+-                   const struct vk_graphics_pipeline_state *state,
+-                   const struct vk_features *enabled_features,
+-                   const VkAllocationCallbacks *pAllocator,
+-                   struct vk_shader **shaders_out)
++kk_build_shaders(struct kk_device *dev, uint32_t shader_count,
++                 struct vk_shader_compile_info *infos,
++                 const struct vk_graphics_pipeline_state *state,
++                 enum kk_feature_key features,
++                 const VkAllocationCallbacks *pAllocator,
++                 struct vk_shader **shaders_out, bool build_pipelines)
+ {
+    VkResult result = VK_SUCCESS;
+-   struct kk_device *dev = container_of(device, struct kk_device, vk);
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+-   enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
+-
+    /* Vulkan doesn't enforce a fragment shader to build pipelines. We may need
+     * to create one. */
+    nir_shader *nir_shaders[shader_count + 2u];
+@@ -2602,13 +2634,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+     * objects for now). This will be addressed later.
+     */
+    if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
+-      struct kk_shader *s = shaders[0];
+-      uint32_t local_size_threads = s->info.cs.local_size.x *
+-                                    s->info.cs.local_size.y *
+-                                    s->info.cs.local_size.z;
+-      result =
+-         kk_compile_compute_pipeline(dev, &s->msl_data[MESA_SHADER_COMPUTE],
+-                                     local_size_threads, &s->pipeline.cs);
++      if (build_pipelines)
++         result = kk_shader_build_pipelines(dev, shaders[0]);
+    } else {
+       if (empty_fs_index != UINT32_MAX) {
+          struct kk_shader *empty = shaders[empty_fs_index];
+@@ -2623,7 +2650,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+       }
+       gather_graphics_pipeline_create_info(state, shaders, total_shaders);
+       shaders[0]->info.vs.xfb_passthrough = passthrough_index != UINT32_MAX;
+-      result = kk_compile_graphics_pipeline(dev, shaders[0]);
++      if (build_pipelines)
++         result = kk_compile_graphics_pipeline(dev, shaders[0]);
+ 
+       uint32_t out = 0;
+       for (uint32_t i = 0; i < total_shaders; i++) {
+@@ -2648,6 +2676,93 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    return result;
+ }
+ 
++static VkResult
++kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
++                   struct vk_shader_compile_info *infos,
++                   const struct vk_graphics_pipeline_state *state,
++                   const struct vk_features *enabled_features,
++                   const VkAllocationCallbacks *pAllocator,
++                   struct vk_shader **shaders_out)
++{
++   struct kk_device *dev = container_of(device, struct kk_device, vk);
++   struct kk_physical_device *pdev = kk_device_physical(dev);
++
++   enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
++   if (!(features & KK_FEAT_SAMPLER_MINMAX))
++      return kk_build_shaders(dev, shader_count, infos, state, features,
++                              pAllocator, shaders_out, true);
++
++   /* The min/max filter emulation adds work at every filtered texture read,
++    * and makes large shaders much slower to compile, but few programs create
++    * a min/max sampler. Translate the shaders both with and without it, build
++    * the pipelines without it, and keep the emulated sources to build from
++    * once the device has a min/max sampler (kk_shader_build_minmax). */
++   struct vk_shader_compile_info emulated_infos[shader_count];
++   for (uint32_t i = 0; i < shader_count; i++) {
++      emulated_infos[i] = infos[i];
++      emulated_infos[i].nir = nir_shader_clone(NULL, infos[i].nir);
++   }
++
++   struct kk_shader *emulated[shader_count];
++   VkResult result =
++      kk_build_shaders(dev, shader_count, emulated_infos, state, features,
++                       pAllocator, (struct vk_shader **)emulated, false);
++   if (result != VK_SUCCESS) {
++      for (uint32_t i = 0; i < shader_count; i++)
++         ralloc_free(infos[i].nir);
++      memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
++      return result;
++   }
++
++   struct kk_shader *shaders[shader_count];
++   result = kk_build_shaders(dev, shader_count, infos, state,
++                             features & ~KK_FEAT_SAMPLER_MINMAX, pAllocator,
++                             (struct vk_shader **)shaders, false);
++   if (result != VK_SUCCESS) {
++      for (uint32_t i = 0; i < shader_count; i++)
++         kk_shader_destroy(&dev->vk, emulated[i], pAllocator);
++      memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
++      return result;
++   }
++
++   /* The emulation does not change what the pipelines are built from besides
++    * the sources; if it ever does, use the emulated build alone. */
++   bool same_info = true;
++   for (uint32_t i = 0; i < shader_count; i++) {
++      if (memcmp(&shaders[i]->info, &emulated[i]->info,
++                 sizeof(shaders[i]->info)))
++         same_info = false;
++   }
++
++   struct kk_shader **out = shaders, **drop = emulated;
++   if (same_info) {
++      result = kk_shader_keep_minmax(shaders[0], emulated[0]);
++   } else {
++      out = emulated;
++      drop = shaders;
++   }
++
++   for (uint32_t i = 0; i < shader_count; i++)
++      kk_shader_destroy(&dev->vk, drop[i], pAllocator);
++
++   if (result == VK_SUCCESS) {
++      if (same_info && p_atomic_read(&dev->minmax.live))
++         result = kk_shader_build_minmax(dev, out[0]);
++      if (result == VK_SUCCESS && out[0]->minmax.shadow == NULL)
++         result = kk_shader_build_pipelines(dev, out[0]);
++   }
++
++   if (result != VK_SUCCESS) {
++      for (uint32_t i = 0; i < shader_count; i++)
++         kk_shader_destroy(&dev->vk, out[i], pAllocator);
++      memset(shaders_out, 0, shader_count * sizeof(*shaders_out));
++      return result;
++   }
++
++   memcpy(shaders_out, out, shader_count * sizeof(*shaders_out));
++   return VK_SUCCESS;
++}
++
+ /* A GS and the VS holding its pipeline also carry the GS compute pass. */
+ static bool
+ kk_has_gs_main(const struct kk_shader_info *info)
+@@ -2669,13 +2784,10 @@ kk_msl_serialize(const struct msl_compile_data *data, struct blob *blob)
+    blob_write_bytes(blob, data->code, code_length);
+ }
+ 
+-static bool
+-kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+-                    struct blob *blob)
++/* Writes the sources a shader's pipelines are built from */
++static void
++kk_shader_write_msl(const struct kk_shader *shader, struct blob *blob)
+ {
+-   struct kk_shader *shader = container_of(vk_shader, struct kk_shader, vk);
+-
+-   blob_write_bytes(blob, &shader->info, sizeof(shader->info));
+    kk_msl_serialize(&shader->msl_data[shader->info.stage], blob);
+    if (shader->info.stage == MESA_SHADER_VERTEX) {
+       u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
+@@ -2692,6 +2804,22 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+       kk_msl_serialize(&shader->gs_pre, blob);
+    u_foreach_bit(v, shader->info.fs_variant_mask)
+       kk_msl_serialize(&shader->fs_variants[v - 1], blob);
++}
++
++static bool
++kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
++                    struct blob *blob)
++{
++   struct kk_shader *shader = container_of(vk_shader, struct kk_shader, vk);
++
++   blob_write_bytes(blob, &shader->info, sizeof(shader->info));
++   kk_shader_write_msl(shader, blob);
++
++   /* The sources with the min/max emulation, whether built yet or not */
++   blob_write_uint32(blob, shader->minmax.raw_size);
++   blob_write_uint32(blob, shader->minmax.size);
++   if (shader->minmax.size)
++      blob_write_bytes(blob, shader->minmax.data, shader->minmax.size);
+ 
+    return !blob->out_of_memory;
+ }
+@@ -2718,75 +2846,216 @@ kk_msl_deserialize(struct blob_reader *blob, struct msl_compile_data *data)
+    return VK_SUCCESS;
+ }
+ 
++/* Reads what kk_shader_write_msl wrote, for shader->info */
+ static VkResult
+-kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+-                      uint32_t binary_version,
+-                      const VkAllocationCallbacks *pAllocator,
+-                      struct vk_shader **shader_out)
++kk_shader_read_msl(struct kk_shader *shader, struct blob_reader *blob)
+ {
+-   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
+-
+-   struct kk_shader_info info;
+-   blob_copy_bytes(blob, &info, sizeof(info));
+-   if (blob->overrun)
+-      return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
+-
+-   struct kk_shader *shader = vk_shader_zalloc(
+-      &dev->vk, &kk_shader_ops, info.stage, pAllocator, sizeof(*shader));
+-   if (shader == NULL)
+-      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
+-
+-   VkResult result = kk_msl_deserialize(blob, &shader->msl_data[info.stage]);
++   const struct kk_shader_info *info = &shader->info;
++   VkResult result = kk_msl_deserialize(blob, &shader->msl_data[info->stage]);
+    if (result != VK_SUCCESS)
+-      goto fail;
+-
+-   shader->info = info;
+-   kk_device_lock_atomic64(dev, shader->info.atomic64_locked);
++      return result;
+ 
+-   if (shader->info.stage == MESA_SHADER_VERTEX) {
+-      u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
++   if (info->stage == MESA_SHADER_VERTEX) {
++      u_foreach_bit(stage, info->vs.additional_stages_bits) {
+          result = kk_msl_deserialize(blob, &shader->msl_data[stage]);
+          if (result != VK_SUCCESS)
+-            goto fail;
++            return result;
+       }
+    }
+ 
+-   if (kk_has_gs_main(&info)) {
++   if (kk_has_gs_main(info)) {
+       result = kk_msl_deserialize(blob, &shader->gs_main);
+       if (result != VK_SUCCESS)
+-         goto fail;
++         return result;
+    }
+ 
+-   const struct poly_gs_info *gs = kk_shader_gs_info(&info);
++   const struct poly_gs_info *gs = kk_shader_gs_info(info);
+    if (gs && gs->count_words && !gs->materialize) {
+       result = kk_msl_deserialize(blob, &shader->gs_count);
+       if (result != VK_SUCCESS)
+-         goto fail;
++         return result;
+    }
+ 
+    if (gs && gs->xfb) {
+       result = kk_msl_deserialize(blob, &shader->gs_pre);
+       if (result != VK_SUCCESS)
+-         goto fail;
++         return result;
+    }
+ 
+-   u_foreach_bit(v, info.fs_variant_mask) {
++   u_foreach_bit(v, info->fs_variant_mask) {
+       result = kk_msl_deserialize(blob, &shader->fs_variants[v - 1]);
+       if (result != VK_SUCCESS)
+-         goto fail;
++         return result;
+    }
+ 
+-   if (info.stage == MESA_SHADER_COMPUTE) {
++   return VK_SUCCESS;
++}
++
++/* Builds the pipelines of the shader that holds them: a compute shader, or
++ * the vertex shader of a graphics pipeline. */
++static VkResult
++kk_shader_build_pipelines(struct kk_device *dev, struct kk_shader *shader)
++{
++   if (shader->info.stage == MESA_SHADER_COMPUTE) {
+       uint32_t local_size_threads = shader->info.cs.local_size.x *
+                                     shader->info.cs.local_size.y *
+                                     shader->info.cs.local_size.z;
+-      result = kk_compile_compute_pipeline(
++      return kk_compile_compute_pipeline(
+          dev, &shader->msl_data[MESA_SHADER_COMPUTE], local_size_threads,
+          &shader->pipeline.cs);
+-   } else if (info.stage == MESA_SHADER_VERTEX) {
+-      result = kk_compile_graphics_pipeline(dev, shader);
++   }
++   if (shader->info.stage == MESA_SHADER_VERTEX)
++      return kk_compile_graphics_pipeline(dev, shader);
++   return VK_SUCCESS;
++}
++
++/* Keeps the sources of an emulated build of the same shader, serialized and
++ * compressed, for kk_shader_build_minmax. */
++static VkResult
++kk_shader_keep_minmax(struct kk_shader *shader,
++                      const struct kk_shader *emulated)
++{
++   struct blob blob;
++   blob_init(&blob);
++   kk_shader_write_msl(emulated, &blob);
++   if (blob.out_of_memory) {
++      blob_finish(&blob);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   size_t max_size = util_compress_max_compressed_len(blob.size);
++   uint8_t *data = malloc(max_size);
++   size_t size =
++      data ? util_compress_deflate(blob.data, blob.size, data, max_size) : 0;
++   if (size == 0) {
++      free(data);
++      blob_finish(&blob);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   shader->minmax.data = realloc(data, size) ?: data;
++   shader->minmax.size = size;
++   shader->minmax.raw_size = blob.size;
++   blob_finish(&blob);
++   return VK_SUCCESS;
++}
++
++/* Builds the shader's pipelines from the sources with the min/max emulation.
++ * The pipelines they replace stay alive in the shadow until the shader is
++ * destroyed, since command buffers recorded before may still use them. */
++VkResult
++kk_shader_build_minmax(struct kk_device *dev, struct kk_shader *shader)
++{
++   VkResult result = VK_SUCCESS;
++
++   simple_mtx_lock(&dev->minmax.lock);
++   if (shader->minmax.shadow || shader->minmax.data == NULL)
++      goto out;
++
++   struct kk_shader *shadow = calloc(1, sizeof(*shadow));
++   uint8_t *raw = malloc(shader->minmax.raw_size);
++   if (shadow == NULL || raw == NULL) {
++      free(shadow);
++      free(raw);
++      result = VK_ERROR_OUT_OF_HOST_MEMORY;
++      goto out;
++   }
++   shadow->info = shader->info;
++
++   if (util_compress_inflate(shader->minmax.data, shader->minmax.size, raw,
++                             shader->minmax.raw_size)) {
++      struct blob_reader reader;
++      blob_reader_init(&reader, raw, shader->minmax.raw_size);
++      result = kk_shader_read_msl(shadow, &reader);
++   } else {
++      result = VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++   }
++   free(raw);
++
++   if (result == VK_SUCCESS)
++      result = kk_shader_build_pipelines(dev, shadow);
++
++   if (result != VK_SUCCESS) {
++      /* Keep the pipelines without the emulation rather than retry at every
++       * use; min/max samplers then filter as averages. */
++      mesa_loge("kk: building a pipeline with the min/max filter emulation "
++                "failed: %s",
++                vk_Result_to_str(result));
++      kk_shader_release(shadow);
++      free(shadow);
++      free(shader->minmax.data);
++      p_atomic_set(&shader->minmax.data, NULL);
++      shader->minmax.size = shader->minmax.raw_size = 0;
++      goto out;
++   }
++
++   /* Swap the pipelines. A static depth/stencil state does not depend on the
++    * sources, and command buffers bind it directly: keep the one bound. */
++   struct kk_pipeline_handles built = shadow->pipeline;
++   shadow->pipeline = shader->pipeline;
++   if (shader->info.stage == MESA_SHADER_VERTEX &&
++       shadow->pipeline.gfx.ds_handle) {
++      mtl_depth_stencil_state *ds = built.gfx.ds_handle;
++      built.gfx.ds_handle = shadow->pipeline.gfx.ds_handle;
++      shadow->pipeline.gfx.ds_handle = ds;
++   }
++   shader->pipeline = built;
++   p_atomic_set(&shader->minmax.shadow, shadow);
++
++out:
++   simple_mtx_unlock(&dev->minmax.lock);
++   return result;
++}
++
++static VkResult
++kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
++                      uint32_t binary_version,
++                      const VkAllocationCallbacks *pAllocator,
++                      struct vk_shader **shader_out)
++{
++   struct kk_device *dev = container_of(vk_dev, struct kk_device, vk);
++
++   struct kk_shader_info info;
++   blob_copy_bytes(blob, &info, sizeof(info));
++   if (blob->overrun)
++      return vk_error(dev, VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT);
++
++   struct kk_shader *shader = vk_shader_zalloc(
++      &dev->vk, &kk_shader_ops, info.stage, pAllocator, sizeof(*shader));
++   if (shader == NULL)
++      return vk_error(dev, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   shader->info = info;
++   kk_device_lock_atomic64(dev, shader->info.atomic64_locked);
++
++   VkResult result = kk_shader_read_msl(shader, blob);
++   if (result != VK_SUCCESS)
++      goto fail;
++
++   shader->minmax.raw_size = blob_read_uint32(blob);
++   shader->minmax.size = blob_read_uint32(blob);
++   if (blob->overrun) {
++      result = VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++      goto fail;
++   }
++   if (shader->minmax.size) {
++      shader->minmax.data = malloc(shader->minmax.size);
++      if (shader->minmax.data == NULL) {
++         result = VK_ERROR_OUT_OF_HOST_MEMORY;
++         goto fail;
++      }
++      blob_copy_bytes(blob, shader->minmax.data, shader->minmax.size);
++      if (blob->overrun) {
++         result = VK_ERROR_INCOMPATIBLE_SHADER_BINARY_EXT;
++         goto fail;
++      }
+    }
+ 
++   /* Build with the emulation straight away if the device already needs it */
++   if (shader->minmax.data && p_atomic_read(&dev->minmax.live))
++      result = kk_shader_build_minmax(dev, shader);
++   if (result != VK_SUCCESS || shader->minmax.shadow == NULL)
++      result = kk_shader_build_pipelines(dev, shader);
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index ff4b7c7db2c..49ffa814d34 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -8,6 +8,7 @@
+ #ifndef KK_SHADER_H
+ #define KK_SHADER_H 1
+ 
++#include "kk_device.h"
+ #include "kk_device_memory.h"
+ #include "kk_private.h"
+ 
+@@ -19,6 +20,8 @@
+ 
+ #include "vk_shader.h"
+ 
++#include "util/u_atomic.h"
++
+ struct kk_cmd_buffer;
+ 
+ struct kk_tess_info {
+@@ -164,6 +167,18 @@ struct kk_shader {
+    struct msl_compile_data gs_count;
+    struct msl_compile_data gs_pre;
+    struct msl_compile_data fs_variants[KK_FS_VARIANT_COUNT - 1];
++
++   /* For a shader holding a pipeline whose min/max filter emulation is left
++    * out until the device has a min/max sampler: the sources with the
++    * emulation, serialized and compressed. Once they are built, shadow holds
++    * them and the pipelines they replaced, which command buffers recorded
++    * earlier may still use. */
++   struct {
++      uint8_t *data;
++      uint32_t size;
++      uint32_t raw_size;
++      struct kk_shader *shadow;
++   } minmax;
+ };
+ 
+ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+@@ -171,6 +186,19 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(kk_shader, vk.base, VkShaderEXT,
+ 
+ extern const struct vk_device_shader_ops kk_device_shader_ops;
+ 
++VkResult kk_shader_build_minmax(struct kk_device *dev, struct kk_shader *shader);
++
++/* Called before a shader's pipelines are used: builds them with the min/max
++ * emulation once the device has a min/max sampler. */
++static inline void
++kk_shader_update_minmax(struct kk_device *dev, struct kk_shader *shader)
++{
++   if (unlikely(shader->minmax.data != NULL &&
++                p_atomic_read(&dev->minmax.live) &&
++                p_atomic_read(&shader->minmax.shadow) == NULL))
++      kk_shader_build_minmax(dev, shader);
++}
++
+ static inline nir_address_format
+ kk_buffer_addr_format(VkPipelineRobustnessBufferBehaviorEXT robustness)
+ {
