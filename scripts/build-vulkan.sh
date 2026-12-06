@@ -18,15 +18,24 @@ build_mesa() {
         python3 -m venv "$venv"
         "$venv/bin/pip" install -q mako packaging pyyaml
     fi
-    for formula in libclc spirv-llvm-translator spirv-tools; do
+    for formula in libclc spirv-llvm-translator spirv-tools zstd; do
         [[ -d "$BREW/opt/$formula" ]] || die "missing Homebrew $formula (brew install $formula)"
     done
+    # zstd, linked statically, compresses what KosmicKrisp keeps of its shaders and its disk
+    # cache; without it Mesa falls back to zlib at its slowest level, 34 times slower for MSL
+    # (docs/findings.md #101).
     if [[ ! -f "$BUILD/mesa/build.ninja" ]]; then
         log "configuring Mesa (KosmicKrisp)"
         PATH="$venv/bin:$PATH" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
             meson setup "$BUILD/mesa" "$SRC/mesa" --buildtype=debugoptimized --prefix="$DIST/mesa" \
             -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false \
-            -Dzstd=disabled --prefer-static >/dev/null
+            -Dzstd=enabled --prefer-static >/dev/null
+    elif [[ $("$venv/bin/python" -c 'import json, sys
+print(next(o["value"] for o in json.load(open(sys.argv[1])) if o["name"] == "zstd"))' \
+            "$BUILD/mesa/meson-info/intro-buildoptions.json") != enabled ]]; then
+        log "reconfiguring Mesa (KosmicKrisp) with zstd"
+        PATH="$venv/bin:$PATH" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
+            meson configure "$BUILD/mesa" -Dzstd=enabled >/dev/null
     fi
     log "building KosmicKrisp"
     PATH="$venv/bin:$PATH" ninja -C "$BUILD/mesa" install >/dev/null

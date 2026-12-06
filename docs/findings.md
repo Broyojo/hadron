@@ -3881,3 +3881,40 @@ and the vertex shader a copy of the other stages': about 3 GB for Subnautica 2's
 matters within 16 GB. Then the sparse buffer store guard (Subnautica 2 creates one sparse buffer,
 so for it the guard is live), custom border colours and null descriptors.
 
+
+## KosmicKrisp kept 6 GB of shader source text in Subnautica 2; it now keeps it compressed (fixed in part, #101, issue #61)
+
+KosmicKrisp keeps every shader's MSL after its pipelines are built: to serialize it into pipeline
+caches, to build fragment variants and min/max rebuilds (#100) later, and a vertex shader keeps a
+copy of the other stages' sources besides. A counter of the live sources (a local build, not
+committed) found 6.1 GB of it in Subnautica 2 after ten minutes, in 13,587 shaders, with the
+game's footprint at 20.3 GB and 5.6 GB of swap on the 16 GB mini.
+
+**Compression.** Mesa's `util_compress` used zlib at its slowest level, because the build passed
+`-Dzstd=disabled`, for no recorded reason. On 44 MB of the game's MSL, zlib level 9 compressed
+9.7 times in 2.06 s, zlib level 1 7.0 times in 0.14 s, zstd level 3 (Mesa's) 8.6 times in 0.06 s
+and decompressed it in 0.025 s. `build-vulkan.sh` now builds KosmicKrisp with zstd, linked
+statically, so the runtime gains no library; an existing build directory is reconfigured. The
+replay of #100 spent 772 s in KosmicKrisp instead of 1,110 s, Metal's time unchanged.
+
+**The fix (Mesa 0085).** Each shader's sources are compressed once its pipelines are built and
+decompressed where they are read again: serialization and later pipeline builds. Over the same
+ten minutes the game kept 2.3 GB: 0.95 GB of compressed sources (4.1 GB uncompressed; sources
+compress less in small shaders than in the large ones measured above) and 1.33 GB of the emulated
+sources #100 keeps for min/max rebuilds. The footprint was 15.3 GB with 1.5 GB of swap, and the
+game got further in the time (17,097 shaders).
+
+**Checks.** A Vulkan CTS list of 26,747 cases (the pipeline cache list of #97, and a quarter of
+every depth bounds, statistics query, pipeline cache, creation cache control and pipeline binary
+case) gives the same results before and after: 15,407 pass, one fails in both. The min/max tests
+of #100 pass in all six modes; they rebuild from the compressed sources. Both were run again on
+KosmicKrisp built from the pinned Mesa with this queue applied, with the same results; the game's
+counts came from a build that also had the KosmicKrisp disk cache, which is not in this queue.
+
+**What is left.** The emulated sources for min/max rebuilds do not shrink by compressing them
+against the plain ones (zstd with the plain source as dictionary: 251 MB against 248 MB alone on
+573 pairs), since the translation renumbers every value; keeping the NIR from before the emulation
+instead needs the pipeline state that shapes the build kept with it. At the same point of a later
+run, `footprint` divided the game's 16.0 GB into 7.2 GB of Metal allocations (`IOAccelerator`,
+60,247 regions), 5.0 GB of small `malloc` blocks and 2.6 GB untagged (the game's own Windows
+heap and FEX); what the Metal allocations hold is next.
