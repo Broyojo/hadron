@@ -1,0 +1,270 @@
+From 35845fce055d5450577bde4d6d5b0243f66f9990 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 6 Dec 2026 02:09:45 -0500
+Subject: [PATCH] kk: Keep shader sources compressed once their pipelines are
+ built
+
+KosmicKrisp keeps every shader's MSL after building its pipelines, to
+serialize it into pipeline caches and to build fragment variants and
+min/max rebuilds later, and a vertex shader keeps a copy of the other
+stages' sources besides. Subnautica 2 held 6.1 GB of it in 13,587
+shaders after ten minutes, a third of its 20 GB footprint.
+
+Compress the sources once the pipelines are built, and decompress them
+where they are read: serialization and later pipeline builds. In the
+same ten minutes the game now keeps 0.95 GB of sources (4.1 GB before
+compression) in 17,097 shaders, and its footprint is 15.3 GB.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 136 ++++++++++++++++++++++++-----
+ src/kosmickrisp/vulkan/kk_shader.h |   6 ++
+ 2 files changed, 120 insertions(+), 22 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 9e27a72e5b4..98679c1ad76 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -1134,6 +1134,68 @@ kk_msl_free(struct msl_compile_data *data)
+ {
+    ralloc_free((void *)data->entrypoint_name);
+    ralloc_free((void *)data->code);
++   free(data->packed);
++   data->entrypoint_name = NULL;
++   data->code = NULL;
++   data->packed = NULL;
++}
++
++/* Replaces the source by a compressed copy: a game's pipelines keep
++ * gigabytes of it otherwise. */
++static void
++kk_msl_pack(struct msl_compile_data *data)
++{
++   if (data->code == NULL)
++      return;
++
++   size_t size = strlen(data->code) + 1;
++   size_t max_size = util_compress_max_compressed_len(size);
++   uint8_t *packed = malloc(max_size);
++   size_t packed_size =
++      packed ? util_compress_deflate((const uint8_t *)data->code, size, packed,
++                                     max_size)
++             : 0;
++   if (packed_size == 0) {
++      free(packed);
++      return;
++   }
++
++   data->packed = realloc(packed, packed_size) ?: packed;
++   data->packed_size = packed_size;
++   data->code_size = size;
++   ralloc_free(data->code);
++   data->code = NULL;
++}
++
++/* The source, decompressed into *tmp if it is packed; free *tmp after use. */
++static const char *
++kk_msl_code(const struct msl_compile_data *data, char **tmp)
++{
++   *tmp = NULL;
++   if (data->code || data->packed == NULL)
++      return data->code;
++
++   char *code = malloc(data->code_size);
++   if (code == NULL ||
++       !util_compress_inflate(data->packed, data->packed_size,
++                              (uint8_t *)code, data->code_size)) {
++      free(code);
++      return NULL;
++   }
++   *tmp = code;
++   return code;
++}
++
++static void
++kk_shader_pack(struct kk_shader *shader)
++{
++   for (unsigned i = 0; i < ARRAY_SIZE(shader->msl_data); i++)
++      kk_msl_pack(&shader->msl_data[i]);
++   kk_msl_pack(&shader->gs_main);
++   kk_msl_pack(&shader->gs_count);
++   kk_msl_pack(&shader->gs_pre);
++   for (unsigned i = 0; i < ARRAY_SIZE(shader->fs_variants); i++)
++      kk_msl_pack(&shader->fs_variants[i]);
+ }
+ 
+ /* Releases a shader's pipelines and sources */
+@@ -1173,16 +1235,11 @@ kk_shader_release(struct kk_shader *shader)
+       pipe->gfx.gs_pre = NULL;
+ 
+       /* Serialization data. */
+-      u_foreach_bit(i, shader->info.vs.additional_stages_bits) {
+-         struct msl_compile_data *data = &shader->msl_data[i];
+-         ralloc_free((void *)data->entrypoint_name);
+-         ralloc_free((void *)data->code);
+-      }
++      u_foreach_bit(i, shader->info.vs.additional_stages_bits)
++         kk_msl_free(&shader->msl_data[i]);
+    }
+ 
+-   struct msl_compile_data *data = &shader->msl_data[shader->info.stage];
+-   ralloc_free((void *)data->entrypoint_name);
+-   ralloc_free((void *)data->code);
++   kk_msl_free(&shader->msl_data[shader->info.stage]);
+ 
+    kk_msl_free(&shader->gs_main);
+    kk_msl_free(&shader->gs_count);
+@@ -1903,9 +1960,14 @@ kk_compile_compute_pipeline(struct kk_device *device,
+ {
+    struct kk_physical_device *pdev = kk_device_physical(device);
+ 
+-   mtl_library *library = mtl_new_library(
+-      device->mtl_compiler_handle, data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   char *tmp;
++   const char *code = kk_msl_code(data, &tmp);
++   mtl_library *library =
++      code ? mtl_new_library(device->mtl_compiler_handle, code,
++                             pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                             MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST)
++           : NULL;
++   free(tmp);
+    if (library == NULL)
+       return VK_ERROR_INVALID_SHADER_NV;
+ 
+@@ -2025,6 +2087,8 @@ kk_compile_depth_stencil_state(struct kk_device *device,
+ static void
+ kk_msl_copy(struct msl_compile_data *dst, const struct msl_compile_data *src)
+ {
++   /* Only before the shaders are packed */
++   assert(src->packed == NULL);
+    dst->code = ralloc_strdup(NULL, src->code);
+    dst->entrypoint_name = ralloc_strdup(NULL, src->entrypoint_name);
+ }
+@@ -2157,9 +2221,14 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+    mesa_shader_stage vs_stage =
+       raster_stages ? util_last_bit(raster_stages) - 1u : MESA_SHADER_VERTEX;
+    const struct msl_compile_data *vs_data = &vs->msl_data[vs_stage];
+-   mtl_library *vertex_library = mtl_new_library(
+-      device->mtl_compiler_handle, vs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   char *tmp;
++   const char *code = kk_msl_code(vs_data, &tmp);
++   mtl_library *vertex_library =
++      code ? mtl_new_library(device->mtl_compiler_handle, code,
++                             pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                             MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST)
++           : NULL;
++   free(tmp);
+    if (vertex_library == NULL)
+       return NULL;
+ 
+@@ -2167,9 +2236,13 @@ kk_new_render_pipeline(struct kk_device *device, struct kk_shader *vs,
+       mtl_new_library_function_descriptor(vertex_library,
+                                           vs_data->entrypoint_name);
+ 
+-   mtl_library *fragment_library = mtl_new_library(
+-      device->mtl_compiler_handle, fs_data->code, pdev->info.msl_version,
+-      MTL_MATH_MODE_FAST, MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST);
++   code = kk_msl_code(fs_data, &tmp);
++   mtl_library *fragment_library =
++      code ? mtl_new_library(device->mtl_compiler_handle, code,
++                             pdev->info.msl_version, MTL_MATH_MODE_FAST,
++                             MTL_MATH_FLOATING_POINT_FUNCTIONS_FAST)
++           : NULL;
++   free(tmp);
+    if (fragment_library == NULL)
+       goto destroy_vertex;
+    mtl_function_descriptor *fragment_function =
+@@ -2688,9 +2761,16 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+    struct kk_physical_device *pdev = kk_device_physical(dev);
+ 
+    enum kk_feature_key features = kk_make_feature_key(enabled_features, pdev);
+-   if (!(features & KK_FEAT_SAMPLER_MINMAX))
+-      return kk_build_shaders(dev, shader_count, infos, state, features,
+-                              pAllocator, shaders_out, true);
++   if (!(features & KK_FEAT_SAMPLER_MINMAX)) {
++      VkResult result = kk_build_shaders(dev, shader_count, infos, state,
++                                         features, pAllocator, shaders_out,
++                                         true);
++      if (result == VK_SUCCESS) {
++         for (uint32_t i = 0; i < shader_count; i++)
++            kk_shader_pack(container_of(shaders_out[i], struct kk_shader, vk));
++      }
++      return result;
++   }
+ 
+    /* The min/max filter emulation adds work at every filtered texture read,
+     * and makes large shaders much slower to compile, but few programs create
+@@ -2759,6 +2839,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+       return result;
+    }
+ 
++   for (uint32_t i = 0; i < shader_count; i++)
++      kk_shader_pack(out[i]);
+    memcpy(shaders_out, out, shader_count * sizeof(*shaders_out));
+    return VK_SUCCESS;
+ }
+@@ -2776,12 +2858,20 @@ kk_has_gs_main(const struct kk_shader_info *info)
+ static void
+ kk_msl_serialize(const struct msl_compile_data *data, struct blob *blob)
+ {
++   char *tmp;
++   const char *code = kk_msl_code(data, &tmp);
++   if (code == NULL) {
++      blob->out_of_memory = true;
++      return;
++   }
++
+    uint32_t entrypoint_length = strlen(data->entrypoint_name) + 1;
+-   uint32_t code_length = strlen(data->code) + 1;
++   uint32_t code_length = strlen(code) + 1;
+    blob_write_uint32(blob, entrypoint_length);
+    blob_write_uint32(blob, code_length);
+    blob_write_bytes(blob, data->entrypoint_name, entrypoint_length);
+-   blob_write_bytes(blob, data->code, code_length);
++   blob_write_bytes(blob, code, code_length);
++   free(tmp);
+ }
+ 
+ /* Writes the sources a shader's pipelines are built from */
+@@ -3000,6 +3090,7 @@ kk_shader_build_minmax(struct kk_device *dev, struct kk_shader *shader)
+       shadow->pipeline.gfx.ds_handle = ds;
+    }
+    shader->pipeline = built;
++   kk_shader_pack(shadow);
+    p_atomic_set(&shader->minmax.shadow, shadow);
+ 
+ out:
+@@ -3059,6 +3150,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
++   kk_shader_pack(shader);
+    *shader_out = &shader->vk;
+ 
+    return VK_SUCCESS;
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index 49ffa814d34..54e84f399b2 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -151,8 +151,14 @@ struct kk_pipeline_handles {
+ };
+ 
+ struct msl_compile_data {
++   /* Once the pipelines are built, the source is only needed again to
++    * serialize the shader or build more pipelines from it, and is kept
++    * compressed in packed instead (kk_msl_code). */
+    char *code;
+    char *entrypoint_name;
++   uint8_t *packed;
++   uint32_t packed_size;
++   uint32_t code_size;
+ };
+ 
+ struct kk_shader {
+-- 
+2.54.0 (Apple Git-157)
+
