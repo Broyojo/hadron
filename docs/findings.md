@@ -3948,8 +3948,12 @@ completed after 5 s, Unreal's render thread then stopped answering for 120 s and
 KosmicKrisp reported no Metal error and did not mark the device lost itself (the lost-device errors
 came from vkd3d-proton's waits afterwards). Not seen in about six other long runs; open. Two starts
 after it were stopped by the watchdog at critical memory pressure while the mini's nightly backup
-held 3.5 GB, and are not counted. What is left of the 420 s has not been measured yet: Metal's own
-compile of the cached MSL is the first suspect.
+held 3.5 GB, and are not counted. The 420 s that remain are the game's frame rate, not compiling:
+a few frames in, Unreal switches its pipeline cache to background batching, one pipeline per
+frame (`Batch mode changed (0): Size: 57 -> 1, Time: 16 -> 0`), and the menu behind the progress
+bar runs at about 16 fps: 6,807 pipelines at 16 a second is 425 s. During the step the game used
+1.3 cores and Metal's compiler service did not show in `top`. The menu's frame rate is the next
+thing to fix; at 60 fps the step would take about two minutes.
 
 **Checks.** The Vulkan CTS pipeline cache list (#97, 15,128 cases), run on KosmicKrisp built from
 the pinned Mesa with this queue applied, gives the same results as without the cache, with it cold
