@@ -3682,6 +3682,13 @@ change: no timer, no judging of where the window ended up. Excluded:
   window that loses its title bar as it is maximized (`own-frame nccalc`) was moved down by the
   title bar's height and reported as the user's move. With the rule alone, maximizing it with a
   double-click un-maximized it again.
+- A frame AppKit sets after constraining the frame the window already has, as it does to keep a
+  title bar below the menu bar (`constrainFrameRect:` called with the current frame). A captioned
+  window maximized over the whole monitor, as games do for borderless (`own-frame standard check
+  monitor-minmax`), was moved below the menu bar by AppKit after Wine's frame, without the flag,
+  and restored (reported in review, on a 3024×1964 display with Wine 11.23). A frame a window tool
+  asks for is constrained from a new frame, not the current one, and still restores the window:
+  AppKit pushes a tool's 0,0 864×1100 down to 0,33 864×1024, and the window is restored there.
 - Fullscreen, a live resize and a drag, which have their own paths.
 
 A window tool sets a frame in steps (Rectangle: the size, the position, then the size again). A
@@ -3749,6 +3756,13 @@ double-click), on the main display and after moving it to the other one, and `po
 hold` maximized over the whole display. The heights of 1087 on the other display are macOS
 holding a frame a tool sets to the height of the display the window is leaving, with and without
 this patch.
+
+Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same displays), trunk against
+this patch: the table and the unchanged cases above come out the same. The monitor-sized maximize
+the review found stays maximized here with and without the menu-bar exclusion: on this Mac,
+AppKit constrains the frame inside Wine's own `setFrame`, which is flagged already, and never
+constrains the window's current frame afterwards, so the exclusion is untested here. With it,
+every case above is unchanged.
 
 A self-framed window (`nccalc`) couldn't be resized by a window tool on 0.3.3 (#83 since): the
 tool's size was refused and only the move applied, so without #83 such a window restores at its
