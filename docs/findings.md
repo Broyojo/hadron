@@ -4105,13 +4105,29 @@ as 70 increasing values. After `fillBuffer` instead of a dispatch both granulari
 and the zeros; with one encoder per timestamp, neither gives zeros. The header says only that relaxed
 timestamps may be grouped for a pass. A timestamp query must not read 0, and KosmicKrisp wrote
 compute timestamps relaxed, so in our test (`tests/mac/vk-many-timestamp-pools.c`, 100 pools of 70
-queries written in one command buffer) 6,996 of 7,000 read 0, in the shipping build too. Whether
-this is a Metal bug or unspecified behaviour is open: the probe has not been run with validation on
-or reviewed by someone else yet.
+queries written in one command buffer) 6,996 of 7,000 read 0, in the shipping build too. The review below found why.
+
+**Independent review** (a fresh agent given the probe, not this conclusion; its variants are in
+`~/hadron-probes/review-ts/` on the mini). Metal API and shader validation report nothing, and the
+command buffer reports no error. The entries past the fourth are not written at all: filled with
+precise timestamps first, they keep the old values after a relaxed run. The limit is four writes per
+encoder, counted in the order written and across all heaps (two heaps alternated in one encoder:
+two of 16 entries each), the same in render encoders after draws. Precise timestamps are written
+only when a dispatch comes before each one: after fills, copies or draws they leave the same zeros,
+and with no work since the previous timestamp the entry is 0. Timestamps written on the command
+buffer, and one encoder per timestamp, have no zeros. The header promises only grouping for relaxed
+and "the most detail" for precise, so this is most likely a Metal bug, undocumented at best; it has
+not been reported to Apple yet.
 
 **Fix (Mesa 0091).** Compute timestamps are written with precise granularity. KosmicKrisp already
 puts a small dispatch before each one, which precise timestamps need. The test passes; what precise
 timestamps cost in a game that writes many has not been measured.
+
+**Still open: timestamps in render passes.** In a render encoder KosmicKrisp writes one timestamp per
+Metal stage and heap and reuses it for later queries of that stage. Since 0089 most pools share a
+heap, so this reuses more than before, but a render pass whose queries fall in more than four
+stage-and-heap pairs, or whose timestamp has no draw before it, still reads 0. Reusing per stage
+across heaps, and a test with timestamps in render passes, are the next step.
 
 **Checked.** `dEQP-VK.query_pool.*` and `dEQP-VK.pipeline.*.timestamp.*` (19,204 cases): 18,384 pass
 and 820 skip with and without both patches. The CTS writes neither this many pools nor this many
