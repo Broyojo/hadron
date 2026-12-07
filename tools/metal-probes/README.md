@@ -6,6 +6,9 @@ checked on M2 Pro and M4 instead of assumed. Build one with
     clang -fobjc-arc -framework Metal -framework Foundation <probe>.m -o /tmp/probe && /tmp/probe
 
 - `counter-sets.m`: counter sets and counter heap types (only timestamps exist, so pipeline statistics are counted in software)
+- `resolve-storage.m`: what a command buffer keeps of `resolveCounterHeap` (a pass of its own, about
+  48 KiB in two pieces per call, kept by the command buffer object for its next use) and whether a
+  command allocator needs `reset` to give memory back (no: it levels off with what is in flight)
 - `sparse.m`, `heap.m`, `ptr.m`: placement sparse buffers, heaps and mapping updates
 - `tiles.m`, `tail.m`, `view.m`: sparse texture tile shapes, mip tails, residency through views
 - `tb.m`, `tb2.m`, `tb3.m`: texel-buffer views of sparse buffers
