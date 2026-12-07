@@ -4123,11 +4123,19 @@ not been reported to Apple yet.
 puts a small dispatch before each one, which precise timestamps need. The test passes; what precise
 timestamps cost in a game that writes many has not been measured.
 
-**Still open: timestamps in render passes.** In a render encoder KosmicKrisp writes one timestamp per
-Metal stage and heap and reuses it for later queries of that stage. Since 0089 most pools share a
-heap, so this reuses more than before, but a render pass whose queries fall in more than four
-stage-and-heap pairs, or whose timestamp has no draw before it, still reads 0. Reusing per stage
-across heaps, and a test with timestamps in render passes, are the next step.
+**Timestamps in render passes (Mesa 0092).** In a render encoder Metal behaves the same way: after
+draws it fills at most four entries, all with one value for the pass, and with no draw before them
+none; nothing orders them after earlier encoders either. KosmicKrisp wrote one timestamp per render
+stage and heap and reused it, so such queries read 0 or decreased. Now every timestamp written while
+a render encoder is open resolves from one entry, written with the command buffer's
+`writeTimestampIntoHeap` right after the encoder ends; Vulkan allows a timestamp to be taken at any
+later point at which its stage has completed. A probe wrote 64 command-buffer timestamps around
+compute work in each of 2,000 command buffers: none 0, none decreasing.
+`tests/mac/vk-render-timestamps.c` (111 timestamps, 108 in four render passes: before draws, no
+draw, 70 after draws, multiview, a copy of the results) failed before (two zeros, nine decreases)
+and passes. Cost: one command-buffer timestamp per render encoder with timestamp queries, and a
+resolve of its own for each query that shares the entry; all timestamps in a pass read its end,
+so a begin and end pair inside one pass measures about 0, as Metal's own values did.
 
 **Checked.** `dEQP-VK.query_pool.*` and `dEQP-VK.pipeline.*.timestamp.*` (19,204 cases): 18,384 pass
 and 820 skip with and without both patches. The CTS writes neither this many pools nor this many
