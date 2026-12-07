@@ -1,0 +1,62 @@
+From a03cb06c6d161c36d5ff8cb2f7d8ccde3beeb46e Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 1 Dec 2026 17:34:10 -0500
+Subject: [PATCH] winemac.drv: Convert the frame of a window restored from the
+ Dock with its unminimized rects.
+
+When AppKit restores a window from the Dock, macdrv_ShowWindow() takes
+the restored Cocoa frame, which is the visible rect, and converts it to a
+window rect with the window's current rects. Those are still the
+minimized ones, whose window and visible rects are the same, so the old
+visible rect became the new window rect: every restore from the Dock
+shrank the window by its frame (6x32 pixels for a captioned window at
+Retina scale) and moved its client area down by the caption.
+
+Keep the rects the window had the last time it was not minimized, and
+convert with those.
+---
+ dlls/winemac.drv/macdrv.h | 1 +
+ dlls/winemac.drv/window.c | 8 +++++++-
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 744f29083c..18f27d99a6 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -236,6 +236,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+     WineContentView    *client_view;
+     struct client_surface *metal_client_surface; /* client surface holding the view of an external Metal layer (DXMT, mtld3d) */
+     struct window_rects rects;                  /* window rects in monitor DPI, relative to parent client area */
++    struct window_rects normal_rects;           /* the rects the last time the window was not minimized */
+     HANDLE              drag_event;             /* event to signal that Cocoa-driven window dragging has ended */
+     unsigned int        on_screen : 1;          /* is window ordered in? (minimized or not) */
+     unsigned int        shaped : 1;             /* is window using a custom region shape? */
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index ecdab6f4a8..13a8289a77 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1480,7 +1480,12 @@ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
+ 
+     macdrv_get_cocoa_window_frame(data->cocoa_window, &frame);
+     *rect = rect_from_cgrect(frame);
+-    *rect = window_rect_from_visible(&data->rects, *rect);
++    /* A window restored from the Dock still has its minimized rects, which have no frame around
++     * the visible rect: convert with the ones it had before it was minimized. */
++    if (thread_data->current_event->type == WINDOW_DID_UNMINIMIZE)
++        *rect = window_rect_from_visible(&data->normal_rects, *rect);
++    else
++        *rect = window_rect_from_visible(&data->rects, *rect);
+     TRACE("rect %s -> %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
+     swp &= ~(SWP_NOMOVE | SWP_NOCLIENTMOVE | SWP_NOSIZE | SWP_NOCLIENTSIZE);
+ 
+@@ -1669,6 +1674,7 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+ 
+     old_rects = data->rects;
+     data->rects = *new_rects;
++    if (!(new_style & WS_MINIMIZE)) data->normal_rects = *new_rects;
+ 
+     TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);
+-- 
+2.54.0 (Apple Git-157)
+

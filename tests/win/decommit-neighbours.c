@@ -12,14 +12,19 @@ static int check(DWORD neighbour, const char *name)
     if (!VirtualProtect(p, 65536, neighbour, &old)) return 1;
     if (!VirtualFree(p + 4096, 4096, MEM_DECOMMIT)) return 2;
     if (VirtualAlloc(p + 4096, 4096, MEM_COMMIT, PAGE_READWRITE) != p + 4096) return 3;
+    VirtualQuery(p, &info, sizeof(info));
+    if (info.Protect != neighbour) { printf("FAIL %s: neighbour protection %lx\n", name, info.Protect); return 5; }
+    p[4096] = 1; /* the recommitted page is writable */
+    p[4096] = 0;
+    /* reading a no-access page faults, as on Windows: make the neighbours readable to compare them */
+    if (neighbour == PAGE_NOACCESS && (!VirtualProtect(p, 4096, PAGE_READONLY, &old) ||
+                                       !VirtualProtect(p + 8192, 65536 - 8192, PAGE_READONLY, &old)))
+        return 9;
     for (unsigned i = 0; i < 16384; i++)
     {
         unsigned char want = i >= 4096 && i < 8192 ? 0 : 0x5a;
         if (p[i] != want) { printf("FAIL %s: byte %u is %02x\n", name, i, p[i]); return 4; }
     }
-    VirtualQuery(p, &info, sizeof(info));
-    if (info.Protect != neighbour) { printf("FAIL %s: neighbour protection %lx\n", name, info.Protect); return 5; }
-    p[4096] = 1; /* the recommitted page is writable */
     VirtualFree(p, 0, MEM_RELEASE);
     printf("PASS %s\n", name);
     return 0;
