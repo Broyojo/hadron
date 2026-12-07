@@ -6,16 +6,21 @@
  *
  * Usage: own-frame.exe [standard|popup|nccalc|border] [check|hold|hold-maximized] [default-minmax]
  *                      [region|shape] [hit-client] [no-sizing] [layered] [unaware]
+ *                      [monitor-minmax] [strip] [second] [elsewhere] [mode] [enter-maximize]
  *   standard        WS_OVERLAPPEDWINDOW: Wine gives it a Mac title bar (the control)
  *   popup           no caption, a sizing border, its own title strip (WS_POPUP | WS_THICKFRAME)
  *   nccalc          caption styles, but the app takes the whole window as client area
  *                   (WM_NCCALCSIZE) and draws its own frame, as ribbon libraries do
  *   border          caption styles; the app takes all but the sizing border as client area
- *   check           maximize, compare the window's rect on the Windows side with the work area,
- *                   print PASS or FAIL and exit with 0 or 1 (the default). It counts the sizing
- *                   border that Windows hangs past the work area's edges, so for what the Mac
- *                   shows, use hold and ax-window
- *   hold            stay open and log every move and size: try a window tool on it, or run
+ *   check           maximize, compare the window's rect on the Windows side with the area Windows
+ *                   maximizes it over (the work area; the whole monitor for a window without a
+ *                   caption or a maximize box, and for monitor-minmax), print PASS or FAIL and
+ *                   exit with 0 or 1 (the default). Where Windows' own maximize hangs the
+ *                   sizing border past the area's edges, it expects that too, so for what the
+ *                   Mac shows, use hold and ax-window
+ *   hold            stay open and log every move and size, the size/move loop's start and end, and
+ *                   when it is activated or deactivated:
+ *                   try a window tool on it, or run
  *                   tests/mac/ax-window from a Mac terminal
  *   hold-maximized  the same, starting maximized
  *   default-minmax  leave WM_GETMINMAXINFO to Windows. Without it, the own-frame kinds answer as
@@ -34,14 +39,30 @@
  *                   shadow and snapping), as CEF, Qt and launchers do. Windows resizes such a
  *                   window from no edge, so a drag at its edge is expected to resize nothing
  *   no-sizing       popup only: no WS_THICKFRAME, so nothing may resize the window
+ *   monitor-minmax  answer WM_GETMINMAXINFO with the whole monitor, as games maximizing for borderless
+ *                   fullscreen do: the window is expected to cover the menu bar and the Dock
+ *   strip           standard only: take WS_CAPTION and WS_THICKFRAME away after creating the window,
+ *                   keeping WS_MAXIMIZEBOX, as games do for borderless fullscreen. Windows maximizes
+ *                   it over the whole monitor
  *   layered         a layered window (WS_EX_LAYERED, opaque): Wine draws no frame for it either
  *   unaware         stay DPI unaware: Windows scales the window, and its region, from 96 DPI,
  *                   which in Retina mode is half the Mac window's pixels
+ *   second          also open a plain window in front, so a window tool (ax-window sets every
+ *                   window's frame) arranges the first one while it is in the background
+ *   elsewhere       create the window on a display other than the main one, so with
+ *                   hold-maximized it starts maximized there
+ *   mode            hold only: 3 s after it is shown, change the display mode to a smaller one, as
+ *                   a game does, and 3 s later back; logs each display change and whether the
+ *                   window is still maximized, which it is expected to stay
+ *   enter-maximize  hold only: maximize the window when a move or size starts (WM_ENTERSIZEMOVE),
+ *                   as an app that keeps its own placement may; a window tool's frame then
+ *                   mustn't restore it, as it wasn't maximized when the frame changed
  *
  * Build: toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang -Os -o own-frame.exe tests/win/own-frame.c -luser32 -lgdi32 */
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include <windowsx.h>
@@ -49,7 +70,8 @@
 enum frame { STANDARD, POPUP, NCCALC, BORDER };
 
 static enum frame frame = POPUP;
-static BOOL hold, start_maximized, default_minmax, region, shape, hit_client, no_sizing, layered, unaware;
+static BOOL hold, second, start_maximized, default_minmax, region, shape, hit_client, no_sizing, layered, unaware, monitor_minmax, strip,
+            elsewhere, mode, enter_maximize;
 static int step, result = 2;
 static char last[512];
 
@@ -113,12 +135,38 @@ static void describe( HWND hwnd, const char *event )
     InvalidateRect( hwnd, NULL, TRUE );
 }
 
+/* Whether Windows maximizes the window over the whole monitor rather than the work area: a window
+ * without a caption or a maximize box, unless the app answers WM_GETMINMAXINFO itself */
+static BOOL over_monitor( HWND hwnd )
+{
+    DWORD style = GetWindowLongW( hwnd, GWL_STYLE );
+
+    if (monitor_minmax) return TRUE;
+    if (frame != STANDARD && frame != BORDER && !default_minmax) return FALSE; /* the work area */
+    return !(style & WS_MAXIMIZEBOX) || (style & WS_CAPTION) != WS_CAPTION;
+}
+
 static int verdict( HWND hwnd )
 {
-    RECT vis = visible_rect( hwnd ), work, mon;
+    RECT vis = visible_rect( hwnd ), work, mon, area;
+    BOOL monitor = over_monitor( hwnd );
     long left, top, right, bottom;
 
     monitor_rects( hwnd, &work, &mon );
+    area = monitor ? mon : work;
+    /* Windows' own maximize hangs the sizing border past the area; visible_rect takes it off the
+     * standard frame, and the other kinds are all window */
+    if (frame != STANDARD && !monitor_minmax && (frame == BORDER || default_minmax))
+    {
+        RECT border = {0};
+
+        AdjustWindowRectExForDpi( &border, GetWindowLongW( hwnd, GWL_STYLE ) & ~WS_CAPTION, FALSE, 0,
+                                  GetDpiForWindow( hwnd ) );
+        area.left += border.left;
+        area.top += border.top;
+        area.right += border.right;
+        area.bottom += border.bottom;
+    }
     describe( hwnd, "maximized" );
     printf( "%s %s\n", frame_name(), last );
     if (!IsZoomed( hwnd ))
@@ -126,18 +174,74 @@ static int verdict( HWND hwnd )
         printf( "FAIL: the window did not maximize\n" );
         return 1;
     }
-    left = vis.left - work.left;
-    top = vis.top - work.top;
-    right = vis.right - work.right;
-    bottom = vis.bottom - work.bottom;
+    left = vis.left - area.left;
+    top = vis.top - area.top;
+    right = vis.right - area.right;
+    bottom = vis.bottom - area.bottom;
     if (!left && !top && !right && !bottom)
     {
-        printf( "PASS: it fills the work area exactly\n" );
+        printf( "PASS: it fills the %s exactly\n", monitor ? "monitor" : "work area" );
         return 0;
     }
-    printf( "FAIL: its edges are off the work area's by left %+ld, top %+ld, right %+ld, bottom %+ld px\n",
-            left, top, right, bottom );
+    printf( "FAIL: its edges are off the %s's by left %+ld, top %+ld, right %+ld, bottom %+ld px\n",
+            monitor ? "monitor" : "work area", left, top, right, bottom );
     return 1;
+}
+
+/* As a game does while its window is maximized: a smaller mode, and later the one from the
+ * registry again. Hadron emulates modes, so the Mac's displays don't change. */
+static void change_mode( HWND hwnd )
+{
+    static int changes;
+    DEVMODEW current = {.dmSize = sizeof(current)}, mode = {.dmSize = sizeof(mode)};
+    LONG ret;
+    DWORD i;
+
+    if (changes++)
+    {
+        KillTimer( hwnd, 2 );
+        ret = ChangeDisplaySettingsW( NULL, 0 );
+        printf( "mode back from the registry: %ld\n", ret );
+        fflush( stdout );
+        return;
+    }
+    EnumDisplaySettingsW( NULL, ENUM_CURRENT_SETTINGS, &current );
+    for (i = 0; EnumDisplaySettingsW( NULL, i, &mode ); i++)
+        if (mode.dmPelsWidth < current.dmPelsWidth && mode.dmPelsHeight < current.dmPelsHeight)
+            break;
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    ret = ChangeDisplaySettingsW( &mode, CDS_FULLSCREEN );
+    printf( "mode %lux%lu from %lux%lu: %ld\n", mode.dmPelsWidth, mode.dmPelsHeight,
+            current.dmPelsWidth, current.dmPelsHeight, ret );
+    fflush( stdout );
+}
+
+/* Where to create the window: on the main display, or on the first other one */
+static POINT origin( UINT dpi )
+{
+    POINT pt = {MulDiv( 120, dpi, 96 ), MulDiv( 120, dpi, 96 )};
+    MONITORINFO info = {.cbSize = sizeof(info)};
+    POINT probe;
+
+    if (!elsewhere) return pt;
+    for (probe.x = GetSystemMetrics( SM_XVIRTUALSCREEN );
+         probe.x < GetSystemMetrics( SM_XVIRTUALSCREEN ) + GetSystemMetrics( SM_CXVIRTUALSCREEN );
+         probe.x += 64)
+        for (probe.y = GetSystemMetrics( SM_YVIRTUALSCREEN );
+             probe.y < GetSystemMetrics( SM_YVIRTUALSCREEN ) + GetSystemMetrics( SM_CYVIRTUALSCREEN );
+             probe.y += 64)
+        {
+            HMONITOR monitor = MonitorFromPoint( probe, MONITOR_DEFAULTTONULL );
+
+            if (monitor && GetMonitorInfoW( monitor, &info ) && !(info.dwFlags & MONITORINFOF_PRIMARY))
+            {
+                pt.x = info.rcWork.left + MulDiv( 60, dpi, 96 );
+                pt.y = info.rcWork.top + MulDiv( 60, dpi, 96 );
+                return pt;
+            }
+        }
+    fprintf( stderr, "elsewhere: there is no display other than the main one\n" );
+    exit( 2 );
 }
 
 static LRESULT hit_test( HWND hwnd, LPARAM lp )
@@ -224,6 +328,17 @@ static LRESULT CALLBACK window_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         if (frame != STANDARD) return hit_client ? HTCLIENT : hit_test( hwnd, lp );
         break;
     case WM_GETMINMAXINFO:
+        if (monitor_minmax)
+        {
+            MINMAXINFO *info = (MINMAXINFO *)lp;
+            RECT work, mon;
+
+            monitor_rects( hwnd, &work, &mon );
+            info->ptMaxPosition.x = info->ptMaxPosition.y = 0;
+            info->ptMaxSize.x = mon.right - mon.left;
+            info->ptMaxSize.y = mon.bottom - mon.top;
+            return 0;
+        }
         if (frame != STANDARD && frame != BORDER && !default_minmax)
         {
             MINMAXINFO *info = (MINMAXINFO *)lp;
@@ -239,6 +354,28 @@ static LRESULT CALLBACK window_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         break;
     case WM_WINDOWPOSCHANGED:
         describe( hwnd, "moved or sized" );
+        break;
+    case WM_ENTERSIZEMOVE:
+    case WM_EXITSIZEMOVE:
+        /* a move or size from the Mac side (a window tool) comes between these, as a drag does */
+        if (hold)
+        {
+            printf( "%s\n", msg == WM_ENTERSIZEMOVE ? "enter size/move" : "exit size/move" );
+            fflush( stdout );
+        }
+        if (hold && enter_maximize && msg == WM_ENTERSIZEMOVE && !IsZoomed( hwnd ))
+            ShowWindow( hwnd, SW_MAXIMIZE );
+        break;
+    case WM_ACTIVATE:
+        /* a window tool arranging a window in the background mustn't activate it */
+        if (hold)
+        {
+            char title[64];
+
+            GetWindowTextA( hwnd, title, sizeof(title) );
+            printf( "%s %s\n", LOWORD( wp ) == WA_INACTIVE ? "deactivated" : "activated", title );
+            fflush( stdout );
+        }
         break;
     case WM_SIZE:
         if (region)
@@ -263,7 +400,20 @@ static LRESULT CALLBACK window_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
     case WM_PAINT:
         paint( hwnd );
         return 0;
+    case WM_DISPLAYCHANGE:
+        if (hold)
+        {
+            printf( "display changed to %ux%u; %s\n", LOWORD( lp ), HIWORD( lp ),
+                    IsZoomed( hwnd ) ? "maximized" : "not maximized" );
+            fflush( stdout );
+        }
+        break;
     case WM_TIMER:
+        if (wp == 2)
+        {
+            change_mode( hwnd );
+            return 0;
+        }
         if (step++ == 0) ShowWindow( hwnd, SW_MAXIMIZE );
         else
         {
@@ -285,6 +435,7 @@ int main( int argc, char **argv )
     WNDCLASSW wc = {0};
     DWORD style;
     UINT dpi;
+    POINT at;
     HWND hwnd;
     MSG msg;
     int i;
@@ -305,10 +456,18 @@ int main( int argc, char **argv )
         else if (!strcmp( argv[i], "no-sizing" )) no_sizing = TRUE;
         else if (!strcmp( argv[i], "layered" )) layered = TRUE;
         else if (!strcmp( argv[i], "unaware" )) unaware = TRUE;
+        else if (!strcmp( argv[i], "monitor-minmax" )) monitor_minmax = TRUE;
+        else if (!strcmp( argv[i], "strip" )) strip = TRUE;
+        else if (!strcmp( argv[i], "second" )) second = TRUE;
+        else if (!strcmp( argv[i], "elsewhere" )) elsewhere = TRUE;
+        else if (!strcmp( argv[i], "enter-maximize" )) enter_maximize = TRUE;
+        else if (!strcmp( argv[i], "mode" )) mode = TRUE;
         else
         {
             fprintf( stderr, "usage: own-frame.exe [standard|popup|nccalc|border] [check|hold|hold-maximized] "
-                             "[default-minmax] [region|shape] [hit-client] [no-sizing] [layered] [unaware]\n" );
+                             "[default-minmax] [region|shape] [hit-client] [no-sizing] [layered] [unaware] "
+                             "[monitor-minmax] [strip] [second] [elsewhere] [mode] "
+                             "[enter-maximize]\n" );
             return 2;
         }
     }
@@ -320,6 +479,7 @@ int main( int argc, char **argv )
     wc.hCursor = LoadCursorW( NULL, (LPCWSTR)IDC_ARROW );
     wc.lpszClassName = class_name;
     RegisterClassW( &wc );
+    at = origin( dpi );
 
     style = frame == POPUP ? WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
                            : WS_OVERLAPPEDWINDOW;
@@ -328,7 +488,7 @@ int main( int argc, char **argv )
                                          : frame == POPUP    ? L"own-frame (popup)"
                                          : frame == NCCALC   ? L"own-frame (nccalc)"
                                                              : L"own-frame (border)",
-                            style, MulDiv( 120, dpi, 96 ), MulDiv( 120, dpi, 96 ), MulDiv( 900, dpi, 96 ),
+                            style, at.x, at.y, MulDiv( 900, dpi, 96 ),
                             MulDiv( 600, dpi, 96 ), NULL, NULL, wc.hInstance, NULL );
     if (!hwnd)
     {
@@ -336,6 +496,11 @@ int main( int argc, char **argv )
         return 2;
     }
     if (layered) SetLayeredWindowAttributes( hwnd, 0, 255, LWA_ALPHA );
+    if (strip)
+    {
+        SetWindowLongW( hwnd, GWL_STYLE, GetWindowLongW( hwnd, GWL_STYLE ) & ~(WS_CAPTION | WS_THICKFRAME) );
+        SetWindowPos( hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED );
+    }
     if (shape)
     {
         RECT rect;
@@ -345,8 +510,16 @@ int main( int argc, char **argv )
     }
     ShowWindow( hwnd, start_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL );
     UpdateWindow( hwnd );
+    if (second)
+    {
+        HWND front = CreateWindowExW( 0, class_name, L"own-frame second", WS_OVERLAPPEDWINDOW, MulDiv( 300, dpi, 96 ),
+                                      MulDiv( 300, dpi, 96 ), MulDiv( 500, dpi, 96 ), MulDiv( 300, dpi, 96 ),
+                                      NULL, NULL, wc.hInstance, NULL );
+        if (front) ShowWindow( front, SW_SHOWNORMAL );
+    }
     if (hold) printf( "own-frame (%s): close the window to end\n", frame_name() );
     else SetTimer( hwnd, 1, 700, NULL );
+    if (hold && mode) SetTimer( hwnd, 2, 3000, NULL );
 
     while (GetMessageW( &msg, NULL, 0, 0 ) > 0)
     {

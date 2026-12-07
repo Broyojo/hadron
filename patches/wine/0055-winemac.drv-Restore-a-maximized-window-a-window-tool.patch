@@ -1,0 +1,219 @@
+From 3d6197eba336815b0294c0c96e6be379b5fffedd Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ond=C5=99ej=20=C5=A0imon?= <ondrej@dorhawk.software>
+Date: Tue, 17 Nov 2026 09:26:57 +0100
+Subject: [PATCH] winemac.drv: Restore a maximized window a window tool moves
+ or sizes.
+
+A Mac window tool that tiles a maximized window, such as Rectangle,
+left it maximized as far as the app knew: it kept its restore button,
+and restoring it sent it back to its old rect.
+
+Do as Windows' own window tools do (FancyZones sets the placement):
+when a maximized window's frame changes on the Mac side, restore it at
+the first change, keeping the new frame as its normal one, and show it
+normal without activating it, so a window the tool arranges in the
+background stays there. The restore is done while the frame event is
+handled, so win32u doesn't set the Cocoa frame back over the steps a
+window tool takes after the first (Rectangle: the size, the position,
+the size again). It comes between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE,
+as on Windows when a maximized window is dragged or snapped. An app
+that keeps the window maximized takes the frame, as before; one that
+wasn't maximized when its frame changed is left as before, even if the
+app maximizes it on WM_ENTERSIZEMOVE.
+
+Wine's own frame changes leave nothing changed for the handler, and
+the frames macOS adjusts from what Wine set come with
+skip_size_move_loop. So does now the move Cocoa makes when a window's
+style changes: a window that gains or loses its title bar as it is
+maximized was moved down by its height, reported as the user's move,
+and would have been restored. And so does a frame AppKit sets after
+constraining the one the window already has, as it does to keep a
+title bar below the menu bar: a captioned window maximized over the
+whole monitor, as games do for borderless, was moved below the menu
+bar by AppKit and restored. A frame a window tool asks for is
+constrained from a new frame, and still restores the window.
+
+The frames Cocoa sets as it reacts to a display change come flagged
+too: the back end may handle one before the reassert that undoes them,
+which comes with sent messages.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/winemac.drv/cocoa_window.h |  3 +++
+ dlls/winemac.drv/cocoa_window.m | 46 ++++++++++++++++++++++++++++++---
+ dlls/winemac.drv/window.c       | 36 +++++++++++++++++++++++---
+ 3 files changed, 77 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 6e5e7e81c6..2ea27d88ee 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -77,6 +77,9 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ 
+     BOOL ignore_windowDeminiaturize;
+     BOOL ignore_windowResize;
++    BOOL displayChanging;
++    NSRect constrainedFrame;
++    BOOL hasConstrainedFrame;
+     BOOL fakingClose;
+ 
+     NSMutableArray<CALayer*>* contentViewMaskLayers;
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 6d7d063f9f..aa004c09e1 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1138,6 +1138,7 @@ - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
+ 
+         if (newStyle != currentStyle)
+         {
++            BOOL wasIgnoringResize = ignore_windowResize;
+             NSString* title = [[[self title] copy] autorelease];
+             BOOL showingButtons = (currentStyle & (NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)) != 0;
+             BOOL shouldShowButtons = (newStyle & (NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)) != 0;
+@@ -1148,9 +1149,17 @@ - (void) setWindowFeatures:(const struct macdrv_window_features*)wf
+                 // just NSWindowStyleMaskTitled, the window buttons should disappear rather
+                 // than just being disabled.  But they don't.  Similarly in reverse.
+                 // The workaround is to also toggle NSWindowStyleMaskClosable at the same time.
++                ignore_windowResize = TRUE;
+                 [self setStyleMask:newStyle ^ NSWindowStyleMaskClosable];
+             }
++            /* Cocoa may move the window as its style changes, to keep a title bar it gains on
++               screen, or the window's content where it was when it loses one. That is Cocoa's
++               adjustment of what Wine set, reported as such (skipSizeMove), as after setFrame. */
++            ignore_windowResize = TRUE;
+             [self setStyleMask:newStyle];
++            ignore_windowResize = wasIgnoringResize;
++            if (!ignore_windowResize && [self isOrderedIn])
++                [self windowDidResize:nil skipSizeMove:TRUE];
+ 
+             BOOL isNonActivating = (currentStyle & NSWindowStyleMaskNonactivatingPanel) != 0;
+             BOOL shouldBeNonActivating = (newStyle & NSWindowStyleMaskNonactivatingPanel) != 0;
+@@ -2329,10 +2338,20 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
+         // it.
+         NSArray* screens = [NSScreen screens];
+         NSRect contentRect = [self contentRectForFrameRect:frameRect];
++        NSRect constrained = frameRect;
+         if (!screen_covered_by_rect(contentRect, screens) &&
+             frame_intersects_screens(frameRect, screens))
+-            frameRect = [super constrainFrameRect:frameRect toScreen:screen];
+-        return frameRect;
++            constrained = [super constrainFrameRect:frameRect toScreen:screen];
++        /* AppKit constraining the frame the window already has, as it does to keep a title bar
++           below the menu bar, is its own adjustment: the frame it then sets is reported as one
++           (windowDidResize:), as a frame it adjusts from Wine's. A frame someone asks for, Wine
++           or a window tool, is constrained from a new one. */
++        if (!NSEqualRects(constrained, frameRect) && NSEqualRects(frameRect, [self frame]))
++        {
++            constrainedFrame = constrained;
++            hasConstrainedFrame = TRUE;
++        }
++        return constrained;
+     }
+ 
+     // This private method of NSWindow is called as Cocoa reacts to the display
+@@ -2361,10 +2380,17 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
+     - (id) _displayChanged
+     {
+         macdrv_event* event = macdrv_create_event(REASSERT_WINDOW_POSITION, self);
++        id ret;
++
+         [queue postEvent:event];
+         macdrv_release_event(event);
+ 
+-        return [super _displayChanged];
++        /* The frames Cocoa sets meanwhile are its adjustment, not a move from the Mac side: the
++           back end may handle one before the reassert, which comes with sent messages. */
++        displayChanging = TRUE;
++        ret = [super _displayChanged];
++        displayChanging = FALSE;
++        return ret;
+     }
+ 
+     - (BOOL) isExcludedFromWindowsMenu
+@@ -2875,6 +2901,18 @@ - (void)windowDidResize:(NSNotification *)notification skipSizeMove:(BOOL)skipSi
+ 
+         if (ignore_windowResize || exitingFullScreen) return;
+ 
++        /* the frame AppKit constrained the window's own to (constrainFrameRect:), until it has another */
++        if (hasConstrainedFrame)
++        {
++            if (fabs(NSMinX(frame) - NSMinX(constrainedFrame)) < 1 &&
++                fabs(NSMinY(frame) - NSMinY(constrainedFrame)) < 1 &&
++                fabs(NSWidth(frame) - NSWidth(constrainedFrame)) < 1 &&
++                fabs(NSHeight(frame) - NSHeight(constrainedFrame)) < 1)
++                skipSizeMove = TRUE;
++            else
++                hasConstrainedFrame = FALSE;
++        }
++
+         if ([self preventResizing])
+         {
+             NSRect contentRect = [self contentRectForFrameRect:frame];
+@@ -2885,7 +2923,7 @@ - (void)windowDidResize:(NSNotification *)notification skipSizeMove:(BOOL)skipSi
+         [self postWindowFrameChanged:frame
+                           fullscreen:([self styleMask] & NSWindowStyleMaskFullScreen) != 0
+                             resizing:[self inLiveResize]
+-                        skipSizeMove:skipSizeMove];
++                        skipSizeMove:skipSizeMove || displayChanging];
+ 
+         [[[self contentView] inputContext] invalidateCharacterCoordinates];
+         [self updateFullscreen];
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 214cec42b8..265550394f 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1821,9 +1821,10 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
+ 
+     /* Get geometry */
+ 
+-    TRACE("win %p/%p new Cocoa frame %s fullscreen %d in_resize %d\n", hwnd, data->cocoa_window,
+-          wine_dbgstr_cgrect(event->window_frame_changed.frame),
+-          event->window_frame_changed.fullscreen, event->window_frame_changed.in_resize);
++    TRACE("win %p/%p new Cocoa frame %s fullscreen %d in_resize %d skip_size_move_loop %d\n",
++          hwnd, data->cocoa_window, wine_dbgstr_cgrect(event->window_frame_changed.frame),
++          event->window_frame_changed.fullscreen, event->window_frame_changed.in_resize,
++          event->window_frame_changed.skip_size_move_loop);
+ 
+     rect = rect_from_cgrect(event->window_frame_changed.frame);
+     rect = window_rect_from_visible(&data->rects, rect);
+@@ -1852,9 +1853,36 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
+     if (!(flags & SWP_NOSIZE) || !(flags & SWP_NOMOVE))
+     {
+         bool send_sizemove = !event->window_frame_changed.in_resize && !being_dragged && !event->window_frame_changed.skip_size_move_loop;
++
++        /* Something on the Mac side, a window tool such as Rectangle, moved or sized a maximized
++         * window. Restore it, keeping the new frame, as Windows' own tools do (FancyZones sets
++         * the placement): the new frame becomes its normal one, and it is shown normal without
++         * activating it, so a window the tool arranges in the background stays there. Wine's own
++         * frame changes leave nothing changed here, and the frames macOS adjusts from what Wine
++         * set come with skip_size_move_loop. The restore is done while this event is handled: a
++         * window tool sets a frame in steps, and win32u's restore then doesn't set the Cocoa
++         * frame back over a step still to come. */
++        BOOL restored = FALSE;
++        /* as the window was when the frame changed: an app may maximize it on WM_ENTERSIZEMOVE */
++        BOOL maximized = (NtUserGetWindowLongW(hwnd, GWL_STYLE) & (WS_MAXIMIZE | WS_VISIBLE)) ==
++                         (WS_MAXIMIZE | WS_VISIBLE);
++
++        /* The restore is part of the move or size, as on Windows when a maximized window is
++         * dragged or snapped: both come between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE. */
+         if (send_sizemove)
+             send_message(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+-        NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
++        if (send_sizemove && !event->window_frame_changed.fullscreen && maximized &&
++            (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MAXIMIZE))
++        {
++            TRACE("%p maximized, its frame changed on the Mac side: restoring it to %s\n",
++                  hwnd, wine_dbgstr_rect(&rect));
++            NtUserSetRawWindowPos(hwnd, rect, 0, TRUE);
++            NtUserShowWindow(hwnd, SW_SHOWNOACTIVATE);
++            /* if the app kept it maximized, it takes the new frame, as before */
++            restored = !(NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MAXIMIZE);
++        }
++        if (!restored)
++            NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
+         if (send_sizemove)
+             send_message(hwnd, WM_EXITSIZEMOVE, 0, 0);
+     }
+-- 
+2.56.1
+
