@@ -273,6 +273,15 @@ Ordered by how much they matter.
    minimum of 128.
 4. Warning from Zink at start: no `rectangularLines` (wide lines are drawn as parallelograms).
 
+
+- **Test bug, not counted:** the 4 crashes in `dgc.ext.graphics.misc.reuse_dgc_for_normal_fast_lib_*`
+  and `dgc.ext.graphics.tess_state.dynamic_states.fast_lib.*` (CTS `f6a2970`, 2026-08-06). Their
+  `checkSupport` does not check the pipeline construction type, so they create graphics pipeline
+  libraries on a driver that does not expose `VK_EXT_graphics_pipeline_library`. The runtime then
+  hands the driver a pre-rasterization library without input assembly or vertex input state, which
+  is only valid with that extension, and `kk_hash_graphics_state` reads the missing state. An
+  application cannot get there without enabling the extension.
+
 ## What the first day showed
 
 Eight bugs in about 123,000 tests, none of which a game had shown yet. The pattern in most of
