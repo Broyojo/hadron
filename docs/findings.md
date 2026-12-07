@@ -3761,8 +3761,8 @@ Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same displays
 this patch, at 192 DPI: the left half of each kind (`standard`, `nccalc default-minmax`, `nccalc`,
 `popup`, `border`) stays maximized on trunk and is restored to the half with the patch; the window
 behind (`second`) is restored without being activated; `enter-maximize` and a maximize after the
-window is shown stay maximized. The other display's rows weren't run again. The monitor-sized maximize
-the review found stays maximized here with and without the menu-bar exclusion: on this Mac,
+window is shown stay maximized. The other display's rows weren't run again. The monitor-sized
+maximize the review found stays maximized here with and without the menu-bar exclusion: on this Mac,
 AppKit constrains the frame inside Wine's own `setFrame`, which is flagged already, and never
 constrains the window's current frame afterwards, so the exclusion is untested here. With it,
 every case above is unchanged.
