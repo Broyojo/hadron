@@ -9,6 +9,13 @@
 
 source "$(dirname "$0")/env.sh"
 
+# Prints the value of a meson option in an existing build directory.
+meson_option() {
+    "$BUILD/venv-mesa/bin/python" -c 'import json, sys
+print(next(o["value"] for o in json.load(open(sys.argv[1])) if o["name"] == sys.argv[2]))' \
+        "$1/meson-info/intro-buildoptions.json" "$2"
+}
+
 build_mesa() {
     [[ -d "$SRC/mesa" ]] || die "missing $SRC/mesa, run scripts/fetch.sh mesa"
     # Mesa's generators need mako, packaging and pyyaml; keep them out of Homebrew's Python.
@@ -21,21 +28,23 @@ build_mesa() {
     for formula in libclc spirv-llvm-translator spirv-tools zstd; do
         [[ -d "$BREW/opt/$formula" ]] || die "missing Homebrew $formula (brew install $formula)"
     done
+    # Without assertions (NDEBUG), as distributions build Mesa: with them Mesa re-validates every
+    # shader after every compiler pass, a third of KosmicKrisp's compile time (docs/findings.md
+    # #104). -O2 and debug symbols stay.
     # zstd, linked statically, compresses what KosmicKrisp keeps of its shaders and its disk
     # cache; without it Mesa falls back to zlib at its slowest level, 34 times slower for MSL
     # (docs/findings.md #101).
     if [[ ! -f "$BUILD/mesa/build.ninja" ]]; then
         log "configuring Mesa (KosmicKrisp)"
         PATH="$venv/bin:$PATH" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
-            meson setup "$BUILD/mesa" "$SRC/mesa" --buildtype=debugoptimized --prefix="$DIST/mesa" \
+            meson setup "$BUILD/mesa" "$SRC/mesa" --buildtype=debugoptimized -Db_ndebug=true --prefix="$DIST/mesa" \
             -Dplatforms=macos -Dvulkan-drivers=kosmickrisp -Dgallium-drivers= -Dopengl=false \
             -Dzstd=enabled --prefer-static >/dev/null
-    elif [[ $("$venv/bin/python" -c 'import json, sys
-print(next(o["value"] for o in json.load(open(sys.argv[1])) if o["name"] == "zstd"))' \
-            "$BUILD/mesa/meson-info/intro-buildoptions.json") != enabled ]]; then
-        log "reconfiguring Mesa (KosmicKrisp) with zstd"
+    elif [[ $(meson_option "$BUILD/mesa" zstd) != enabled ||
+            $(meson_option "$BUILD/mesa" b_ndebug) != true ]]; then
+        log "reconfiguring Mesa (KosmicKrisp) with zstd and without assertions"
         PATH="$venv/bin:$PATH" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
-            meson configure "$BUILD/mesa" -Dzstd=enabled >/dev/null
+            meson configure "$BUILD/mesa" -Dzstd=enabled -Db_ndebug=true >/dev/null
     fi
     log "building KosmicKrisp"
     PATH="$venv/bin:$PATH" ninja -C "$BUILD/mesa" install >/dev/null
@@ -58,11 +67,15 @@ build_zink() {
     if [[ ! -f "$BUILD/mesa-zink/build.ninja" ]]; then
         log "configuring Mesa (Zink)"
         PATH="$path" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
-            meson setup "$BUILD/mesa-zink" "$SRC/mesa" --buildtype=debugoptimized \
+            meson setup "$BUILD/mesa-zink" "$SRC/mesa" --buildtype=debugoptimized -Db_ndebug=true \
             --prefix="$DIST/mesa-zink" -Dplatforms=macos -Dvulkan-drivers=kosmickrisp \
             -Dgallium-drivers=zink -Dopengl=true -Degl=enabled -Dgles2=enabled -Dglx=disabled \
             -Dzstd=disabled -Ddraw-use-llvm=false -Dmoltenvk-dir="$BREW/opt/molten-vk" \
             -Dvulkan-loader-rpath="$BREW/lib" >/dev/null
+    elif [[ $(meson_option "$BUILD/mesa-zink" b_ndebug) != true ]]; then
+        log "reconfiguring Mesa (Zink) without assertions"
+        PATH="$path" PKG_CONFIG_PATH="$BREW/opt/llvm/lib/pkgconfig:$BREW/lib/pkgconfig" \
+            meson configure "$BUILD/mesa-zink" -Db_ndebug=true >/dev/null
     fi
     log "building Zink"
     PATH="$path" ninja -C "$BUILD/mesa-zink" >/dev/null
