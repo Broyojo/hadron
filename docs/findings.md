@@ -3664,3 +3664,109 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## A window tool's tile left a maximized window maximized (fixed, #85)
+
+A Mac window tool that tiles a maximized window, such as Rectangle, left it maximized as far as the
+program knew: it kept its restore button, and restoring it, from a double-click on its title bar
+or the program's own button, sent it back to its old rect, wherever the tool had put it.
+
+winemac already restores a maximized window, keeping its frame, when the user starts to resize it
+live or drags it by its title bar (`windowWillStartLiveResize`, `WINDOW_RESTORE_REQUESTED` with
+`keep_frame`). Wine patch 0055 does the same for any frame change from the Mac side, at the first
+change: no timer, no judging of where the window ended up. Excluded:
+
+- Wine's own frame changes: the handler finds nothing changed.
+- Frames macOS adjusts from what Wine set: they come with `skip_size_move_loop` (when a window is
+  shown, after `setFrame`). So now does the move Cocoa makes when a window's style changes. A
+  window that loses its title bar as it is maximized (`own-frame nccalc`) was moved down by the
+  title bar's height and reported as the user's move. With the rule alone, maximizing it with a
+  double-click un-maximized it again.
+- A frame AppKit sets after constraining the frame the window already has, as it does to keep a
+  title bar below the menu bar (`constrainFrameRect:` called with the current frame). A captioned
+  window maximized over the whole monitor, as games do for borderless (`own-frame standard check
+  monitor-minmax`), was moved below the menu bar by AppKit after Wine's frame, without the flag,
+  and restored (reported in review, on a 3024×1964 display with Wine 11.23). A frame a window tool
+  asks for is constrained from a new frame, not the current one, and still restores the window:
+  AppKit pushes a tool's 0,0 864×1100 down to 0,33 864×1024, and the window is restored there.
+- Fullscreen, a live resize and a drag, which have their own paths.
+
+A window tool sets a frame in steps (Rectangle: the size, the position, then the size again). A
+restore posted at the first step came after the others and set the Cocoa frame back to the first
+step's. The restore is therefore sent while the frame event is handled, when win32u doesn't set
+the Cocoa frame back. A program that keeps the window maximized takes the frame, as before.
+
+The restore comes between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`, as on Windows when a maximized
+window is dragged or snapped, so a program that saves its placement or commits a resized surface at
+the end of a move or size still hears it. `own-frame hold` prints the pair: with the tool's left
+half at 192 DPI, both arrive around the restore (before: neither), and the frames are unchanged.
+
+One rule for every window, as Windows' own window tools have it: FancyZones sets a window's
+placement (`SetWindowPlacement`, `ShowWindow`), not the title bar's `SC_RESTORE`. The new frame
+becomes the window's normal one, and it is shown normal without activating it
+(`SW_SHOWNOACTIVATE`), so a window a tool arranges in the background (a tool sets every window's
+frame without activating the app) is restored and stays in the background. A program's own
+`SC_RESTORE` handler isn't asked, as with FancyZones. `own-frame hold-maximized second` opens a
+plain window in front of the maximized one: with the tool's left half, the window behind is
+restored to the half, and neither window is activated or deactivated (on 0.3.3 it stayed
+maximized). The single-window case is unchanged.
+
+Also run once, at 192 DPI, against 0.3.3 and this patch:
+
+- A program changes the display mode while its window is maximized (`own-frame standard
+  hold-maximized mode`: 640×480 and back, emulated, as Hadron does every mode change). The window
+  stays maximized on both, and Wine doesn't move it for the mode on either.
+- A window started maximized on the other display (`own-frame standard hold-maximized
+  elsewhere`): maximized over that display's work area on both, and it stays maximized.
+- macOS's own fullscreen (the green button, through Accessibility), then `win-info maximize`. On
+  0.3.3, on the previous version of this patch and on this one, the program usually stops while
+  its window is in fullscreen (its thread waits in `sync_window_min_max_info`), so the maximize
+  never arrives: 4 runs of 4 on 0.3.3, 3 of 4 with this patch. In the run that got through, the
+  window was maximized and macOS left fullscreen; AppKit runs that as a live resize, and
+  `windowWillStartLiveResize` asked for the existing restore (`SC_RESTORE`, keeping the frame)
+  before any frame reached this patch, which then found the window not maximized. This patch
+  changes neither; the stop is a separate bug.
+- A program that maximizes its window when a move or size starts (`own-frame nccalc
+  default-minmax hold enter-maximize`, then the left half): it stays maximized, as on 0.3.3. The
+  patch acts on a window that was maximized when its frame changed, not on one the app maximized
+  on `WM_ENTERSIZEMOVE`; the first version of this patch restored it.
+- Not run: changing the Mac's display resolution while a maximized window is in front, which
+  would have reconfigured the displays of the Mac the tests ran on. `_displayChanged` posts
+  `REASSERT_WINDOW_POSITION` before Cocoa moves the window, and the reassert sets Wine's own frame
+  again and drops the frame events queued meanwhile. But the back end takes frame events with
+  posted input and the reassert only with sent messages, so a frame event could be handled
+  first; the frames Cocoa sets during `_displayChanged` now come as Cocoa's adjustment
+  (`skip_size_move_loop`), which this patch leaves alone.
+
+Measured with `tests/win/own-frame.c standard hold-maximized` (a window started maximized), with
+`tests/mac/ax-window.swift --frame` setting a frame as Rectangle does, and then `tests/win/win-info.c
+restore`, a title-bar double-click. A display of 1728×1117 points (usable 0,33 1728×1024) with a
+2560×1440 one at its right. Hadron 0.3.3's runtime, and the same runtime with this patch:
+
+| Window tool's frame | 0.3.3 | Patched |
+|---|---|---|
+| left half, 0,33 864×1024, at 192 and 96 DPI | on the half, still maximized; restores to its old rect | on the half, not maximized |
+| the other display's left half, 1728,0 1280×1440 | 1728,30 1280×1087, still maximized; restores to the first display | the same frame, not maximized |
+| the whole other display | 1728,30 2560×1087, still maximized | the same frame, not maximized |
+| moved, 100,100 1728×1024 | moved, still maximized | moved, not maximized |
+
+Unchanged, and still maximized: `standard hold-maximized` (started maximized: 0,33 1728×1024),
+`standard hold` and `nccalc default-minmax hold` maximized with `win-info maximize` (as a
+double-click), on the main display and after moving it to the other one, and `popup default-minmax
+hold` maximized over the whole display. The heights of 1087 on the other display are macOS
+holding a frame a tool sets to the height of the display the window is leaving, with and without
+this patch.
+
+Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same displays), trunk against
+this patch, at 192 DPI: the left half of each kind (`standard`, `nccalc default-minmax`, `nccalc`,
+`popup`, `border`) stays maximized on trunk and is restored to the half with the patch; the window
+behind (`second`) is restored without being activated; `enter-maximize` and a maximize after the
+window is shown stay maximized. The other display's rows weren't run again. The monitor-sized
+maximize the review found stays maximized here with and without the menu-bar exclusion: on this Mac,
+AppKit constrains the frame inside Wine's own `setFrame`, which is flagged already, and never
+constrains the window's current frame afterwards, so the exclusion is untested here. With it,
+every case above is unchanged.
+
+A self-framed window (`nccalc`) couldn't be resized by a window tool on 0.3.3 (#83 since): the
+tool's size was refused and only the move applied, so without #83 such a window restores at its
+full size where the tool moved it.
