@@ -1,0 +1,38 @@
+From 4049b60e5e4adbf5376181c46c51cb34c1139179 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 1 Dec 2026 12:57:03 -0500
+Subject: [PATCH] loader: Find ntdll.so next to any app bundle the loader runs
+ from on macOS.
+
+Upstream runs the arm64 loader from wine.app/Contents/MacOS. Hadron also
+starts processes through links in bundles named after the Windows program
+(WINELOADER, see the next patches), so accept any <name>.app next to
+ntdll.so, not only wine.app.
+---
+ loader/main.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/loader/main.c b/loader/main.c
+index ca55eb114e..d120610f85 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -175,9 +175,14 @@ static void *try_dlopen( const char *argv0 )
+ 
+     if ((p = remove_tail( dir, "/loader" )))
+         path = build_path( p, "dlls/ntdll/ntdll.so" );
+-#if defined(__APPLE__) && defined(__aarch64__)
+-    else if ((p = remove_tail( dir, "/wine.app/Contents/MacOS" )))
++#ifdef __APPLE__
++    /* the loader can run from an app bundle next to ntdll.so, e.g. wine.app/Contents/MacOS/wine,
++     * so that it can carry entitlements granted by a provisioning profile */
++    else if ((p = remove_tail( dir, ".app/Contents/MacOS" )) && strrchr( p, '/' ))
++    {
++        *strrchr( p, '/' ) = 0;
+         path = build_path( p, "ntdll.so" );
++    }
+ #endif
+     else
+         path = build_path( dir, "ntdll.so" );
+-- 
+2.54.0 (Apple Git-157)
+

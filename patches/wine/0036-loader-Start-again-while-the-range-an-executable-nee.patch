@@ -1,0 +1,170 @@
+From 48c93b87715143db840c43c1ddebab231b7c37ae Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 1 Dec 2026 13:01:37 -0500
+Subject: [PATCH] loader: Start again while the range an executable needs is in
+ use.
+
+An executable without relocations must be mapped at its preferred base.
+On Linux the preloader reserves memory before libc runs. On arm64 macOS
+nothing runs that early, and libmalloc maps its metadata at a random
+2MB-aligned address before main(), inside such a range above 4GB about a
+third of the time (Hogwarts Legacy, 0x140000000-0x15bcc2000), and the
+image then fails to map with STATUS_CONFLICTING_ADDRESSES. The loader now
+checks the range, which ntdll passes in WINEPRELOADRESERVE, and starts
+again, up to 32 times, while something is in it.
+
+ntdll sets WINEPRELOADRESERVE for 32-bit executables only. On arm64
+macOS it now sets it for a 64-bit executable that is only mapped at its
+base as well: one without relocations or without a dynamic base, as
+map_image_view() decides.
+
+The range is not reserved: a reserved area there would be taken by the
+allocations made before the image is mapped.
+
+Approach and analysis by matteofuligni (Hadron issue #95).
+
+Rebased onto upstream's 8GB page zero: a range below its end is in the
+loader's low reserve, and a restart keeps the 4K page mode ntdll starts
+the loader in (exec_self(), also for set_runtime_defaults()).
+---
+ dlls/ntdll/unix/loader.c | 14 ++++++++
+ loader/main.c            | 76 +++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 89 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index f13040e99c..7ea00e40c1 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -516,6 +516,20 @@ NTSTATUS exec_wineloader( char **argv, int socketfd, const struct pe_image_info
+                   (UINT)pe_info->base, (UINT)(pe_info->base + pe_info->map_size) );
+         putenv( preloader_reserve );
+     }
++#if defined(__APPLE__) && defined(__aarch64__)
++    /* The arm64 macOS loader reserves nothing above 4GB, and macOS maps memory there before it
++     * runs; it starts again while the range of an executable that is only mapped at its base
++     * is in use (loader/main.c). */
++    else if (pe_info->base && !pe_info->wine_fakedll &&
++             ((pe_info->image_charact & IMAGE_FILE_RELOCS_STRIPPED) ||
++              !(pe_info->dll_charact & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE)))
++    {
++        snprintf( preloader_reserve, sizeof(preloader_reserve), "WINEPRELOADRESERVE=%llx-%llx",
++                  (unsigned long long)pe_info->base,
++                  (unsigned long long)(pe_info->base + pe_info->map_size) );
++        putenv( preloader_reserve );
++    }
++#endif
+ 
+     return loader_exec( argv, machine );
+ }
+diff --git a/loader/main.c b/loader/main.c
+index cd808a9aca..4a1cae2479 100644
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -38,7 +38,10 @@
+ # include <crt_externs.h>
+ # include <dlfcn.h>
+ # include <mach-o/dyld.h>
++# include <spawn.h>
+ # include <mach-o/getsect.h>
++# include <mach/mach.h>
++# include <mach/mach_vm.h>
+ #endif
+ 
+ #include "main.h"
+@@ -222,6 +225,22 @@ static void set_default( const char *name, const char *dir, const char *value )
+  * names them itself, so that OpenGL is Zink and Vulkan is KosmicKrisp there too instead of
+  * Apple's OpenGL 4.1 and no Vulkan. dyld reads its library path when a process starts, so the
+  * loader then starts again. Settings already in the environment are kept. */
++/* Start the loader again in place. ntdll starts it in 4K page mode on arm64 macOS (see
++ * preloader_exec()), which a plain execv() would drop. */
++static void exec_self( const char *exe, char *argv[] )
++{
++    if (getpagesize() == 0x1000)
++    {
++        posix_spawnattr_t attr;
++        posix_spawnattr_init( &attr );
++        posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETEXEC );
++        posix_spawnattr_set_4k_page_size_np( &attr );
++        posix_spawn( NULL, exe, NULL, &attr, argv, *_NSGetEnviron() );
++        posix_spawnattr_destroy( &attr );
++    }
++    execv( exe, argv );
++}
++
+ static void set_runtime_defaults( const char *exe, char *argv[] )
+ {
+     char *dir, *dist, *libs, *libpath, *old;
+@@ -258,7 +277,61 @@ static void set_runtime_defaults( const char *exe, char *argv[] )
+     free( libs );
+     free( dist );
+     free( dir );
+-    execv( exe, argv );  /* on failure, go on without the library path */
++    exec_self( exe, argv );  /* on failure, go on without the library path */
++}
++
++/* An executable that can only load at its preferred base (no relocations) needs the range ntdll
++ * names in WINEPRELOADRESERVE free when it maps the image. On Linux the preloader reserves it
++ * before libc runs. Here nothing can run that early, and libmalloc maps its metadata at a random
++ * 2MB-aligned address before main(), at times inside a range above 4GB such as Hogwarts
++ * Legacy's 0x140000000-0x15bcc2000, and the image then fails with STATUS_CONFLICTING_ADDRESSES.
++ * Start the loader again while something is in the range: the next start draws new placements.
++ * The range is not reserved here: a reserved area there would be taken by the top-down
++ * allocations made before the image is mapped. */
++static void reexec_while_reserve_taken( const char *exe, char *argv[] )
++{
++    static const char attempt_var[] = "WINEHADRONRESERVEATTEMPT";
++    const char *str = getenv( "WINEPRELOADRESERVE" ), *attempt_str;
++    unsigned long long start, end;
++    mach_vm_address_t addr;
++    mach_vm_size_t size = 0;
++    vm_region_basic_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    mach_port_t object;
++    char *p, attempt_buf[16];
++    int attempt;
++    unsigned long low_end = 0;
++    Dl_info dli;
++
++    if (!str || !exe) return;
++    /* the page zero starts at 0 */
++    if (dladdr( __func__, &dli )) getsegmentdata( dli.dli_fbase, "__PAGEZERO", &low_end );
++    if (!low_end) low_end = 0x100000000UL;
++    start = strtoull( str, &p, 16 );
++    if (*p != '-') return;
++    end = strtoull( p + 1, NULL, 16 );
++    /* below the end of the page zero the loader's own low reserve keeps the range free */
++    if (end <= start || end <= low_end) return;
++    if (start < low_end) start = low_end;
++
++    addr = start;
++    if (mach_vm_region( mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
++                        (vm_region_info_t)&info, &count, &object ) != KERN_SUCCESS || addr >= end)
++    {
++        unsetenv( attempt_var );
++        return;
++    }
++
++    attempt = (attempt_str = getenv( attempt_var )) ? atoi( attempt_str ) : 0;
++    if (attempt >= 32)
++    {
++        fprintf( stderr, "wine: %llx-%llx still in use after %d restarts\n", start, end, attempt );
++        unsetenv( attempt_var );
++        return;
++    }
++    snprintf( attempt_buf, sizeof(attempt_buf), "%d", attempt + 1 );
++    setenv( attempt_var, attempt_buf, 1 );
++    exec_self( exe, argv );  /* on failure, go on and let the image fail as before */
+ }
+ 
+ #endif
+@@ -272,6 +345,7 @@ int main( int argc, char *argv[] )
+ 
+ #if defined(__APPLE__) && defined(__aarch64__)
+     set_runtime_defaults( get_self_exe(), argv );
++    reexec_while_reserve_taken( get_self_exe(), argv );
+ #endif
+     init_reserved_areas();
+ 
+-- 
+2.54.0 (Apple Git-157)
+
