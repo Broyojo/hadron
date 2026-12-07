@@ -1,0 +1,46 @@
+From 84605a27a0f79846e4045b9da81244d9df050eb7 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 7 Dec 2026 15:57:51 -0500
+Subject: [PATCH 90/90] kk: Write compute timestamps with precise granularity
+
+With relaxed granularity, timestamps written into one compute encoder
+come back as one shared value in the first four entries and 0 in all
+the others, so in a command buffer that writes timestamps between
+dispatches every query after the fourth read 0. A plain Metal test
+shows the same: 70 timestamps after 70 dispatches in one encoder leave
+66 entries at 0 when relaxed, and give 70 increasing values when
+precise. Precise timestamps need work before them in the encoder, and
+we always record a small dispatch before each compute timestamp.
+
+Our test that writes 70 timestamps into each of 100 pools in one
+command buffer read 0 for 6,996 of them, and now reads none.
+dEQP-VK.query_pool.* and dEQP-VK.pipeline.*.timestamp.*: 18,384 pass
+and 820 skip, as before; they do not write that many timestamps in a
+row.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/bridge/mtl_encoder.m | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
+index 82a51084da6..5ddfeca1672 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.m
++++ b/src/kosmickrisp/bridge/mtl_encoder.m
+@@ -526,7 +526,11 @@
+       id<MTL4ComputeCommandEncoder> enc =
+          (id<MTL4ComputeCommandEncoder>)encoder;
+       id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
+-      [enc writeTimestampWithGranularity:MTL4TimestampGranularityRelaxed
++      /* Relaxed timestamps in a compute encoder fill only the first four
++       * entries (with one shared value) and leave the rest 0, so queries
++       * after the fourth in an encoder would read 0. Precise ones are
++       * sampled after each dispatch, which the caller always records first. */
++      [enc writeTimestampWithGranularity:MTL4TimestampGranularityPrecise
+                                 intoHeap:h
+                                  atIndex:index];
+    }
+-- 
+2.54.0 (Apple Git-157)
+
