@@ -3664,3 +3664,39 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## vkd3d-proton named the copy stage after vkCmdUpdateBuffer; with precise barriers its query shader hung the GPU (fixed, #109)
+
+After the Mesa update of #103, a full run of vkd3d-proton's suite (585 tests, stress tests left out)
+found nine tests that pass on 0.4.1's driver but hang or fail on the new one:
+`test_query_occlusion`, `test_virtual_queries`, the three `test_render_pass_suspend_resume_opts_*`,
+the line and quad tessellation tests, and `test_write_buffer_immediate`. The test process sat in
+`kk_timeline_wait` on a Metal shared event that the GPU never signalled.
+
+**Found by narrowing the barriers.** A local KosmicKrisp build that widened every application
+barrier made the hangs go away. Widening only what a barrier waits for did too, and so did adding
+the compute stage alone (`MTL_STAGE_DISPATCH`); vertex, fragment and blit did not. Logging the
+application barriers that lacked the compute stage turned up one: source `COPY`, destination
+`COMPUTE_SHADER`, which KosmicKrisp maps to "after blit".
+
+vkd3d-proton records it after uploading a query list with `vkCmdUpdateBuffer`, before the compute
+shader that gathers query results from that list. The Vulkan specification puts `vkCmdUpdateBuffer`
+in the Clear Commands chapter, and `VK_PIPELINE_STAGE_2_CLEAR_BIT` is the stage of clear commands;
+`VK_PIPELINE_STAGE_2_COPY_BIT` covers copy commands. The barrier therefore does not order the
+upload. KosmicKrisp runs `vkCmdUpdateBuffer` as a compute dispatch and maps `CLEAR` to blit,
+fragment and dispatch, but `COPY` to blit only. Before its barrier rework every encoder ended in a
+full barrier, which hid the error; now the gather shader can read the list before the upload lands.
+Drivers whose copy and clear stages are the same hardware stage never show it.
+
+**The fix (vkd3d-proton 0005).** The query-list barrier names `CLEAR`. `WriteBufferImmediate`,
+which also writes with `vkCmdUpdateBuffer` and is tracked as a copy write, adds `CLEAR` to the
+tracked transfer stages and to the deferred `COPY_DEST` -> resource barrier, only when such a
+write is pending. With it, on the new driver: the hangs are gone, `test_write_buffer_immediate`
+passes, and the other tests give 0.4.1's results (`test_virtual_queries` and the quad tessellation
+tests keep the few failures they have on 0.4.1). No KosmicKrisp change.
+
+`test_unused_attachments_mix_and_match` fails a different number of checks on every run (1,978 to
+2,145 of 5,227, with either driver and either vkd3d-proton build): a race, open.
+
+The rest of the run, 52 tests that fail the same way on 0.4.1's driver, is the list to work through
+next; the one closed so far is #108.
