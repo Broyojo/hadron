@@ -1606,7 +1606,26 @@ and 61 s in five runs that alternated validation on and off, faster with each ru
 setting. A release build of Mesa would take about a third off KosmicKrisp's own compile time,
 which is small next to Metal's compiler. It would also stop Mesa printing OpenGL errors by
 default (Car Park Capital prints one per draw, issue #58), but it changes the drivers the
-conformance results were taken with, so it waits until they can be run again.
+conformance results were taken with, so it waited until they could be run again.
+
+**Mesa is now built as a release** (2026-12-08). KosmicKrisp and Zink were built twice from the
+same source, `debugoptimized` and `release` with `NDEBUG`, and run side by side on the mini:
+
+| Suite | Debug | Release |
+|---|---|---|
+| Vulkan CTS, one case in 20 (162,719) | 877 s | 649 s |
+| OpenGL ES 2 on Zink | 14,312 pass, 59 s | 14,312 pass, 54 s |
+| OpenGL ES 3 on Zink | 42,494 pass | 42,494 pass |
+| OpenGL ES 3.1 on Zink | 35,076 pass, 2 fail, 360 s | the same, 303 s |
+| vkd3d-proton, 585 tests (#259's DLLs) | 54 failing | the same 54 |
+
+The ES results are the same test for test. In the Vulkan sample, every case that did not pass in
+either run was run three times more with each build: the same 12 never pass with either, and
+the rest pass or fail by chance with both. In vkd3d-proton, two failures change kind: the sparse
+feedback tests that hit an assertion in KosmicKrisp's MSL backend abort the process with the
+debug build, and with the release build the shader fails to compile and the pipeline is not
+created. The tile remap tests miss a different number of values in each run with either build
+(the open remap ordering problem).
 
 **Still to find out for #84**, with the game: how many pipelines it creates at start, from how
 many threads, and whether a second start is fast.
