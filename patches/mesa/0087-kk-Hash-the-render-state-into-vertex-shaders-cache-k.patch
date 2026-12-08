@@ -1,0 +1,39 @@
+From 0d53f5353c57ef2d76c310b37cb4427290763ef4 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 00:24:01 -0500
+Subject: [PATCH] kk: Hash the render state into vertex shaders' cache keys
+
+The vertex shader holds the Metal render pipeline, and with it the
+attachment formats, the blend state and the static depth/stencil
+state, but the state hash covered those only for fragment shaders. Two
+pipelines with the same vertex shader and no fragment shader, such as
+depth-only passes that differ in depth or stencil writes, got the same
+key, and the second was served the first's pipeline from the cache.
+
+Hash the fragment key whenever the vertex stage is compiled.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 98679c1ad76..ec43527a826 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -227,7 +227,10 @@ kk_hash_graphics_state(struct vk_physical_device *device,
+       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
+    }
+ 
+-   if (stages & VK_SHADER_STAGE_FRAGMENT_BIT) {
++   /* The vertex shader holds the render pipeline, and with it the
++    * attachment formats, blend and depth/stencil state, even when the
++    * pipeline has no fragment shader. */
++   if (stages & (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) {
+       struct kk_fs_key key;
+       kk_populate_fs_key(&key, state);
+       _mesa_blake3_update(&blake3_ctx, &key, sizeof(key));
+-- 
+2.54.0 (Apple Git-157)
+
