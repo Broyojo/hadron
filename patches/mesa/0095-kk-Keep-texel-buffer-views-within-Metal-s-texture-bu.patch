@@ -1,0 +1,109 @@
+From 1d06cdcf6348aa8aa93831e88dd9ed2860d60da0 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 14:32:48 -0500
+Subject: [PATCH] kk: Keep texel buffer views within Metal's texture buffer
+ width
+
+A texel buffer view's Metal texture starts at the 16-byte aligned offset
+below the view's own, so it holds up to 15 more texels than the view has
+elements. maxTexelBufferElements was Metal's whole texture buffer width,
+so a view of that many elements at an offset that is not 16-byte
+aligned asked Metal for a wider texture than it makes, and Metal aborted
+the process. vkd3d-proton's test_large_buffer_descriptors did this.
+Advertise the width less that lead.
+
+A view past the limit breaks a valid usage rule, but Metal's abort takes
+the application with it: keep the first maxTexelBufferElements of it
+and warn. That also keeps the row size within 32 bits for 16-byte
+formats.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_buffer_view.c     | 21 +++++++++++++++++++--
+ src/kosmickrisp/vulkan/kk_physical_device.c |  2 +-
+ src/kosmickrisp/vulkan/kk_private.h         |  8 ++++++++
+ 3 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_buffer_view.c b/src/kosmickrisp/vulkan/kk_buffer_view.c
+index d6c5c707d86..0355e815448 100644
+--- a/src/kosmickrisp/vulkan/kk_buffer_view.c
++++ b/src/kosmickrisp/vulkan/kk_buffer_view.c
+@@ -7,6 +7,8 @@
+ 
+ #include "kk_buffer_view.h"
+ 
++#include <inttypes.h>
++
+ #include "kk_buffer.h"
+ #include "kk_device.h"
+ #include "kk_entrypoints.h"
+@@ -102,8 +104,23 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+    assert(lead_B % el_size_B == 0);
+    view->offset_el = lead_B / el_size_B;
+ 
++   /* A view past maxTexelBufferElements breaks a valid usage rule, and Metal
++    * aborts the process on a texture buffer wider than it can make. Keep the
++    * first maxTexelBufferElements rather than take the application down;
++    * that also keeps the row size below 4 GiB for every format.
++    */
++   uint32_t elements = view->vk.elements;
++   if (view->vk.elements > KK_MAX_TEXEL_BUFFER_ELEMENTS) {
++      mesa_logw_once("texel buffer view of %" PRIu64 " elements is past "
++                     "maxTexelBufferElements (%u); keeping the first %u",
++                     (uint64_t)view->vk.elements, KK_MAX_TEXEL_BUFFER_ELEMENTS,
++                     KK_MAX_TEXEL_BUFFER_ELEMENTS);
++      elements = KK_MAX_TEXEL_BUFFER_ELEMENTS;
++   }
++   uint32_t width_px = elements + view->offset_el;
++
+    struct kk_image_layout layout = {
+-      .width_px = view->vk.elements + view->offset_el,
++      .width_px = width_px,
+       .height_px = 1u,
+       .depth_px = 1u,
+       .layers = 1u,
+@@ -121,7 +138,7 @@ kk_CreateBufferView(VkDevice _device, const VkBufferViewCreateInfo *pCreateInfo,
+             .blue = supported_format->unswizzle.blue,
+             .alpha = supported_format->unswizzle.alpha,
+          },
+-      .linear_stride_B = view->vk.range + lead_B,
++      .linear_stride_B = width_px * el_size_B,
+    };
+    view->mtl_texel_buffer_handle = mtl_new_texture_with_descriptor_linear(
+       buffer->metal.handle, &layout,
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+index 5f392b9d8fb..99add4f3089 100644
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -591,7 +591,7 @@ kk_get_device_properties(
+       .maxImageDimension3D = kk_image_max_dimension(pdev, VK_IMAGE_TYPE_3D),
+       .maxImageDimensionCube = kk_image_max_dimension(pdev, VK_IMAGE_TYPE_2D),
+       .maxImageArrayLayers = 2048,
+-      .maxTexelBufferElements = 16384 * 16384,
++      .maxTexelBufferElements = KK_MAX_TEXEL_BUFFER_ELEMENTS,
+       .maxUniformBufferRange = 65536,
+       .maxStorageBufferRange = UINT32_MAX,
+       .maxPushConstantsSize = KK_MAX_PUSH_SIZE,
+diff --git a/src/kosmickrisp/vulkan/kk_private.h b/src/kosmickrisp/vulkan/kk_private.h
+index 1b1ad7b566c..c9c48531123 100644
+--- a/src/kosmickrisp/vulkan/kk_private.h
++++ b/src/kosmickrisp/vulkan/kk_private.h
+@@ -22,6 +22,14 @@
+ #define KK_MAX_SAMPLES                   8
+ #define KK_MIN_SSBO_ALIGNMENT            16
+ #define KK_MIN_TEXEL_BUFFER_ALIGNMENT    16
++/* Metal's widest texture buffer, in texels. A view's texture starts at the
++ * aligned offset below its own, so up to KK_MIN_TEXEL_BUFFER_ALIGNMENT - 1
++ * one-byte texels of lead come before its first element: those are taken off
++ * what a view may hold.
++ */
++#define KK_MAX_TEXTURE_BUFFER_TEXELS     (16384u * 16384u)
++#define KK_MAX_TEXEL_BUFFER_ELEMENTS                                            \
++   (KK_MAX_TEXTURE_BUFFER_TEXELS - (KK_MIN_TEXEL_BUFFER_ALIGNMENT - 1))
+ #define KK_TEXEL_BUFFER_VIEW_SHIFT      16
+ #define KK_TEXEL_BUFFER_OFFSET_MASK     BITFIELD_MASK(KK_TEXEL_BUFFER_VIEW_SHIFT)
+ #define KK_SPARSE_RESIDENCY_VIEWS       BITFIELD_BIT(16)
+-- 
+2.54.0 (Apple Git-157)
+
