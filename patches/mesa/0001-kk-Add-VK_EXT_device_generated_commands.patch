@@ -1,4 +1,4 @@
-From 404c91ddf62e2a0e955522a5b28e84d47cdc0a94 Mon Sep 17 00:00:00 2001
+From 4c4c4b3764b629e651ca79443c4db4840c2c90f0 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 15:54:37 -0400
 Subject: [PATCH] kk: Add VK_EXT_device_generated_commands
@@ -11,12 +11,12 @@ Generated-by: LLM
  src/kosmickrisp/vulkan/kk_cmd_dgc.c         | 261 ++++++++++++++++++++
  src/kosmickrisp/vulkan/kk_cmd_dgc.h         |  50 ++++
  src/kosmickrisp/vulkan/kk_cmd_dispatch.c    |  39 +++
- src/kosmickrisp/vulkan/kk_cmd_draw.c        | 140 +++++++++--
+ src/kosmickrisp/vulkan/kk_cmd_draw.c        | 139 ++++++++++-
  src/kosmickrisp/vulkan/kk_debug.c           |   1 +
  src/kosmickrisp/vulkan/kk_debug.h           |   1 +
  src/kosmickrisp/vulkan/kk_physical_device.c |  26 ++
  src/kosmickrisp/vulkan/meson.build          |   1 +
- 11 files changed, 701 insertions(+), 14 deletions(-)
+ 11 files changed, 701 insertions(+), 13 deletions(-)
  create mode 100644 src/kosmickrisp/libkk/kk_dgc.cl
  create mode 100644 src/kosmickrisp/libkk/kk_dgc.h
  create mode 100644 src/kosmickrisp/vulkan/kk_cmd_dgc.c
@@ -565,7 +565,7 @@ index 00000000000..36fd83fe441
 +
 +#endif
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-index 4df22e7d188..7c3db9d13a3 100644
+index 21f8bccdda1..49bcb0fed57 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 @@ -8,6 +8,7 @@
@@ -576,9 +576,9 @@ index 4df22e7d188..7c3db9d13a3 100644
  #include "kk_descriptor_set_layout.h"
  #include "kk_device.h"
  #include "kk_entrypoints.h"
-@@ -149,3 +150,41 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
-          encoder, pInfo->addressRange.address, local_size);
-    }
+@@ -158,3 +159,41 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
+ 
+    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_DISPATCH);
  }
 +
 +void
@@ -619,7 +619,7 @@ index 4df22e7d188..7c3db9d13a3 100644
 +      kk_cmd_bind_root_to_argument_table(cmd, desc->root.addr);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 126f94bc100..77ed7a714f4 100644
+index 011ce25c471..82fb84455d5 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
 @@ -11,6 +11,7 @@
@@ -629,8 +629,8 @@ index 126f94bc100..77ed7a714f4 100644
 +#include "kk_cmd_dgc.h"
  #include "kk_format.h"
  #include "kk_image_view.h"
- #include "kk_physical_device.h"
-@@ -1106,7 +1107,8 @@ struct kk_draw_command {
+ #include "kk_instance.h"
+@@ -1170,7 +1171,8 @@ struct kk_draw_command {
     bool indexed;
     bool restart;
     bool flatshade_first;
@@ -640,7 +640,7 @@ index 126f94bc100..77ed7a714f4 100644
     uint32_t predicate_count;
     enum kk_predicate_op predicate_op[2];
     uint32_t draw_count;
-@@ -1969,6 +1971,9 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
+@@ -2052,6 +2054,9 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
  static bool
  requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  {
@@ -650,7 +650,7 @@ index 126f94bc100..77ed7a714f4 100644
     /* No need to unroll for tessellation. Robustness is handled by tessellator,
      * restart is not supported for patch lists, and flat-shading does not have a
      * well-defined vertex used when tessellating. A GS reads any index size and
-@@ -2345,18 +2350,15 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2444,19 +2449,17 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     return draw;
  }
  
@@ -665,7 +665,8 @@ index 126f94bc100..77ed7a714f4 100644
 +                const struct kk_draw_roots *roots)
  {
 -   struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
--
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
 -   kk_flush_gfx_state(cmd);
 -
 -   data->restart = dyn->ia.primitive_restart_enable;
@@ -674,9 +675,9 @@ index 126f94bc100..77ed7a714f4 100644
 -      dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
 -
     /* Convert to indirect and process predicates. Skip draw if we fail. */
+    bool draw_was_predicated = data->predicate_count > 0;
     if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
-       return;
-@@ -2380,10 +2382,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2534,10 +2537,14 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
     for (uint32_t i = 0; i < data->draw_count; i++) {
        struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
@@ -693,7 +694,7 @@ index 126f94bc100..77ed7a714f4 100644
  
        if (tess)
           draw_data = kk_launch_tess(cmd, draw_data);
-@@ -2392,13 +2398,35 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2553,13 +2560,35 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  
        /* TODO_KOSMICKRISP Remove this once unroll, tess and any compute does not
         * split render pass */
@@ -730,7 +731,7 @@ index 126f94bc100..77ed7a714f4 100644
  VKAPI_ATTR void VKAPI_CALL
  kk_CmdDraw(VkCommandBuffer commandBuffer, uint32_t vertexCount,
             uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
-@@ -2710,3 +2738,87 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
+@@ -2871,3 +2900,87 @@ kk_CmdDrawIndexedIndirectCount2KHR(VkCommandBuffer commandBuffer,
  
     kk_draw(cmd, &data);
  }
@@ -843,7 +844,7 @@ index d29718a26a0..15d6e69b0a6 100644
  
  extern enum kk_experimental kk_mesa_experimental_flags;
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 5f6cb32a5e2..e627579346b 100644
+index a6e4a1ca726..b2b1b444fc5 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -179,6 +179,8 @@ kk_get_device_extensions(const struct kk_instance *instance,

@@ -1,4 +1,4 @@
-From 0e6002faa9aa671defab2eba93b9135d8aa9a354 Mon Sep 17 00:00:00 2001
+From ef277f9c05f0b2372784bd0b5aa706d8209e4d93 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 19:57:01 -0400
 Subject: [PATCH] kk: Clear 16-bit depth to the nearest value instead of the
@@ -10,10 +10,10 @@ Generated-by: LLM
  1 file changed, 10 insertions(+), 3 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 405d08a6172..5e8420c1b25 100644
+index 0ced6cfb6af..c1a3b8d83ce 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -400,10 +400,17 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
+@@ -411,10 +411,17 @@ kk_CmdBeginRendering(VkCommandBuffer commandBuffer,
         * which will trigger a Metal validation error. Ensure we only use this
         * value if the attachment is actually cleared. */
        if (pRenderingInfo->pDepthAttachment->loadOp ==

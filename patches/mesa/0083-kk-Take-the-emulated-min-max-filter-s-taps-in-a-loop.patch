@@ -1,4 +1,4 @@
-From 37317899a8bd34d71579005ea497e1462df18544 Mon Sep 17 00:00:00 2001
+From ee37f7657e6e2619c15c8fe278ee235372ed84e6 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 5 Dec 2026 15:11:15 -0500
 Subject: [PATCH] kk: Take the emulated min/max filter's taps in a loop

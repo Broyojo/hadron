@@ -1,4 +1,4 @@
-From 67091bf76627d34c835627b704234374912bb12f Mon Sep 17 00:00:00 2001
+From caab1a3483be337350563be228749189d27741cf Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 21:33:00 -0400
 Subject: [PATCH] kk: Round the emulated fused multiply-add once

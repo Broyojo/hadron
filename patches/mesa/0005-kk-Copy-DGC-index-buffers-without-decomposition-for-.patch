@@ -1,4 +1,4 @@
-From 742bebad6482b6a9559141aaba3985444afe43ec Mon Sep 17 00:00:00 2001
+From 3edcdb0b05fb266285c8fd90e47f61b8eefab6a7 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 19:37:17 -0400
 Subject: [PATCH] kk: Copy DGC index buffers without decomposition for tess and
@@ -10,10 +10,10 @@ Generated-by: LLM
  1 file changed, 10 insertions(+), 4 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 77ed7a714f4..c794a62537b 100644
+index 82fb84455d5..3bd0ac94a0a 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2796,18 +2796,24 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
+@@ -2958,18 +2958,24 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
     kk_set_draw_state(cmd, &data);
  
     if (params.has_ib && data.indexed) {

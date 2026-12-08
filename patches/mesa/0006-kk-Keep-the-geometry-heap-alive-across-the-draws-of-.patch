@@ -1,4 +1,4 @@
-From 303fe1c8ea169b641fdc4f2d14dcc38edc7dd4ab Mon Sep 17 00:00:00 2001
+From 420075bd24b5f38da9fcf3f0f72ae713a75160b9 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 19:54:38 -0400
 Subject: [PATCH] kk: Keep the geometry heap alive across the draws of one
@@ -6,25 +6,26 @@ Subject: [PATCH] kk: Keep the geometry heap alive across the draws of one
 
 Generated-by: LLM
 ---
- src/kosmickrisp/vulkan/kk_cmd_buffer.c | 1 +
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c | 2 ++
  src/kosmickrisp/vulkan/kk_cmd_buffer.h | 4 +++-
  src/kosmickrisp/vulkan/kk_cmd_draw.c   | 5 +++++
- 3 files changed, 9 insertions(+), 1 deletion(-)
+ 3 files changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 9ba8a71b726..be4841843fe 100644
+index ed10963ff5c..fa7af79c0ca 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -172,6 +172,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
- 
-    memset(&cmd->state, 0, sizeof(cmd->state));
-    cmd->uses_heap = false;
+@@ -208,6 +208,8 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+    memset(cmd->barrier.chained_stages, 0, sizeof(cmd->barrier.chained_stages));
+    memset(cmd->barrier.needs_consumer_barrier, 0,
+           sizeof(cmd->barrier.needs_consumer_barrier));
++
 +   cmd->keep_heap = false;
  }
  
  static void
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 20e585458b8..4d9f004f201 100644
+index 514ed85cb29..4d89e2da3ea 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -273,6 +273,7 @@ struct kk_cmd_buffer {
@@ -35,7 +36,7 @@ index 20e585458b8..4d9f004f201 100644
     /* Set at vkBeginCommandBuffer. One-time-submit buffers skip command
      * enqueueing in the trampolines since they can never be replayed. */
     bool one_time_submit;
-@@ -331,7 +332,8 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
+@@ -390,7 +391,8 @@ kk_cmd_buffer_dirty_all_gfx(struct kk_cmd_buffer *cmd)
     /* We just flushed out the heap use. If we want to use it again, we'll need
      * to queue a free for it again.
      */
@@ -46,12 +47,12 @@ index 20e585458b8..4d9f004f201 100644
  
  void kk_cmd_release_dynamic_ds_state(struct kk_cmd_buffer *cmd);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index c794a62537b..dbbd5df308a 100644
+index 3bd0ac94a0a..4dfa095b8c9 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2380,6 +2380,9 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-    if (gs_restart && !kk_convert_to_indirect_draw(cmd, data))
-       return;
+@@ -2535,6 +2535,9 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+     * So we can use the chained stages there. */
+    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_VERTEX);
  
 +   bool keep_heap = cmd->keep_heap;
 +   cmd->keep_heap |= cmd->uses_heap;
@@ -59,7 +60,7 @@ index c794a62537b..dbbd5df308a 100644
     for (uint32_t i = 0; i < data->draw_count; i++) {
        struct kk_draw_data draw_data = build_draw_data(cmd, data, i);
        uint64_t root = roots && roots->base ? roots->base + i * roots->stride_B : 0;
-@@ -2406,6 +2409,8 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2568,6 +2571,8 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
  
        kk_dispatch_draw(cmd, draw_data);
     }

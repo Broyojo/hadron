@@ -3975,3 +3975,62 @@ The state hash now covers that state whenever the vertex stage is compiled. Both
 and the CTS list above still gives 10,281 passes and the same one failure, cold and warm.
 `test_copy_subresource_depth_stencil_batch` (11 failures) and `test_depth_bias_formats` (3) fail
 the same way with and without the cache and are separate bugs.
+
+## Mesa moved to main of 2026-12-06, after KosmicKrisp's barrier rework (#103)
+
+The Mesa pin moves from `b7f76842460` (2026-11-23) to `ce503fb252f`, Mesa main on 2026-12-06:
+1,050 commits later, 8 of them in KosmicKrisp. The queue keeps its 87 patches, rebased with
+`git am -3`, and gains one, 0088. The KosmicKrisp changes that matter here:
+
+- `2768560fc3f` and `e06eb32f0e6`, a rework of barriers. Vulkan barriers become Metal 4 producer
+  and consumer barriers between the stages named, applied when the next encoder opens, instead of
+  a full barrier at the end of every encoder. Internal kernels (`libkk_*`) no longer get a barrier
+  before and after each dispatch: whoever dispatches one orders what it reads and writes.
+- `88c65221e2b`, MSL temporaries declared without a value, which 0025 used to do; 0025 keeps only
+  its other half, the pragmas that turn off Metal's uninitialised-variable analysis, and is
+  renamed for it.
+- `674c54fd70e`, a driconf option, `kk_sync_render_passes`, set for DOOM (2016) only.
+
+Code in our patches had relied on the old full barriers, and the rebase compiled and ran but
+broke it. 0088 adds the barriers it needs:
+
+- Statistics written after a render pass opened the compute encoder before the barrier on the
+  render pass was queued, so the barrier was never applied and `cs_get_compute` asserted (the
+  statistics query list crashed in every test).
+- Copying and resetting statistics and transform feedback queries waited only for dispatches; the
+  shaders of the draws count into them too, so `kk_query_stages` names the vertex and fragment
+  stages for them.
+- The map from Vulkan to Metal stages had no entry for the transform feedback and command
+  preprocess stages and asserted (1,200 transform feedback tests crashed).
+- What the device generated commands, the byte-count draws and the transform feedback counter
+  kernels write is read by the next dispatch or draw. `kk_cmd_internal_writes_done()` orders it.
+- The geometry shader's prefix sum, and the tessellation and geometry statistics kernels, read
+  counts that the dispatch just before them writes.
+
+Each was found by running the same 216,730 Vulkan tests (transform feedback, queries, geometry,
+tessellation, device generated commands, sparse, synchronization, draw and pipeline groups) with
+the old and the new driver on the mini, and the transform feedback query case by putting the old
+barriers back one at a time in a local build. With 0088, 50,281 pass and 6 crash, against the old
+driver: one test fails only on the new one (`dgc.ext.graphics.tess_state.dynamic_states.fast_lib`,
+a crash in pipeline libraries that the old driver shows in the other tests of the group: a null
+`state->mv` in `kk_hash_graphics_state`, not yet looked into) and one passes only on it.
+
+Subnautica 2's menu on the mini, the old and the new driver one after the other, 60 seconds each
+once the shader step had finished: 13.7 frames a second with the new driver, 13.1 with the old,
+which is within what runs of the same build vary by. The barrier rework neither gains nor costs
+the menu anything that shows. The new driver's shader step took 29 minutes, a cold one, since a
+driver update starts a new cache set (#102); the old driver's 15 minutes with the cache it already
+had. Footprint 17.6 and 16.2 GB, with 4.6 and 4.3 GB of swap, as before.
+
+OpenGL ES through Zink, built on the mini with `scripts/fetch.sh mesa` and `scripts/build-vulkan.sh`
+from this branch, against the installed runtime: ES 2 (14,312 pass), ES 3 (42,494) and ES 3.1
+(35,078) give the same result for every test.
+
+A first build on the mini used its macOS 26.5 SDK, the newest its Command Line Tools had then
+(Homebrew's clang otherwise picks the 15.4 SDK, which has no Metal 4 headers and fails). That build
+failed `texture.multisample.samples_3.sample_mask_only` and `samples_4.sample_mask_only` in ES 3.1
+every time: draws wrote samples that the sample mask excludes. The same source built with the
+27.2 SDK passes them. Running the 26.5 build's Zink with the old KosmicKrisp still fails, so the
+difference is on the Zink side; the only SDK-dependent code in the tree is in KosmicKrisp's
+texture views (`MAC_OS_VERSION_27_0`), so what changes is not known. Hadron targets macOS 27 and is
+built with its SDK; a build with an older SDK is not a tested configuration.

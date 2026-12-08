@@ -1,4 +1,4 @@
-From eff50ca7e40612de53e666ebed93e5d4e4ae3681 Mon Sep 17 00:00:00 2001
+From 7726c145edb3eaf89342b4167b118577274bdda9 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sun, 6 Dec 2026 01:03:56 -0500
 Subject: [PATCH] kk: Build the min/max filter emulation only once a min/max
@@ -40,7 +40,7 @@ Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
  8 files changed, 391 insertions(+), 70 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index eced6407731..5298a3d95a7 100644
+index 441ea52448c..6977f897e2c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -165,6 +165,9 @@ struct kk_graphics_state {
@@ -54,7 +54,7 @@ index eced6407731..5298a3d95a7 100644
     mtl_render_pass_descriptor *render_pass_descriptor;
     bool is_depth_stencil_dynamic;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-index 758169703b0..f41bb54b6fb 100644
+index 03a46388302..188ae2bc417 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 @@ -34,8 +34,9 @@ kk_flush_compute_state(struct kk_cmd_buffer *cmd)
@@ -70,10 +70,10 @@ index 758169703b0..f41bb54b6fb 100644
  
  static void
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index fcb1f3f9fce..3ab9616a323 100644
+index ca088ddeeb4..3acd98a971e 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1057,9 +1057,12 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1105,9 +1105,12 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
     unsigned variant =
        (kk_stats_fs_counter(cmd) != 0u ? KK_FS_VARIANT_STATS : 0u) |
        (gfx->depth_bounds_active ? KK_FS_VARIANT_DEPTH_BOUNDS : 0u);
@@ -88,7 +88,7 @@ index fcb1f3f9fce..3ab9616a323 100644
        if (variant) {
           mtl_render_pipeline_state *variant_render =
              kk_shader_get_fs_variant_pipeline(device, vs, variant);
-@@ -2396,6 +2399,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -2479,6 +2482,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
  
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
     struct kk_shader *tcs = cmd->state.shaders[MESA_SHADER_TESS_CTRL];
@@ -96,7 +96,7 @@ index fcb1f3f9fce..3ab9616a323 100644
  
     struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
     uint32_t input_patch_size = dyn->ts.patch_control_points;
-@@ -2531,6 +2535,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+@@ -2624,6 +2628,7 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
     struct kk_shader *vs = cmd->state.shaders[MESA_SHADER_VERTEX];
     struct kk_shader *tes = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
     const struct poly_gs_info *gs = kk_gs_info(cmd);
@@ -105,10 +105,10 @@ index fcb1f3f9fce..3ab9616a323 100644
     uint64_t geometry_params = gfx->per_draw_data.geometry_params;
     enum poly_gs_shape shape = gs->shape;
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 1bd4dc57cc7..deb5afe5d94 100644
+index 5d71b934794..b080541e770 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
-@@ -397,6 +397,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -385,6 +385,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
        goto fail_sparse_residency;
     memset(dev->atomic64.bo->cpu, 0, KK_ATOMIC64_ARENA_SIZE);
     simple_mtx_init(&dev->atomic64.lock, mtx_plain);
@@ -116,7 +116,7 @@ index 1bd4dc57cc7..deb5afe5d94 100644
  
     result = kk_device_init_lib(dev);
     if (result != VK_SUCCESS)
-@@ -412,6 +413,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+@@ -400,6 +401,7 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
     return VK_SUCCESS;
  
  fail_atomic64:
@@ -124,7 +124,7 @@ index 1bd4dc57cc7..deb5afe5d94 100644
     simple_mtx_destroy(&dev->atomic64.lock);
     kk_destroy_bo(dev, dev->atomic64.bo);
  fail_sparse_residency:
-@@ -469,6 +471,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+@@ -454,6 +456,7 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
     if (dev->heap)
        kk_destroy_bo(dev, dev->heap);
  
@@ -133,7 +133,7 @@ index 1bd4dc57cc7..deb5afe5d94 100644
     kk_destroy_bo(dev, dev->atomic64.bo);
     kk_device_finish_sparse_residency(dev);
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index f4d44baa8f7..e09d66d842b 100644
+index 32ccb02579d..9468bbfe4e6 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -122,6 +122,14 @@ struct kk_device {
@@ -167,10 +167,10 @@ index 3cde641e928..b8f7611583e 100644
  
     *pSampler = kk_sampler_to_handle(sampler);
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index c0d723ad87c..9e27a72e5b4 100644
+index 11170a02d82..061b46ba6ef 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -22,6 +22,7 @@
+@@ -23,6 +23,7 @@
  #include "kosmickrisp/compiler/nir_to_msl.h"
  
  #include "nir_builder.h"
@@ -178,7 +178,7 @@ index c0d723ad87c..9e27a72e5b4 100644
  #include "nir_control_flow.h"
  #include "nir_lower_blend.h"
  
-@@ -1135,12 +1136,10 @@ kk_msl_free(struct msl_compile_data *data)
+@@ -1143,12 +1144,10 @@ kk_msl_free(struct msl_compile_data *data)
     ralloc_free((void *)data->code);
  }
  
@@ -193,7 +193,7 @@ index c0d723ad87c..9e27a72e5b4 100644
     struct kk_pipeline_handles *pipe = &shader->pipeline;
  
     if (shader->info.stage == MESA_SHADER_COMPUTE) {
-@@ -1190,6 +1189,20 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -1198,6 +1197,20 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
     kk_msl_free(&shader->gs_pre);
     for (uint32_t i = 0; i < ARRAY_SIZE(shader->fs_variants); i++)
        kk_msl_free(&shader->fs_variants[i]);
@@ -214,7 +214,7 @@ index c0d723ad87c..9e27a72e5b4 100644
  
     vk_shader_free(&dev->vk, pAllocator, &shader->vk);
  }
-@@ -2283,11 +2296,26 @@ kk_shader_get_fs_variant_pipeline(struct kk_device *dev, struct kk_shader *vs,
+@@ -2291,11 +2304,26 @@ kk_shader_get_fs_variant_pipeline(struct kk_device *dev, struct kk_shader *vs,
     if (render || !(vs->info.fs_variant_mask & BITFIELD_BIT(variant)))
        return render;
  
@@ -245,7 +245,7 @@ index c0d723ad87c..9e27a72e5b4 100644
     if (old) {
        mtl_release(render);
        return old;
-@@ -2447,20 +2475,24 @@ kk_create_passthrough_gs(struct kk_device *dev, nir_shader *prev,
+@@ -2455,20 +2483,24 @@ kk_create_passthrough_gs(struct kk_device *dev, nir_shader *prev,
     return gs;
  }
  
@@ -279,7 +279,7 @@ index c0d723ad87c..9e27a72e5b4 100644
     /* Vulkan doesn't enforce a fragment shader to build pipelines. We may need
      * to create one. */
     nir_shader *nir_shaders[shader_count + 2u];
-@@ -2602,13 +2634,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2610,13 +2642,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
      * objects for now). This will be addressed later.
      */
     if (shaders[0]->vk.stage == MESA_SHADER_COMPUTE) {
@@ -295,7 +295,7 @@ index c0d723ad87c..9e27a72e5b4 100644
     } else {
        if (empty_fs_index != UINT32_MAX) {
           struct kk_shader *empty = shaders[empty_fs_index];
-@@ -2623,7 +2650,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2631,7 +2658,8 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
        }
        gather_graphics_pipeline_create_info(state, shaders, total_shaders);
        shaders[0]->info.vs.xfb_passthrough = passthrough_index != UINT32_MAX;
@@ -305,7 +305,7 @@ index c0d723ad87c..9e27a72e5b4 100644
  
        uint32_t out = 0;
        for (uint32_t i = 0; i < total_shaders; i++) {
-@@ -2648,6 +2676,93 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2656,6 +2684,93 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
     return result;
  }
  
@@ -399,7 +399,7 @@ index c0d723ad87c..9e27a72e5b4 100644
  /* A GS and the VS holding its pipeline also carry the GS compute pass. */
  static bool
  kk_has_gs_main(const struct kk_shader_info *info)
-@@ -2669,13 +2784,10 @@ kk_msl_serialize(const struct msl_compile_data *data, struct blob *blob)
+@@ -2677,13 +2792,10 @@ kk_msl_serialize(const struct msl_compile_data *data, struct blob *blob)
     blob_write_bytes(blob, data->code, code_length);
  }
  
@@ -416,7 +416,7 @@ index c0d723ad87c..9e27a72e5b4 100644
     kk_msl_serialize(&shader->msl_data[shader->info.stage], blob);
     if (shader->info.stage == MESA_SHADER_VERTEX) {
        u_foreach_bit(stage, shader->info.vs.additional_stages_bits) {
-@@ -2692,6 +2804,22 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+@@ -2700,6 +2812,22 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
        kk_msl_serialize(&shader->gs_pre, blob);
     u_foreach_bit(v, shader->info.fs_variant_mask)
        kk_msl_serialize(&shader->fs_variants[v - 1], blob);
@@ -439,7 +439,7 @@ index c0d723ad87c..9e27a72e5b4 100644
  
     return !blob->out_of_memory;
  }
-@@ -2718,75 +2846,216 @@ kk_msl_deserialize(struct blob_reader *blob, struct msl_compile_data *data)
+@@ -2726,75 +2854,216 @@ kk_msl_deserialize(struct blob_reader *blob, struct msl_compile_data *data)
     return VK_SUCCESS;
  }
  
@@ -751,3 +751,6 @@ index ff4b7c7db2c..49ffa814d34 100644
  static inline nir_address_format
  kk_buffer_addr_format(VkPipelineRobustnessBufferBehaviorEXT robustness)
  {
+-- 
+2.54.0 (Apple Git-157)
+

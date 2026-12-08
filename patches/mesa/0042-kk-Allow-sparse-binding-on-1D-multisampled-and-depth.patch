@@ -1,4 +1,4 @@
-From ebf3e1adeabc481914c1c56bd426f1b74d375260 Mon Sep 17 00:00:00 2001
+From a61515c39e00310599fbbc589882186ccb8d9624 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 21:33:00 -0400
 Subject: [PATCH] kk: Allow sparse binding on 1D, multisampled and

@@ -1,4 +1,4 @@
-From 3161349a84e335cbd09d78f2e2e95f102b1600f8 Mon Sep 17 00:00:00 2001
+From 4d6fcead3e00de32bb5cba9fcf2d179ea9d0a21a Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 23:02:04 -0400
 Subject: [PATCH] zink: End the render pass before restarting queries for new

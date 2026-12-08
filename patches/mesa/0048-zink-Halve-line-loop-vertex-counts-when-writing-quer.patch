@@ -1,4 +1,4 @@
-From 8793500bbd1afdf1e8aea267cce45d566b486498 Mon Sep 17 00:00:00 2001
+From 8004f84250905ec108eb9e9fe92708cecfe3ada0 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 23:18:26 -0400
 Subject: [PATCH] zink: Halve line loop vertex counts when writing query

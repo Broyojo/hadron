@@ -1,4 +1,4 @@
-From 034fb1fba75fa8c32e8199e14d3c4488915f544d Mon Sep 17 00:00:00 2001
+From 6f55067686e039eb6da82286ed8c3202d0f3d497 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 23:17:02 -0400
 Subject: [PATCH] kk: Add pipeline statistics queries
@@ -188,7 +188,7 @@ index 56887401c5b..025e6a168ae 100644
 +
  #endif /* KK_QUERY_H */
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index be4841843fe..8e00434d61a 100644
+index fa7af79c0ca..5c96e489548 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 @@ -56,6 +56,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
@@ -199,7 +199,7 @@ index be4841843fe..8e00434d61a 100644
     util_dynarray_clear(&cmd->ts_resolves);
     util_dynarray_clear(&cmd->ts_stage_map);
  }
-@@ -97,6 +98,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+@@ -127,6 +128,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
     kk_cmd_release_resources(dev, cmd);
     util_dynarray_fini(&cmd->large_bos);
     util_dynarray_fini(&cmd->post_render_writes);
@@ -207,7 +207,7 @@ index be4841843fe..8e00434d61a 100644
     util_dynarray_fini(&cmd->ts_resolves);
     util_dynarray_fini(&cmd->ts_stage_map);
  
-@@ -131,6 +133,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+@@ -161,6 +163,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
     cmd->ts_resolves = UTIL_DYNARRAY_INIT;
     cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
     cmd->post_render_writes = UTIL_DYNARRAY_INIT;
@@ -215,8 +215,8 @@ index be4841843fe..8e00434d61a 100644
  
     {
        mtl_argument_table_descriptor *desc = mtl_new_argument_table_descriptor();
-@@ -350,11 +353,72 @@ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
-    util_dynarray_clear(&cmd->ts_resolves);
+@@ -545,12 +548,73 @@ kk_cmd_add_chained_barrier_stages(struct kk_cmd_buffer *cmd,
+    return chained_stages;
  }
  
 +static void
@@ -274,6 +274,7 @@ index be4841843fe..8e00434d61a 100644
  static void
  flush_post_render_writes(struct kk_cmd_buffer *cmd)
  {
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
     assert(cmd->metal.render == NULL);
  
 +   uint32_t stats_count = util_dynarray_num_elements(&cmd->post_render_stats,
@@ -289,7 +290,7 @@ index be4841843fe..8e00434d61a 100644
                                     struct libkk_imm_write))
        return;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index fc5ba87ee8b..af6155ab349 100644
+index 69f98d69b3f..9872156cdee 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -99,6 +99,7 @@ struct kk_per_draw_data {
@@ -371,7 +372,7 @@ index fc5ba87ee8b..af6155ab349 100644
        struct kk_shader *shaders[MESA_SHADER_STAGES];
        /* Address of the binding 0 for when compute dispatches modify it.
         * We are trying to be nice to ourselves. */
-@@ -442,6 +479,7 @@ void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
+@@ -501,6 +538,7 @@ void kk_dispatch_precomp(struct kk_cmd_buffer *cmd, struct kk_grid grid,
  #define MESA_DISPATCH_PRECOMP kk_dispatch_precomp
  
  void kk_cmd_write(struct kk_cmd_buffer *cmd, struct libkk_imm_write write);
@@ -380,11 +381,11 @@ index fc5ba87ee8b..af6155ab349 100644
  void kk_cmd_buffer_set_label(struct kk_cmd_buffer *cb, const char *label);
  
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-index 7c3db9d13a3..758169703b0 100644
+index 49bcb0fed57..03a46388302 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_dispatch.c
-@@ -58,6 +58,20 @@ kk_predicate_compute(struct kk_cmd_buffer *cmd, uint64_t indirect_addr_out,
-    }
+@@ -63,6 +63,20 @@ kk_predicate_compute(struct kk_cmd_buffer *cmd, uint64_t indirect_addr_out,
+                                     MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
  }
  
 +static void
@@ -404,7 +405,7 @@ index 7c3db9d13a3..758169703b0 100644
  VKAPI_ATTR void VKAPI_CALL
  kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
                     uint32_t baseGroupY, uint32_t baseGroupZ,
-@@ -96,6 +110,7 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+@@ -101,6 +115,7 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
        }
  
        kk_predicate_compute(cmd, patched.gpu, patched.gpu);
@@ -412,7 +413,7 @@ index 7c3db9d13a3..758169703b0 100644
  
        /* Flush compute state after predication dispatch */
        kk_flush_compute_state(cmd);
-@@ -108,6 +123,9 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
+@@ -113,6 +128,9 @@ kk_CmdDispatchBase(VkCommandBuffer commandBuffer, uint32_t baseGroupX,
           .z = groupCountZ * local_size.z,
        };
  
@@ -422,7 +423,7 @@ index 7c3db9d13a3..758169703b0 100644
        kk_flush_compute_state(cmd);
        mtl_dispatch_threads(encoder, grid_size, local_size);
     }
-@@ -139,12 +157,16 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -146,12 +164,16 @@ kk_CmdDispatchIndirect2KHR(VkCommandBuffer commandBuffer,
        }
  
        kk_predicate_compute(cmd, patched.gpu, pInfo->addressRange.address);
@@ -439,7 +440,7 @@ index 7c3db9d13a3..758169703b0 100644
        kk_flush_compute_state(cmd);
        mtl_dispatch_threadgroups_with_indirect_buffer(
           encoder, pInfo->addressRange.address, local_size);
-@@ -171,10 +193,12 @@ kk_cmd_dispatch_generated(struct kk_cmd_buffer *cmd,
+@@ -180,10 +202,12 @@ kk_cmd_dispatch_generated(struct kk_cmd_buffer *cmd,
     kk_flush_compute_state(cmd);
     params.template_root = desc->root.addr;
     kk_dgc_process(cmd, &params);
@@ -454,10 +455,10 @@ index 7c3db9d13a3..758169703b0 100644
  
     for (uint32_t i = 0; i < info->maxSequenceCount; i++) {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index c07b7cca52c..7292ee09f4c 100644
+index 162e64d1a0d..62afcf5fe54 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -852,6 +852,31 @@ kk_gs_is_passthrough(struct kk_cmd_buffer *cmd)
+@@ -896,6 +896,31 @@ kk_gs_is_passthrough(struct kk_cmd_buffer *cmd)
     return vs && vs->info.vs.xfb_passthrough;
  }
  
@@ -489,7 +490,7 @@ index c07b7cca52c..7292ee09f4c 100644
  /* The GS output primitive if one is bound, otherwise the input topology */
  static enum mesa_prim
  kk_rast_prim(struct kk_cmd_buffer *cmd)
-@@ -1016,9 +1041,18 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1064,9 +1089,18 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
        mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
     }
  
@@ -510,7 +511,7 @@ index c07b7cca52c..7292ee09f4c 100644
        if (gfx->depth_stencil_state)
           mtl_set_depth_stencil_state(enc, gfx->depth_stencil_state);
     }
-@@ -1221,10 +1255,19 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1285,10 +1319,19 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
           ? POLY_TESS_PARTITIONING_FRACTIONAL_ODD
           : POLY_TESS_PARTITIONING_FRACTIONAL_EVEN;
  
@@ -531,7 +532,7 @@ index c07b7cca52c..7292ee09f4c 100644
        .input_patch_size = dyn->ts.patch_control_points,
        .output_patch_size = tcs->info.tess.tcs_output_patch_size,
        .tcs_patch_constants = tcs->info.tess.tcs_nr_patch_outputs,
-@@ -1321,8 +1364,16 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
+@@ -1385,8 +1428,16 @@ kk_upload_geometry_params(struct kk_cmd_buffer *cmd,
     struct poly_geometry_params params;
     poly_geometry_params_init(&params, mode, wg_size);
  
@@ -549,7 +550,7 @@ index c07b7cca52c..7292ee09f4c 100644
  
     uint64_t sink = gfx->per_draw_data.sink;
     bool xfb_active = gfx->xfb.offsets != 0;
-@@ -1817,7 +1868,8 @@ build_per_draw_upload_mask(struct kk_cmd_buffer *cmd)
+@@ -1900,7 +1951,8 @@ build_per_draw_upload_mask(struct kk_cmd_buffer *cmd)
     }
  
     struct kk_shader *fragment = cmd->state.shaders[MESA_SHADER_FRAGMENT];
@@ -559,7 +560,7 @@ index c07b7cca52c..7292ee09f4c 100644
        mask |= BITFIELD_BIT(MESA_SHADER_FRAGMENT);
     }
  
-@@ -2092,6 +2144,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2175,6 +2227,7 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
  {
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     gfx->per_draw_data.draw_id = draw_id;
@@ -567,7 +568,7 @@ index c07b7cca52c..7292ee09f4c 100644
  
     /* Prepare emulation data for tessellation and GS. */
     bool tess = upload_mask & BITFIELD_BIT(MESA_SHADER_TESS_EVAL);
-@@ -2228,6 +2281,18 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -2321,6 +2374,18 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
     libkk_tessellate(cmd, grid_tess, true, info.mode, POLY_TESS_MODE_WITH_COUNTS,
                      state);
  
@@ -586,7 +587,7 @@ index c07b7cca52c..7292ee09f4c 100644
     draw.grid = kk_grid_indirect(gfx->tess.out_draws_addr);
  
     draw.index.gpu = kk_heap_indices(cmd);
-@@ -2342,12 +2407,15 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+@@ -2441,13 +2506,16 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
        enc, vs->pipeline.gfx.pre_render[pre_render_count - 2u]);
     kk_dispatch_compute(enc, grid_vs, local_size);
  
@@ -594,7 +595,8 @@ index c07b7cca52c..7292ee09f4c 100644
 +   bool stats_counts = kk_stats_gs_counts(cmd);
 +   if (gs->prefix_sum || (gs->count_words && stats_counts)) {
        mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
-                                        MTL_STAGE_DISPATCH);
+                                        MTL_STAGE_DISPATCH,
+                                        MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
        mtl_compute_set_pipeline_state(enc, vs->pipeline.gfx.gs_count);
        kk_dispatch_compute(enc, grid_gs, local_size);
 +   }
@@ -603,7 +605,7 @@ index c07b7cca52c..7292ee09f4c 100644
        libkk_prefix_sum_geom(cmd, kk_grid_1d(1024u * gs->count_words), true,
                              geometry_params);
     }
-@@ -2365,6 +2433,23 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
+@@ -2467,6 +2535,23 @@ kk_launch_gs_prerast(struct kk_cmd_buffer *cmd,
        enc, vs->pipeline.gfx.pre_render[pre_render_count - 1u]);
     kk_dispatch_compute(enc, grid_gs, local_size);
  
@@ -627,7 +629,7 @@ index c07b7cca52c..7292ee09f4c 100644
     struct kk_draw_data rast = {
        .primitive_type = mesa_prim_to_mtl_primitive_type(gs->mode),
     };
-@@ -2432,6 +2517,67 @@ struct kk_draw_roots {
+@@ -2534,6 +2619,67 @@ struct kk_draw_roots {
     uint32_t stride_B;
  };
  
@@ -695,7 +697,7 @@ index c07b7cca52c..7292ee09f4c 100644
  static void
  kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
                  const struct kk_draw_roots *roots)
-@@ -2440,6 +2586,9 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2545,6 +2691,9 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
     if (data->predicate_count > 0 && !kk_predicate_draws(cmd, data))
        return;
  
@@ -704,8 +706,8 @@ index c07b7cca52c..7292ee09f4c 100644
 +
     bool tess = cmd->state.shaders[MESA_SHADER_TESS_EVAL];
     bool geom = kk_gs_info(cmd);
- 
-@@ -2877,6 +3026,9 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
+    bool fs = cmd->state.shaders[MESA_SHADER_FRAGMENT];
+@@ -3042,6 +3191,9 @@ kk_cmd_draw_generated(struct kk_cmd_buffer *cmd,
     };
     kk_set_draw_state(cmd, &data);
  
@@ -746,7 +748,7 @@ index 9163df5643a..9148e84e72f 100644
     memcpy(desc->root.push, save->push, sizeof(save->push));
  }
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 081ab7b4d7e..ba889ebed0a 100644
+index fef37a51a94..be58d63d490 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -246,6 +246,7 @@ kk_get_device_features(
@@ -758,7 +760,7 @@ index 081ab7b4d7e..ba889ebed0a 100644
        .samplerAnisotropy = true,
        .sampleRateShading = true,
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 4bacfec1a74..6eb7eb16a07 100644
+index a187bfaa312..59654bb015a 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
 @@ -40,6 +40,8 @@ kk_reports_per_query(struct kk_query_pool *pool)
@@ -770,7 +772,7 @@ index 4bacfec1a74..6eb7eb16a07 100644
     default:
        UNREACHABLE("Unsupported query type");
     }
-@@ -475,6 +477,23 @@ kk_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+@@ -533,6 +535,23 @@ kk_CmdBeginQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
        return;
     }
  
@@ -794,7 +796,7 @@ index 4bacfec1a74..6eb7eb16a07 100644
     cmd->state.gfx.occlusion.mode = flags & VK_QUERY_CONTROL_PRECISE_BIT
                                        ? MTL_VISIBILITY_RESULT_MODE_COUNTING
                                        : MTL_VISIBILITY_RESULT_MODE_BOOLEAN;
-@@ -492,6 +511,17 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+@@ -550,6 +569,17 @@ kk_CmdEndQueryIndexedEXT(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
  
     if (pool->vk.query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
        cmd->state.gfx.xfb.queries[index] = 0;
@@ -813,10 +815,10 @@ index 4bacfec1a74..6eb7eb16a07 100644
        cmd->state.gfx.occlusion.mode = MTL_VISIBILITY_RESULT_MODE_DISABLED;
        cmd->state.gfx.dirty |= KK_DIRTY_OCCLUSION;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 62b06ba6416..42e69900c86 100644
+index 854725576b5..45196b9c4cc 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -878,6 +878,9 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -886,6 +886,9 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
  
        /* Graphics pipeline. */
        mtl_release(pipe->gfx.render);
@@ -826,7 +828,7 @@ index 62b06ba6416..42e69900c86 100644
        if (pipe->gfx.ds_handle)
           mtl_release(pipe->gfx.ds_handle);
        pipe->gfx.render = NULL;
-@@ -905,6 +908,7 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
+@@ -913,6 +916,7 @@ kk_shader_destroy(struct vk_device *vk_dev, struct kk_shader *shader,
     kk_msl_free(&shader->gs_main);
     kk_msl_free(&shader->gs_count);
     kk_msl_free(&shader->gs_pre);
@@ -834,7 +836,7 @@ index 62b06ba6416..42e69900c86 100644
  
     vk_shader_free(&dev->vk, pAllocator, &shader->vk);
  }
-@@ -1022,6 +1026,49 @@ kk_nir_lower_vertex_id_zero_base(struct nir_shader *nir)
+@@ -1030,6 +1034,49 @@ kk_nir_lower_vertex_id_zero_base(struct nir_shader *nir)
     return progress;
  }
  
@@ -884,7 +886,7 @@ index 62b06ba6416..42e69900c86 100644
  /* Consumes nir */
  static void
  kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
-@@ -1185,7 +1232,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1193,7 +1240,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
        NIR_PASS(_, nir, poly_nir_lower_gs, &count, &rast, &pre_gs,
                 &shader->info.gs);
  
@@ -893,7 +895,7 @@ index 62b06ba6416..42e69900c86 100644
           count->info.stage = MESA_SHADER_COMPUTE;
           memset(&count->info.cs, 0, sizeof(count->info.cs));
           count->xfb_info = NULL;
-@@ -1218,6 +1265,13 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1226,6 +1273,13 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
        NIR_PASS(_, nir, kk_nir_lower_descriptors, robustness, 0, NULL);
     }
  
@@ -907,7 +909,7 @@ index 62b06ba6416..42e69900c86 100644
     /* KK_WORKAROUND_19 Only the stage that feeds geometry will be dispatched
      * through the buggy Metal entry point. */
     apply_wa19 &= next_stage == MESA_SHADER_GEOMETRY;
-@@ -1515,6 +1569,11 @@ gather_graphics_pipeline_create_info(
+@@ -1523,6 +1577,11 @@ gather_graphics_pipeline_create_info(
        mesa_shader_stage stage = s->info.stage;
        kk_msl_copy(&vs->msl_data[stage], &s->msl_data[stage]);
  
@@ -919,7 +921,7 @@ index 62b06ba6416..42e69900c86 100644
        info->vs.additional_stages_bits |= BITFIELD_BIT(stage);
  
        if (s->info.stage == MESA_SHADER_TESS_CTRL)
-@@ -1522,7 +1581,7 @@ gather_graphics_pipeline_create_info(
+@@ -1530,7 +1589,7 @@ gather_graphics_pipeline_create_info(
  
        if (s->info.stage == MESA_SHADER_GEOMETRY) {
           kk_msl_copy(&vs->gs_main, &s->gs_main);
@@ -928,7 +930,7 @@ index 62b06ba6416..42e69900c86 100644
              kk_msl_copy(&vs->gs_count, &s->gs_count);
           if (s->info.gs.xfb)
              kk_msl_copy(&vs->gs_pre, &s->gs_pre);
-@@ -1565,79 +1624,33 @@ gather_graphics_pipeline_create_info(
+@@ -1573,79 +1632,33 @@ gather_graphics_pipeline_create_info(
        vk_primitive_topology_to_mtl_primitive_topology_class(topology);
  }
  
@@ -1018,7 +1020,7 @@ index 62b06ba6416..42e69900c86 100644
     mtl_function_descriptor *fragment_function =
        mtl_new_library_function_descriptor(fragment_library,
                                            fs_data->entrypoint_name);
-@@ -1663,10 +1676,6 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -1671,10 +1684,6 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
              pipeline_descriptor, i, vs->info.vs.rt_formats[i]);
     }
  
@@ -1029,7 +1031,7 @@ index 62b06ba6416..42e69900c86 100644
     if (vs->info.vs.view_mask) {
        uint32_t max_amplification = util_bitcount(vs->info.vs.view_mask);
        mtl_render_pipeline_descriptor_set_max_vertex_amplification_count(
-@@ -1678,10 +1687,8 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
+@@ -1686,10 +1695,8 @@ kk_compile_graphics_pipeline(struct kk_device *device, struct kk_shader *vs)
           pipeline_descriptor, vs->info.vs.sample_count);
     }
  
@@ -1041,7 +1043,7 @@ index 62b06ba6416..42e69900c86 100644
  
     mtl_release(pipeline_descriptor);
     mtl_release(fragment_function);
-@@ -1690,9 +1697,93 @@ destroy_vertex:
+@@ -1698,9 +1705,93 @@ destroy_vertex:
     mtl_release(vertex_function);
     mtl_release(vertex_library);
  
@@ -1135,7 +1137,7 @@ index 62b06ba6416..42e69900c86 100644
  static bool
  move_primitive_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  {
-@@ -2003,6 +2094,12 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2011,6 +2102,12 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
           kk_compile_compute_pipeline(dev, &s->msl_data[MESA_SHADER_COMPUTE],
                                       local_size_threads, &s->pipeline.cs);
     } else {
@@ -1148,7 +1150,7 @@ index 62b06ba6416..42e69900c86 100644
        gather_graphics_pipeline_create_info(state, shaders, total_shaders);
        shaders[0]->info.vs.xfb_passthrough = passthrough_index != UINT32_MAX;
        result = kk_compile_graphics_pipeline(dev, shaders[0]);
-@@ -2068,10 +2165,12 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
+@@ -2076,10 +2173,12 @@ kk_shader_serialize(struct vk_device *vk_dev, const struct vk_shader *vk_shader,
        kk_msl_serialize(&shader->gs_main, blob);
  
     const struct poly_gs_info *gs = kk_shader_gs_info(&shader->info);
@@ -1162,7 +1164,7 @@ index 62b06ba6416..42e69900c86 100644
  
     return !blob->out_of_memory;
  }
-@@ -2137,7 +2236,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2145,7 +2244,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
     }
  
     const struct poly_gs_info *gs = kk_shader_gs_info(&info);
@@ -1171,7 +1173,7 @@ index 62b06ba6416..42e69900c86 100644
        result = kk_msl_deserialize(blob, &shader->gs_count);
        if (result != VK_SUCCESS)
           goto fail;
-@@ -2149,6 +2248,12 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2157,6 +2256,12 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
           goto fail;
     }
  

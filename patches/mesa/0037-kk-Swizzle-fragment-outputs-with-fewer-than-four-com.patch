@@ -1,4 +1,4 @@
-From 063b3c0464497f526066488be986b4a6f00e2a53 Mon Sep 17 00:00:00 2001
+From c3e25ee17c0a741533d0f5dbad25a8621b0ba6d4 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 15:47:21 -0400
 Subject: [PATCH] kk: Swizzle fragment outputs with fewer than four components
@@ -9,10 +9,10 @@ Generated-by: LLM
  1 file changed, 15 insertions(+), 3 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index c355071ae1c..d882f928b42 100644
+index e49a428ec91..fa7e425adfd 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -324,10 +324,22 @@ kk_nir_swizzle_fragment_output(nir_builder *b, nir_intrinsic_instr *intrin,
+@@ -332,10 +332,22 @@ kk_nir_swizzle_fragment_output(nir_builder *b, nir_intrinsic_instr *intrin,
              channel_swizzle[channel_unswizzle[i]] = i;
  
           b->cursor = nir_before_instr(&intrin->instr);

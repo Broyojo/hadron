@@ -1,4 +1,4 @@
-From 4ca6eaf7e64049301ab0272efc67810cc6ae2fdc Mon Sep 17 00:00:00 2001
+From 2f17e5607bc774e7de1ea3f17ceddd1aa9ee033d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 16:05:12 -0400
 Subject: [PATCH] kk: Implement draws from a transform feedback byte count
@@ -34,10 +34,10 @@ index f3afac017af..6b4eff01589 100644
  KERNEL(1024)
  libkk_unroll_restart(uint64_t index_buffer, global struct poly_heap *heap,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 700713b72b4..86c955acb8f 100644
+index 8a79271367f..bbabcbe15e8 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -2880,6 +2880,45 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
+@@ -3045,6 +3045,45 @@ kk_CmdDrawIndirect2KHR(VkCommandBuffer commandBuffer,
     kk_draw(cmd, &data);
  }
  
@@ -84,7 +84,7 @@ index 700713b72b4..86c955acb8f 100644
  kk_CmdDrawIndexedIndirect2KHR(VkCommandBuffer commandBuffer,
                                const VkDrawIndirect2InfoKHR *pInfo)
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 3a390d68d95..02806102a32 100644
+index 0c1d1b0fa15..e817348cd16 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -941,7 +941,7 @@ kk_get_device_properties(

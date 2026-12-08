@@ -1,4 +1,4 @@
-From e6c0b3a219f7f7c1ce4ee5a3733d2daf8e1b587f Mon Sep 17 00:00:00 2001
+From 31af959942df157e6cf0150bd10f2bb3c7830d9e Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 15:25:47 -0400
 Subject: [PATCH] zink: Do not declare that Inf and NaN are absent

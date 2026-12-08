@@ -173,6 +173,7 @@ made its own since, marked "upstream": they left the queue with that move.
 | upstream | Upstream's fix (bb172922a46): a texture Metal fails to create returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` instead of crashing on a null texture. Carried as 0087 until the pin moved past it. | taken as is from Mesa main |
 | 0078 | Depth bounds that cover [0, 1] cannot reject a sample when depth is limited to [0, 1], so 0076's emulation is skipped for them: DOOM (2016) made a copy of its depth attachment for each such draw and grew to 30 GB (findings #62). | 26,830 depth bounds cases: 1,986 pass, the rest not supported, unchanged case for case; `tests/mac/vk-depth-bounds-memory.sh` for the memory, `tests/mac/vk-depth-bounds-msaa.sh` passes |
 | 0079 | The Metal emitter typed each load and store of device memory after the value: a `float` stored through a `device float*` and read back through a `device uint*`. Metal's compiler follows C++'s aliasing rules and assumes accesses of different types never overlap, so it moved such a load before the store or reused an older value (checked with `xcrun metal -O2 -S -emit-llvm`: the load is gone, and comes back with `-fno-strict-aliasing`). Global loads and stores are now always unsigned integers of their size, as shared and scratch memory already were, and the value is bitcast. Seen once upstream scalarized the tessellation control shader's outputs (`26e66124a0b`): Zink packs varyings into components of `gl_Position`, and the scalar read-modify-write of those components came out typed `float` and `uint` in turns. | ES 3.1 `tessellation.user_defined_io.per_vertex_block` (18); the ES 3.1 tessellation and geometry groups (655 pass), OpenGL 4.6 `tessellation_shader` and `geometry_shader` (278 pass) and the Vulkan geometry, tessellation, clipping and transform feedback lists (1,885 pass) pass in full |
+| 0088 | Upstream's barrier rework (`2768560fc3f`) stopped putting a full barrier at the end of each encoder and around each internal kernel; the statistics, transform feedback, device generated commands and geometry shader code of the queue had relied on them. Each now orders what its kernels read and write, and the stage map knows the transform feedback and command preprocess stages. Findings #103. | Found by comparing 216,730 Vulkan tests with the driver before the move: the statistics list crashed throughout, 1,200 transform feedback tests asserted, about 130 device generated commands tests and 8 transform feedback query tests failed. With 0088, 50,281 pass and the old driver's results are matched but for one test |
 
 0034, 0045, 0046, 0048, 0055, 0063, 0067 and 0069 are in Zink, 0051 and 0066 in the geometry shader emulation shared with other Mesa drivers, 0062 in NIR, part of 0073 in NIR's texture lowering and 0074 in Mesa's shared utilities. The rest are in the Vulkan driver, so they are not specific
 to OpenGL: they can equally be hit by a Direct3D 12 game through vkd3d-proton or by a Vulkan game.
@@ -271,6 +272,15 @@ Ordered by how much they matter.
    (0052) and Zink passes that on as `GL_MAX_FRAGMENT_INPUT_COMPONENTS`, under OpenGL 4.6's
    minimum of 128.
 4. Warning from Zink at start: no `rectangularLines` (wide lines are drawn as parallelograms).
+
+
+- **Test bug, not counted:** the 4 crashes in `dgc.ext.graphics.misc.reuse_dgc_for_normal_fast_lib_*`
+  and `dgc.ext.graphics.tess_state.dynamic_states.fast_lib.*` (CTS `f6a2970`, 2026-08-06). Their
+  `checkSupport` does not check the pipeline construction type, so they create graphics pipeline
+  libraries on a driver that does not expose `VK_EXT_graphics_pipeline_library`. The runtime then
+  hands the driver a pre-rasterization library without input assembly or vertex input state, which
+  is only valid with that extension, and `kk_hash_graphics_state` reads the missing state. An
+  application cannot get there without enabling the extension.
 
 ## What the first day showed
 

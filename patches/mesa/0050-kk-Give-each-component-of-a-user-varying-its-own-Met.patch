@@ -1,4 +1,4 @@
-From abb4c9e60c692648424aea63cf13e17990a88481 Mon Sep 17 00:00:00 2001
+From eed150c2de1e91fffe3b0850765d61ce6a6c3480 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 00:14:20 -0400
 Subject: [PATCH] kk: Give each component of a user varying its own Metal
@@ -383,7 +383,7 @@ index 9f61c6bfaa3..832298ae27a 100644
     if (nir->info.stage == MESA_SHADER_FRAGMENT)
        NIR_PASS(_, nir, msl_nir_lower_cull_distance_fs, num_cull_distances);
 diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
-index 06c4b84efb4..17946d7edb2 100644
+index 604c9c75e81..dd4ee53615f 100644
 --- a/src/kosmickrisp/compiler/msl_private.h
 +++ b/src/kosmickrisp/compiler/msl_private.h
 @@ -9,6 +9,14 @@
@@ -421,7 +421,7 @@ index 06c4b84efb4..17946d7edb2 100644
                                     uint32_t location);
  
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index ae24b2cc067..6327f18ca6a 100644
+index 7daaf2f0ab8..cea91b1cb9b 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -1296,8 +1296,10 @@ intrinsic_to_msl(struct nir_to_msl_ctx *ctx, nir_intrinsic_instr *instr)
