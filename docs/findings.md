@@ -4034,3 +4034,46 @@ every time: draws wrote samples that the sample mask excludes. The same source b
 difference is on the Zink side; the only SDK-dependent code in the tree is in KosmicKrisp's
 texture views (`MAC_OS_VERSION_27_0`), so what changes is not known. Hadron targets macOS 27 and is
 built with its SDK; a build with an older SDK is not a tested configuration.
+
+## Timestamp resolves kept 2 GB of Metal driver memory in Subnautica 2; they are now batched (fixed in part, #104, issue #61)
+
+#101 left 7.2 GB of the game's footprint in Metal allocations (`IOAccelerator`), most of it in about
+70,000 pieces of 48 KiB that no Metal object KosmicKrisp creates on its own accounted for. Replaying
+the game's 9,620 pipelines with Fossilize made none of them (the replayer stayed under 550 MB), so
+they come from what the game does with its pipelines, not from building them.
+
+**Finding the caller.** Instruments' Allocations template cannot attach to the game (the release
+loader does not allow injection), but `MallocStackLogging=lite`, set for one run (play forwards it
+only with a local edit), records the stack of every region the kernel maps for Metal. Six minutes
+into the game, 8,254 of the 8,394 live 48 KiB regions had been made in
+`mtl_command_resolve_counter_heap`: `-[MTL4CommandBuffer resolveCounterHeap:...]` opens a compute
+context inside the driver, and its `DataBufferAllocator::grow` takes command buffer storage.
+
+**What Metal does** (`tools/metal-probes/resolve-storage.m`, M4, macOS 27.2.1). A command buffer
+object reused 3,000 times keeps 1 such piece with one resolve per use, 21 with 8 and 69 with 32;
+four objects in flight with 32 resolves each keep 171. The pieces stay with the command buffer
+object for its next use; they are not a leak, but the high-water mark of each object. The command
+allocator is not involved: without `reset` it levels off at 1.2 MB with each command buffer waited
+for, 2.3 MB with two in flight and 4.5 MB with four, so upstream's removal of the reset
+(`0126f4388a5`) is right despite the header's wording.
+
+KosmicKrisp resolved every timestamp with a call of its own at the end of every encoder, and keeps
+a Metal command buffer for every Vulkan command buffer, so Unreal's per-pass GPU timing multiplied
+into tens of thousands of pieces.
+
+**The fix (Mesa 0089).** Pending resolves wait until the command buffer ends, or until a reset or a
+copy of query results needs them, which already ended the encoder for them. Sorted by heap and
+entry, a run of entries that follow each other in the heap and in the pool's reports (one 8-byte
+report per timestamp query) is resolved with one call. An encoder that wrote a timestamp still
+puts a barrier between its stages and later blit work, where the resolves run. A query has its own
+heap entry and may only be written again after a reset, so the later resolve reads the same value.
+
+**Measured** on the mini, Subnautica 2, six minutes after clicking into the game, the same Mesa
+with and without 0089: 67,004 Metal regions and 7.46 GB against 25,034 and 5.50 GB; footprint
+15.7 GB against 13.7 GB. The query pool and timestamp tests (18,532 cases) pass and skip the same.
+
+**What is left.** 25,000 regions and 5.5 GB of Metal memory remain, against 2 GB of buffers and
+1 GB of textures the game creates itself (Metal System Trace); the rest of the 48 KiB pieces come
+from compute and render encoders, which take the same storage. 2.9 to 6 GB of small `malloc`
+blocks remain too: about 1 GB is KosmicKrisp's shaders (deserialized, packed sources, precompiled
+NIR), 0.9 GB Metal heaps behind the game's device memory, 0.4 GB the driver's command data.
