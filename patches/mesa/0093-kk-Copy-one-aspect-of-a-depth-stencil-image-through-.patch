@@ -1,0 +1,79 @@
+From 5b2a1836350139dc001345a70a506073eef25ab9 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 09:59:56 -0500
+Subject: [PATCH] kk: Copy one aspect of a depth/stencil image through a buffer
+
+Metal's texture to texture copy takes every plane of a combined
+depth/stencil texture, so a copy of only the depth or only the stencil
+aspect between two images of the same format also overwrote the other
+aspect of the destination. vkd3d-proton issues such copies when a depth
+and a stencil copy cannot be merged, and
+test_copy_subresource_depth_stencil_batch read the other aspect's
+values back.
+
+Send single-aspect copies of single-sampled depth/stencil images
+through the buffer path, whose blit options take only the aspect named.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/vulkan/kk_cmd_copy.c | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_copy.c b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+index f0754e25a77..52ea7cc2711 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_copy.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_copy.c
+@@ -283,7 +283,8 @@ copy_through_buffer(struct kk_cmd_buffer *cmd, struct kk_image *src,
+ 
+ static bool
+ can_do_image_to_image_copy(struct kk_image *src, uint32_t src_index,
+-                           struct kk_image *dst, uint32_t dst_index)
++                           struct kk_image *dst, uint32_t dst_index,
++                           const VkImageCopy2 *region)
+ {
+    struct kk_image_plane *src_plane = &src->planes[src_index];
+    struct kk_image_plane *dst_plane = &dst->planes[dst_index];
+@@ -307,6 +308,20 @@ can_do_image_to_image_copy(struct kk_image *src, uint32_t src_index,
+        util_format_is_compressed(src_format))
+       return false;
+ 
++   /* Metal's texture to texture copy takes every plane of a combined
++    * depth/stencil texture. A copy of one aspect goes through a buffer, whose
++    * blit options take only that aspect, so that the other aspect of the
++    * destination is kept. Metal cannot copy multisampled textures to a
++    * buffer, so those still copy both.
++    */
++   if (util_format_is_depth_and_stencil(src_format) &&
++       src_plane->layout.sample_count_sa == 1u &&
++       (region->srcSubresource.aspectMask !=
++           (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) ||
++        region->dstSubresource.aspectMask !=
++           (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)))
++      return false;
++
+    return src_format == dst_format && src_plane->layout.sample_count_sa ==
+                                          dst_plane->layout.sample_count_sa;
+ }
+@@ -389,7 +404,7 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+       uint8_t dst_index =
+          kk_image_aspects_to_plane(dst, region->dstSubresource.aspectMask);
+ 
+-      if (can_do_image_to_image_copy(src, src_index, dst, dst_index))
++      if (can_do_image_to_image_copy(src, src_index, dst, dst_index, region))
+          copy_image(cmd, src, src_index, dst, dst_index, region);
+       else {
+          struct kk_image_plane *src_plane = &src->planes[src_index];
+@@ -425,7 +440,8 @@ kk_CmdCopyImage2(VkCommandBuffer commandBuffer,
+             kk_image_aspects_to_plane(src, region->srcSubresource.aspectMask);
+          uint8_t dst_index =
+             kk_image_aspects_to_plane(dst, region->dstSubresource.aspectMask);
+-         if (!can_do_image_to_image_copy(src, src_index, dst, dst_index))
++         if (!can_do_image_to_image_copy(src, src_index, dst, dst_index,
++                                         region))
+             buffer_offset =
+                copy_through_buffer(cmd, src, src_index, dst, dst_index,
+                                    buf.buffer, buffer_offset, region);
+-- 
+2.54.0 (Apple Git-157)
+

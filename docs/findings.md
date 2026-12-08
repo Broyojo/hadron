@@ -4140,3 +4140,32 @@ so a begin and end pair inside one pass measures about 0, as Metal's own values 
 **Checked.** `dEQP-VK.query_pool.*` and `dEQP-VK.pipeline.*.timestamp.*` (19,204 cases): 18,384 pass
 and 820 skip with and without both patches. The CTS writes neither this many pools nor this many
 timestamps in an encoder.
+
+## A copy of one aspect of a depth/stencil image overwrote the other aspect (fixed, #108)
+
+vkd3d-proton's `test_copy_subresource_depth_stencil_batch` failed 11 checks on KosmicKrisp, with and
+without the shader cache. The values read back showed the cause: copying only the depth aspect of a
+`D32_FLOAT_S8X24` subresource also replaced the stencil under it with the source's stencil, and the
+other way round. vkd3d-proton merges a depth copy and a stencil copy with the same regions into one
+copy of both aspects, which is why only the copies that could not be merged failed.
+
+KosmicKrisp sent every copy between images of the same format and sample count to Metal's texture
+to texture copy, which has no options and takes every plane of a combined depth/stencil texture.
+**The fix (Mesa 0093)** sends a copy of one aspect of a single-sampled depth/stencil image through
+the buffer path instead, whose blit options (`DepthFromDepthStencil`, `StencilFromDepthStencil`)
+take only that aspect. Metal cannot copy a multisampled texture to a buffer, so a single-aspect copy
+of a multisampled depth/stencil image still copies both; no test covers it.
+
+**Checks.** The test passes (8,281 checks). The Vulkan CTS's 4,104 copy and blit cases on depth and
+stencil formats give the same results before and after (533 pass, the rest skip); none of them
+looks at the aspect that was not copied.
+
+**Not fixed: depth bias on `D24_UNORM_S8_UINT`.** `test_depth_bias_formats` fails its three D24
+cases with a bias of 1. Apple GPUs have no 24-bit depth format, so vkd3d-proton stores D24 as
+`D32_SFLOAT_S8_UINT`. Direct3D defines a bias unit on D24 as 2^-24, but a float depth buffer's unit
+is the float's precision at the primitive's depth, 2^-29 at the test's depth of 1/64. vkd3d-proton
+corrects this only through `VK_EXT_depth_bias_control`'s `FORCE_UNORM` representation, which
+KosmicKrisp does not offer: Metal's `setDepthBias` takes the format's own unit, and a constant
+2^-24 offset cannot be given to it for a float format. An offset added in the vertex shader would
+get the clamp and the clipping wrong. The difference only shows below a depth of 0.5 (from 0.5
+to 1 a float's unit is 2^-24 as well), where a D24 game's bias is weaker than on Windows.
