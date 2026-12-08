@@ -6,6 +6,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 unset HADRON_MEM_LIMIT_GB HADRON_SWAP_LIMIT_MB HADRON_DISK_MIN_GB
 checks=0
 disk=100000
+now=0
 check() {  # <footprint> <pressure> <swap growth> <stop: 0|1> <warning: 0|1>
     footprint=$1 pressure=$2 swap_growth=$3
     watchdog_decide
@@ -31,7 +32,18 @@ check 10878 2 2021 0 1
 check 20000 2 20000 0 1
 check 15000 1 0 0 1
 check 4400 1 4097 0 1
-check 4400 4 0 1 0
+# Critical pressure stops the game only once it has lasted 3 s; a moment of it
+# while a game loads (Subnautica 2's menu, 2026-12-07) warns and continues.
+now=100; check 11340 4 700 0 1
+now=101; check 11340 4 700 0 1
+now=102; check 11340 4 700 0 1
+now=103; check 11340 4 700 1 0
+now=104; check 11000 2 700 0 1
+now=105; check 11000 4 700 0 1
+now=106; check 11000 1 700 0 1
+now=107; check 11000 4 700 0 1
+now=110; check 11000 4 700 1 0
+now=111; check 4400 1 0 0 0
 disk=5000
 check 4400 1 0 0 0
 disk=1024
@@ -46,7 +58,9 @@ check 8192 1 2048 0 0
 check 8206 1 0 1 0
 check 4400 1 2049 1 0
 check 4400 2 0 0 1
-check 4400 4 0 1 0
+now=200; check 4400 4 0 0 1
+now=203; check 4400 4 0 1 0
+now=204; check 4400 1 0 0 0
 disk=5120
 check 4400 1 0 0 0
 disk=5119
