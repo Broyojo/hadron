@@ -1,0 +1,119 @@
+From 7e6498c7d28c273f816057663b47cae354b9030d Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 15:24:12 -0500
+Subject: [PATCH] kk: Keep sparse results whole when a null image check wraps
+ them
+
+kk_nir_lower_null_images puts each image access in an if that skips it
+for a null descriptor, and merges the result with zero in a phi. A
+sparse result is the value with the residency code in one more
+component, and the phi carried it out of the block whole: a five
+component value, which MSL has no type for and which nir_to_msl only
+handles as the result of the sparse access itself. The compiler hit its
+assertion; without assertions the shader failed to compile.
+vkd3d-proton's test_sparse_default_mapping and
+test_texture_feedback_instructions did this.
+
+Merge the value and the residency code in two phis and make each ALU
+use read its channels from them, as the custom border lowering does.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../vulkan/kk_nir_lower_null_images.c         | 73 +++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+index 81071ece1fd..74a16990779 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_null_images.c
+@@ -61,6 +61,74 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+    return nir_ieq_imm(b, resource_id, 0);
+ }
+ 
++static bool
++def_is_sparse(nir_instr *instr)
++{
++   if (instr->type == nir_instr_type_tex)
++      return nir_instr_as_tex(instr)->is_sparse;
++
++   return instr->type == nir_instr_type_intrinsic &&
++          nir_instr_as_intrinsic(instr)->intrinsic ==
++             nir_intrinsic_bindless_image_sparse_load;
++}
++
++static bool
++uses_are_alu(nir_def *def)
++{
++   nir_foreach_use_including_if(use, def) {
++      if (nir_src_is_if(use) ||
++          nir_src_use_instr(use)->type != nir_instr_type_alu)
++         return false;
++   }
++   return true;
++}
++
++/* A sparse result is its value and, in its last component, the residency
++ * code. MSL keeps the two apart and has no five-component vectors, so the
++ * result of a sparse access must not leave its block whole: merge the value
++ * and the code in two phis, and make each ALU use read its channels from them.
++ */
++static void
++lower_sparse(nir_builder *b, nir_instr *instr, nir_def *def, nir_def *is_null)
++{
++   unsigned value_comps = def->num_components - 1u;
++
++   nir_if *nif = nir_push_if(b, nir_inot(b, is_null));
++   nir_instr_remove(instr);
++   nir_builder_instr_insert(b, instr);
++   nir_def *value = nir_trim_vector(b, def, value_comps);
++   nir_def *code = nir_channel(b, def, value_comps);
++   nir_push_else(b, nif);
++   nir_def *zero_value = nir_imm_zero(b, value_comps, def->bit_size);
++   nir_def *zero_code = nir_imm_zero(b, 1, def->bit_size);
++   nir_pop_if(b, nif);
++
++   nir_def *value_phi = nir_if_phi(b, value, zero_value);
++   nir_def *code_phi = nir_if_phi(b, code, zero_code);
++
++   nir_foreach_use_safe(use, def) {
++      nir_instr *use_instr = nir_src_use_instr(use);
++      if (use_instr == nir_def_instr(value) || use_instr == nir_def_instr(code))
++         continue;
++
++      nir_alu_instr *alu = nir_instr_as_alu(use_instr);
++      nir_alu_src *src = container_of(use, nir_alu_src, src);
++      unsigned comps = nir_ssa_alu_instr_src_components(alu, src - alu->src);
++
++      b->cursor = nir_before_instr(&alu->instr);
++      nir_def *chans[NIR_MAX_VEC_COMPONENTS];
++      for (unsigned c = 0; c < comps; c++) {
++         unsigned swz = src->swizzle[c];
++         chans[c] = swz == value_comps ? code_phi
++                                       : nir_channel(b, value_phi, swz);
++      }
++
++      nir_src_rewrite(&src->src, nir_vec(b, chans, comps));
++      for (unsigned c = 0; c < NIR_MAX_VEC_COMPONENTS; c++)
++         src->swizzle[c] = c < comps ? c : 0;
++   }
++}
++
+ static bool
+ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+ {
+@@ -72,6 +140,11 @@ lower(nir_builder *b, nir_instr *instr, UNUSED void *data)
+    if (!is_null)
+       return false;
+ 
++   if (def && def_is_sparse(instr) && uses_are_alu(def)) {
++      lower_sparse(b, instr, def, is_null);
++      return true;
++   }
++
+    nir_def *zero = NULL;
+    nir_if *nif = nir_push_if(b, nir_inot(b, is_null));
+    nir_instr_remove(instr);
+-- 
+2.54.0 (Apple Git-157)
+
