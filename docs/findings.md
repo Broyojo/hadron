@@ -4169,3 +4169,26 @@ KosmicKrisp does not offer: Metal's `setDepthBias` takes the format's own unit, 
 2^-24 offset cannot be given to it for a float format. An offset added in the vertex shader would
 get the clamp and the clipping wrong. The difference only shows below a depth of 0.5 (from 0.5
 to 1 a float's unit is 2^-24 as well), where a D24 game's bias is weaker than on Windows.
+
+## Quad operations and derivatives in compute shaders paired the wrong threads (fixed, #110)
+
+Shader model 6.6 gives compute shaders whose thread group is a multiple of 2 in X and Y 2x2 quads
+taken from the thread's (x, y) in the group, for `QuadReadAcross*` and for derivatives. Unreal
+Engine 5 relies on this. In Vulkan it is `VK_KHR_compute_shader_derivatives` with
+`DerivativeGroupQuadsKHR`, which KosmicKrisp advertises; vkd3d-proton and dxil-spirv request it
+(checked in the dumped SPIR-V). vkd3d-proton's `test_shader_sm66_quad_op_semantics` and
+`test_shader_sm66_compute_derivatives` still failed 256 checks each: the neighbour "across Y"
+was the thread two places further along X, the linear layout.
+
+Metal assigns SIMD lanes in linear thread order, so KosmicKrisp has NIR remap the local invocation
+ID (`shuffle_local_ids_for_quad_derivatives`) so that each run of four lanes covers a 2x2 block.
+But KosmicKrisp reads the global invocation ID from Metal (`thread_position_in_grid`,
+`has_cs_global_id`), and NIR left that one alone. A shader that addresses its data by
+`SV_DispatchThreadID`, as these tests and most real shaders do, kept the linear layout while its
+quad operations followed lanes.
+
+**The fix (Mesa 0094)**, in NIR: when the shuffle applies, the global ID is built from the workgroup
+ID and the shuffled local ID. The two tests pass (556 and 823 checks). The Vulkan CTS's 1,042
+compute derivative and compute quad cases give the same results before and after (367 pass, the
+rest skip): they address their data by local ID. panvk is the one other driver that combines the
+shuffle with a hardware global ID, so it should have had the same bug; it was not tested.
