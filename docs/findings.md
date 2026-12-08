@@ -3963,3 +3963,15 @@ thing to fix; at 60 fps the step would take about two minutes.
 the pinned Mesa with this queue applied, gives the same results as without the cache, with it cold
 and warm: 10,281 pass, the same one failure. The run took 77 s cold and 67 s warm, and left a
 519 MB cache. The game's runs above used the same build.
+
+**A key that was too short (Mesa 0087).** With a cache in place, two pipelines with the same vertex
+shader and no fragment shader got the same key, and the second was given the first's. KosmicKrisp
+builds the whole Metal render pipeline, with its attachment formats, blend state and static
+depth/stencil state, into the vertex shader, but its state hash covered those only when a fragment
+shader was compiled. Depth-only draws that differ only in their depth or stencil writes therefore
+shared one pipeline. vkd3d-proton's tests found it: `test_dynamic_depth_stencil_write` (8 failures)
+and `test_depth_stencil_front_and_back` (5) failed with this cache and passed on 0.4.1's driver.
+The state hash now covers that state whenever the vertex stage is compiled. Both tests then pass,
+and the CTS list above still gives 10,281 passes and the same one failure, cold and warm.
+`test_copy_subresource_depth_stencil_batch` (11 failures) and `test_depth_bias_formats` (3) fail
+the same way with and without the cache and are separate bugs.
