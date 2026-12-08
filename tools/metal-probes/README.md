@@ -9,6 +9,10 @@ checked on M2 Pro and M4 instead of assumed. Build one with
 - `resolve-storage.m`: what a command buffer keeps of `resolveCounterHeap` (a pass of its own, about
   48 KiB in two pieces per call, kept by the command buffer object for its next use) and whether a
   command allocator needs `reset` to give memory back (no: it levels off with what is in flight)
+- `counter-heap-limit.m`: how many timestamp counter heaps a process may create (32, of at most 4096
+  entries each)
+- `timestamp-granularity.m`: timestamps in one compute encoder: relaxed ones fill only the first four
+  entries, with one value, and leave the rest 0; precise ones after dispatches are all filled
 - `sparse.m`, `heap.m`, `ptr.m`: placement sparse buffers, heaps and mapping updates
 - `tiles.m`, `tail.m`, `view.m`: sparse texture tile shapes, mip tails, residency through views
 - `tb.m`, `tb2.m`, `tb3.m`: texel-buffer views of sparse buffers

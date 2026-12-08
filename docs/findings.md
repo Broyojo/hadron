@@ -4077,3 +4077,66 @@ with and without 0089: 67,004 Metal regions and 7.46 GB against 25,034 and 5.50 
 from compute and render encoders, which take the same storage. 2.9 to 6 GB of small `malloc`
 blocks remain too: about 1 GB is KosmicKrisp's shaders (deserialized, packed sources, precompiled
 NIR), 0.9 GB Metal heaps behind the game's device memory, 0.4 GB the driver's command data.
+
+## Timestamp pools past the 32nd failed, and timestamps after the fourth in an encoder read 0 (fixed, #105)
+
+Both turned up while timing Subnautica 2's compute work per dispatch with a measurement-only build
+that made 32 counter heaps of its own: the game then stopped two seconds in with "Out of video
+memory trying to allocate a rendering resource", because its own timestamp query pool could not get
+a heap.
+
+**32 counter heaps per process** (`tools/metal-probes/counter-heap-limit.m`, M4, macOS 27.2.1).
+Metal creates 32 timestamp counter heaps of any size up to 4,096 entries and refuses the 33rd with
+"Cannot create heap; there are too many heaps already allocated in this process or on the system";
+16,384 entries are refused as too large. KosmicKrisp gave every timestamp query pool heaps of its
+own, so the 33rd pool failed with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, and vkd3d-proton makes a pool for
+each D3D12 timestamp query heap. Whether heaps in other processes count against the limit, as the
+message allows, is not tested yet.
+
+**Fix (Mesa 0090).** The device keeps up to 32 heaps of 4,096 entries, created when first needed,
+and hands pools chunks of 64 entries; a destroyed pool's chunks go to later pools. A resolve always
+reads an entry the same command buffer wrote just before, so nothing leaks between pools. Creating a
+pool still fails once 131,072 timestamps are held by live pools.
+
+**Relaxed timestamps in a compute encoder** (`tools/metal-probes/timestamp-granularity.m`). Seventy
+timestamps written into one compute encoder, each after a dispatch, come back with relaxed
+granularity as one value in the first four entries and 0 in the other 66; with precise granularity
+as 70 increasing values. After `fillBuffer` instead of a dispatch both granularities give the four
+and the zeros; with one encoder per timestamp, neither gives zeros. The header says only that relaxed
+timestamps may be grouped for a pass. A timestamp query must not read 0, and KosmicKrisp wrote
+compute timestamps relaxed, so in our test (`tests/mac/vk-many-timestamp-pools.c`, 100 pools of 70
+queries written in one command buffer) 6,996 of 7,000 read 0, in the shipping build too. The review below found why.
+
+**Independent review** (a fresh agent given the probe, not this conclusion; its variants are in
+`~/hadron-probes/review-ts/` on the mini). Metal API and shader validation report nothing, and the
+command buffer reports no error. The entries past the fourth are not written at all: filled with
+precise timestamps first, they keep the old values after a relaxed run. The limit is four writes per
+encoder, counted in the order written and across all heaps (two heaps alternated in one encoder:
+two of 16 entries each), the same in render encoders after draws. Precise timestamps are written
+only when a dispatch comes before each one: after fills, copies or draws they leave the same zeros,
+and with no work since the previous timestamp the entry is 0. Timestamps written on the command
+buffer, and one encoder per timestamp, have no zeros. The header promises only grouping for relaxed
+and "the most detail" for precise, so this is most likely a Metal bug, undocumented at best; it has
+not been reported to Apple yet.
+
+**Fix (Mesa 0091).** Compute timestamps are written with precise granularity. KosmicKrisp already
+puts a small dispatch before each one, which precise timestamps need. The test passes; what precise
+timestamps cost in a game that writes many has not been measured.
+
+**Timestamps in render passes (Mesa 0092).** In a render encoder Metal behaves the same way: after
+draws it fills at most four entries, all with one value for the pass, and with no draw before them
+none; nothing orders them after earlier encoders either. KosmicKrisp wrote one timestamp per render
+stage and heap and reused it, so such queries read 0 or decreased. Now every timestamp written while
+a render encoder is open resolves from one entry, written with the command buffer's
+`writeTimestampIntoHeap` right after the encoder ends; Vulkan allows a timestamp to be taken at any
+later point at which its stage has completed. A probe wrote 64 command-buffer timestamps around
+compute work in each of 2,000 command buffers: none 0, none decreasing.
+`tests/mac/vk-render-timestamps.c` (111 timestamps, 108 in four render passes: before draws, no
+draw, 70 after draws, multiview, a copy of the results) failed before (two zeros, nine decreases)
+and passes. Cost: one command-buffer timestamp per render encoder with timestamp queries, and a
+resolve of its own for each query that shares the entry; all timestamps in a pass read its end,
+so a begin and end pair inside one pass measures about 0, as Metal's own values did.
+
+**Checked.** `dEQP-VK.query_pool.*` and `dEQP-VK.pipeline.*.timestamp.*` (19,204 cases): 18,384 pass
+and 820 skip with and without both patches. The CTS writes neither this many pools nor this many
+timestamps in an encoder.

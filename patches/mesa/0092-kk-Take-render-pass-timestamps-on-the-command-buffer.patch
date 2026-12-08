@@ -1,0 +1,308 @@
+From 118b22c25efe85b172fcdb599fb552f2d37a8347 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 7 Dec 2026 18:09:30 -0500
+Subject: [PATCH] kk: Take render pass timestamps on the command buffer
+
+A timestamp written into a Metal render encoder is unreliable. On M4
+with macOS 27 entries after the fourth in an encoder, and entries with
+no draw before them, are never written and read back as 0; the entries
+that are written after draws all hold one value for the pass; and
+nothing orders them after the work of earlier encoders, so a timestamp
+in a later pass could read lower than one in an earlier pass.
+
+Instead, every timestamp written while a render encoder is open now
+resolves from one counter heap entry, the one of the first such query,
+and that entry is written with the command buffer's
+writeTimestampIntoHeap right after the encoder ends. Metal takes that
+timestamp once all work before it in the command buffer has completed,
+which satisfies any stage the queries name; the spec allows a
+timestamp to be written at any later point where the stage has
+completed.
+
+Cost: one command-buffer timestamp per render encoder that has
+timestamp queries (about 65 KiB of command allocator memory each in a
+probe), and the queries that share the entry each need a resolve of
+their own (about 48 KiB each) instead of being resolved as one range.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/kosmickrisp/bridge/mtl_command_buffer.h   |  3 +
+ src/kosmickrisp/bridge/mtl_command_buffer.m   | 13 +++
+ .../bridge/stubs/mtl_command_buffer.c         |  6 ++
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c        | 13 ++-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h        | 16 ++--
+ src/kosmickrisp/vulkan/kk_query_pool.c        | 95 ++++---------------
+ 6 files changed, 53 insertions(+), 93 deletions(-)
+
+diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.h b/src/kosmickrisp/bridge/mtl_command_buffer.h
+index 20f4517e312..d89f733aab0 100644
+--- a/src/kosmickrisp/bridge/mtl_command_buffer.h
++++ b/src/kosmickrisp/bridge/mtl_command_buffer.h
+@@ -22,6 +22,9 @@ void mtl_command_resolve_counter_heap(mtl_command_buffer *command_buffer,
+                                       uint32_t first_index, uint32_t count,
+                                       uint64_t dst_addr);
+ 
++void mtl_command_write_timestamp(mtl_command_buffer *command_buffer,
++                                 mtl_counter_heap *heap, uint32_t index);
++
+ void mtl_command_buffer_set_label(mtl_command_buffer *cb, const char *label);
+ 
+ void mtl_command_buffer_push_debug_group(mtl_command_buffer *command_buffer,
+diff --git a/src/kosmickrisp/bridge/mtl_command_buffer.m b/src/kosmickrisp/bridge/mtl_command_buffer.m
+index b47dfcca865..e859ce92839 100644
+--- a/src/kosmickrisp/bridge/mtl_command_buffer.m
++++ b/src/kosmickrisp/bridge/mtl_command_buffer.m
+@@ -60,6 +60,19 @@
+    }
+ }
+ 
++/* Metal takes the timestamp once the work encoded before it in the command
++ * buffer has completed. */
++void
++mtl_command_write_timestamp(mtl_command_buffer *command_buffer,
++                            mtl_counter_heap *heap, uint32_t index)
++{
++   @autoreleasepool {
++      id<MTL4CommandBuffer> cmd_buf = (id<MTL4CommandBuffer>)command_buffer;
++      id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
++      [cmd_buf writeTimestampIntoHeap:h atIndex:index];
++   }
++}
++
+ void
+ mtl_command_buffer_set_label(mtl_command_buffer *command_buffer,
+                              const char *label)
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
+index 56f01e73ef9..d0ee0aa4865 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_command_buffer.c
+@@ -29,6 +29,12 @@ mtl_command_resolve_counter_heap(mtl_command_buffer *command_buffer,
+ {
+ }
+ 
++void
++mtl_command_write_timestamp(mtl_command_buffer *command_buffer,
++                            mtl_counter_heap *heap, uint32_t index)
++{
++}
++
+ void
+ mtl_command_buffer_set_label(mtl_command_buffer *command_buffer,
+                              const char *label)
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index a6e1d42bd4c..b19d47ef29a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -63,7 +63,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->post_render_writes);
+    util_dynarray_clear(&cmd->post_render_stats);
+    util_dynarray_clear(&cmd->ts_resolves);
+-   util_dynarray_clear(&cmd->ts_stage_map);
++   cmd->ts_render.heap = NULL;
+    cmd->ts_written = false;
+ }
+ 
+@@ -138,7 +138,6 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    util_dynarray_fini(&cmd->post_render_writes);
+    util_dynarray_fini(&cmd->post_render_stats);
+    util_dynarray_fini(&cmd->ts_resolves);
+-   util_dynarray_fini(&cmd->ts_stage_map);
+ 
+    vk_free(&pool->vk.alloc, cmd);
+ }
+@@ -169,7 +168,6 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+       goto alloc_fail;
+ 
+    cmd->ts_resolves = UTIL_DYNARRAY_INIT;
+-   cmd->ts_stage_map = UTIL_DYNARRAY_INIT;
+    cmd->post_render_writes = UTIL_DYNARRAY_INIT;
+    cmd->post_render_stats = UTIL_DYNARRAY_INIT;
+ 
+@@ -714,8 +712,13 @@ cs_end(struct kk_cmd_buffer *cmd)
+       end_encoder(cmd, cmd->metal.render);
+       cmd->metal.render = NULL;
+ 
+-      /* The stage map is only valid for the current render encoder */
+-      util_dynarray_clear(&cmd->ts_stage_map);
++      /* After everything before it in the command buffer has completed, take
++       * the timestamp that the encoder's timestamp queries resolve from. */
++      if (cmd->ts_render.heap) {
++         mtl_command_write_timestamp(cmd->metal.cmd_buf, cmd->ts_render.heap,
++                                     cmd->ts_render.index);
++         cmd->ts_render.heap = NULL;
++      }
+       flush_post_render_writes(cmd);
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 79996152de6..61ddab8790a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -291,12 +291,6 @@ struct kk_ts_resolve {
+    uint64_t dst_addr;
+ };
+ 
+-struct kk_ts_stage_entry {
+-   mtl_counter_heap *heap;
+-   enum mtl_render_stages stage;
+-   uint32_t index;
+-};
+-
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+@@ -312,9 +306,13 @@ struct kk_cmd_buffer {
+    /* The current encoder wrote a timestamp: when it ends, it must keep later
+     * blit work, where the resolves run, after itself. */
+    bool ts_written;
+-   /* Timestamps already sampled by the current render encoder. (struct
+-    * kk_ts_stage_entry). */
+-   struct util_dynarray ts_stage_map;
++   /* The counter-heap entry that every timestamp written in the current
++    * render encoder resolves from, or heap NULL if none was written. It is
++    * written on the command buffer when the encoder ends. */
++   struct {
++      mtl_counter_heap *heap;
++      uint32_t index;
++   } ts_render;
+    /* Deferred writes due to being mid render encoder */
+    struct util_dynarray post_render_writes;
+    struct util_dynarray post_render_stats;
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 335656895dd..d962edb6e61 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -457,61 +457,6 @@ kk_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+                             MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+ }
+ 
+-typedef struct {
+-   VkPipelineStageFlags2 vk_flags;
+-   enum mtl_render_stages stage;
+-} StageMapping;
+-
+-/* This table is sorted in reverse pipeline order so that we pick the latest
+- * metal stage if given a mask of more than one vulkan stage */
+-static const StageMapping stage_lut[] = {
+-   {VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+-       VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT |
+-       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT |
+-       VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+-    MTL_RENDER_STAGE_TILE},
+-
+-   {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+-       VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+-       VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+-    MTL_RENDER_STAGE_FRAGMENT},
+-
+-   {VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT, MTL_RENDER_STAGE_MESH},
+-
+-   {VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT, MTL_RENDER_STAGE_OBJECT},
+-
+-   {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+-       VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT |
+-       VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+-       VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
+-       VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT |
+-       VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+-       VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+-       VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT |
+-       VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |
+-       VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+-    MTL_RENDER_STAGE_VERTEX},
+-};
+-
+-static enum mtl_render_stages
+-kk_pipeline_stages_to_mtl_render_stage(VkPipelineStageFlags2 vk_flags)
+-{
+-   /* `stage` is a first synchronization scope, where TOP_OF_PIPE and NONE both
+-    * mean no stage of execution. */
+-   if (vk_flags == VK_PIPELINE_STAGE_2_NONE)
+-      return MTL_RENDER_STAGE_VERTEX;
+-
+-   for (size_t i = 0; i < ARRAY_SIZE(stage_lut); ++i) {
+-      if (vk_flags & stage_lut[i].vk_flags) {
+-         return stage_lut[i].stage;
+-      }
+-   }
+-
+-   /* There are currently no restrictions on non-renderpass stages being passed
+-    * to vkCmdWriteTimestamp*() in a renderpass, map them to the last stage */
+-   return MTL_RENDER_STAGE_TILE;
+-}
+-
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+                       VkPipelineStageFlags2 stage, VkQueryPool queryPool,
+@@ -533,8 +478,6 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+ 
+    assert(pool->ts.chunks);
+    uint32_t count = kk_mv_query_count(cmd);
+-   enum mtl_render_stages mtl_stage =
+-      kk_pipeline_stages_to_mtl_render_stage(stage);
+ 
+    const struct kk_ts_chunk *chunk =
+       &pool->ts.chunks[query / KK_TS_CHUNK_ENTRIES];
+@@ -542,27 +485,21 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+    uint32_t heap_index = chunk->base + query % KK_TS_CHUNK_ENTRIES;
+ 
+    if (cmd->metal.render) {
+-      /* If we've already issued a timestamp write for a render stage, reuse it
+-       * because reissuing might return a 0 timestamp
+-       */
+-      bool reused = false;
+-      util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
+-                            entry) {
+-         if (entry->stage == mtl_stage && entry->heap == heap) {
+-            heap_index = entry->index;
+-            reused = true;
+-            break;
+-         }
+-      }
+-
+-      if (!reused) {
+-         struct kk_ts_stage_entry entry = {.heap = heap,
+-                                           .stage = mtl_stage,
+-                                           .index = heap_index};
+-         util_dynarray_append(&cmd->ts_stage_map, entry);
+-
+-         mtl_render_write_timestamp(cmd->metal.render, mtl_stage, heap,
+-                                    heap_index);
++      /* Timestamps written into a render encoder are not usable: on M4 with
++       * macOS 27 Metal leaves entries unwritten (0) after the first four in
++       * an encoder and when no draw came before them, the ones it writes
++       * after draws all hold one value for the pass, and nothing orders them
++       * after the work of earlier encoders. So every timestamp of the encoder
++       * resolves from one entry, which cs_end writes on the command buffer
++       * after the encoder, once all work recorded before it has completed.
++       * Vulkan allows this: a timestamp may be written at any later point at
++       * which the stage has completed. */
++      if (!cmd->ts_render.heap) {
++         cmd->ts_render.heap = heap;
++         cmd->ts_render.index = heap_index;
++      } else {
++         heap = cmd->ts_render.heap;
++         heap_index = cmd->ts_render.index;
+       }
+    } else {
+       /* compute encoder active or nothing active. If the latter, the write will
+@@ -575,6 +512,7 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+                       (uint32_t)LIBKK_QUERY_UNAVAILABLE);
+ 
+       mtl_compute_write_timestamp(cmd->metal.compute, heap, heap_index);
++      cmd->ts_written = true;
+    }
+ 
+    /* Resolve the Metal timestamp value to all multiview query indices so that
+@@ -587,7 +525,6 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+       };
+       util_dynarray_append(&cmd->ts_resolves, resolve);
+    }
+-   cmd->ts_written = true;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+-- 
+2.54.0 (Apple Git-157)
+
