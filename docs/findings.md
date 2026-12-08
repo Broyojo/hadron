@@ -4215,3 +4215,25 @@ end: the view of 2^27 elements, Direct3D's minimum, reads right; the views of 2^
 elements, which the test notes AMD and NVIDIA support beyond that minimum, read zeros past
 Metal's width. The CTS's 22,999 texel buffer and buffer view cases give the same results before
 and after (12,762 pass).
+
+## Sparse reads through a possibly null descriptor broke the shader compiler (fixed, #112)
+
+vkd3d-proton's `test_sparse_default_mapping` and both `test_texture_feedback_instructions` tests
+ended in an assertion in KosmicKrisp's MSL backend, `num_components <= 4 || sparse` in
+`alu_src_to_msl`. Without assertions (the release build) the same shaders fail to compile and
+the pipeline is not created. Sparse reads with residency feedback are what virtual texturing
+does, Unreal Engine 5's included.
+
+The compute NIR printed up to the assertion (`NIR_DEBUG=print_cs`) shows the cause.
+`kk_nir_lower_null_images`, which makes an access through a null descriptor read zero, puts each
+image access in an `if` and merges its result with zero in a phi. A sparse result is the value
+and the residency code in one more component; the phi carried all five components out of the
+block, and MSL has no five-component type. The backend handles sparse results only as the
+direct result of the sparse access, where it keeps the code in a separate variable.
+
+**The fix (Mesa 0096)**: for a sparse access whose uses are all ALU, the pass merges the value
+and the code in two phis and rewrites each use to read its channels from them, as KosmicKrisp's
+custom border lowering already does. The three tests pass (36, 394 and 393 checks) with
+assertions on. The CTS's 115,921 sparse resource and robustness cases give the same results:
+every case that differed between the runs was run three more times with each driver, and the
+same 15 never pass with either; the rest pass or fail by chance with both.
