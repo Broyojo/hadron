@@ -1,0 +1,349 @@
+From 218b71b053bbbeeda0710001f553a743540e6b2d Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 7 Dec 2026 20:39:10 -0500
+Subject: [PATCH] ARM64EC: Switch FPCR to the x86 mode only where translated
+ code needs it
+
+FEX runs translated code with FPCR.AH and FPCR.NEP set (FEAT_AFP) and clears
+them for native code. It wrote FPCR on every exit to ARM64EC code and every
+entry back, and around every call to a fallback handler. On an Apple M4 a
+write that changes FPCR costs about 8 ns and a read about 0.2 ns, so a call
+from x64 code into a Wine DLL spent most of its time in those two writes, and
+each x87 operation (a softfloat call) in two more.
+
+The entry from native code no longer sets the mode. Each entry point of a
+multiblock that has an op which may emit a floating-point instruction or touch
+FPCR sets it, reading FPCR and branching over the write when it is already
+set; branches inside the multiblock skip that. The exit to native code clears
+the mode only when it is set. Code that does no floating point between native
+calls never writes FPCR. The bits written are the same as before.
+
+The x87 fallback handlers are integer softfloat (checked by disassembling the
+built handlers and what they call), so their calls leave FPCR as it is.
+
+Blocks cached on disk by older builds expect the mode on entry, so the
+downstream cache version goes up.
+---
+ .../Core/ArchHelpers/Arm64Emitter.cpp         |  4 +-
+ .../Interface/Core/ArchHelpers/Arm64Emitter.h |  7 +++
+ FEXCore/Source/Interface/Core/DiskCache.h     |  3 +-
+ .../Interface/Core/Dispatcher/Dispatcher.cpp  | 11 +++-
+ .../Interface/Core/Dispatcher/Dispatcher.h    |  2 +
+ .../Fallbacks/InterpreterFallbacks.cpp        | 43 ++++++++++++-
+ .../Core/Interpreter/InterpreterOps.h         |  2 +-
+ FEXCore/Source/Interface/Core/JIT/JIT.cpp     | 61 +++++++++++++++++++
+ FEXCore/Source/Interface/Core/JIT/JITClass.h  |  9 +++
+ Source/Windows/ARM64EC/Module.S               |  4 ++
+ 10 files changed, 139 insertions(+), 7 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+index 12b81445da..28467829bf 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.cpp
+@@ -636,7 +636,7 @@ void Arm64Emitter::PopCalleeSavedRegisters() {
+ 
+ void Arm64Emitter::FillSpecialRegs(ARMEmitter::Register TmpReg, ARMEmitter::Register TmpReg2, const FillSpecialRegsOptions& Options) {
+ #ifndef VIXL_SIMULATOR
+-  if (EmitterCTX->HostFeatures.SupportsAFP) {
++  if (EmitterCTX->HostFeatures.SupportsAFP && Options.SetAFP && !KeepFPCRMode) {
+     // Enable AFP features when filling JIT state.
+     mrs(TmpReg, ARMEmitter::SystemRegister::FPCR);
+ 
+@@ -680,7 +680,7 @@ void Arm64Emitter::FillSpecialRegs(ARMEmitter::Register TmpReg, ARMEmitter::Regi
+ 
+ void Arm64Emitter::SpillStaticRegs(ARMEmitter::Register TmpReg, SpillStaticRegOptions Options) {
+ #ifndef VIXL_SIMULATOR
+-  if (EmitterCTX->HostFeatures.SupportsAFP) {
++  if (EmitterCTX->HostFeatures.SupportsAFP && !KeepFPCRMode) {
+     // Disable AFP features when spilling registers.
+     //
+     // Disable FPCR.NEP and FPCR.AH and FPCR.FIZ
+diff --git a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+index 5ad6e7b195..9211f4ac40 100644
+--- a/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
++++ b/FEXCore/Source/Interface/Core/ArchHelpers/Arm64Emitter.h
+@@ -131,6 +131,10 @@ protected:
+ 
+   bool SupportCodeRelocations;
+ 
++  // While set, SpillStaticRegs and FillStaticRegs leave FPCR alone: for calls into code that
++  // executes no floating-point instruction whose result depends on FPCR.AH, FPCR.NEP or FPCR.FIZ.
++  bool KeepFPCRMode {};
++
+   struct FillSpecialRegsOptions {
+     // Whether or not to set the FPCR.FIZ (flush inputs to zero) bit in the FPCR to
+     // the current value of the emulated MXCSR.DAZ bit.
+@@ -142,6 +146,9 @@ protected:
+     // with certain canned values that accelerate some operations. Will (obviously)
+     // not load predicates, even if set to true, on host systems that do not support SVE.
+     bool SetPredRegs {};
++
++    // Whether to set FPCR.AH and FPCR.NEP (and FIZ, with SetFIZ).
++    bool SetAFP {true};
+   };
+   void FillSpecialRegs(ARMEmitter::Register TmpReg, ARMEmitter::Register TmpReg2, const FillSpecialRegsOptions& Options);
+ 
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index bbd5faa3f5..63f8570c82 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -254,7 +254,8 @@ namespace DiskCache {
+   // codegen, and so FormatVersion, stays the same. It is hashed into the bucket next to
+   // FormatVersion, so the buckets written with it differ from an upstream build's.
+   // 1: blocks compiled from half-written code could be cached (write-protect before decoding).
+-  static constexpr uint16_t DownstreamVersion = 1;
++  // 2: ARM64EC JIT code sets FPCR.AH and FPCR.NEP itself; older blocks expect them set on entry.
++  static constexpr uint16_t DownstreamVersion = 2;
+ 
+   static constexpr uint32_t LOOKUP_KEY_MAX_BUCKET_DEPTH = 500;
+ 
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 5722b8c018..7edec930a4 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -121,7 +121,8 @@ void Dispatcher::EmitDispatcher() {
+ 
+   ldr(REG_CALLRET_SP, STATE_PTR(CpuStateFrame, State.callret_sp));
+ 
+-  FillSpecialRegs(TMP1, TMP2, {.SetFIZ = false, .SetPredRegs = true});
++  // FPCR.AH and FPCR.NEP are set by the JIT code that needs them (Arm64JITCore::EmitEnsureAFPMode).
++  FillSpecialRegs(TMP1, TMP2, {.SetFIZ = false, .SetPredRegs = true, .SetAFP = false});
+ 
+   // As ARM64EC uses this as an entrypoint for both guest calls and host returns, opportunistically try to return
+   // using the call-ret stack to avoid unbalancing it. An empty entry's guest address is 0, so never for a target of 0.
+@@ -647,6 +648,12 @@ void Dispatcher::EmitDispatcher() {
+     for (auto ABI : ABIS) {
+       ABIPointers[ABI] = GenerateABICall(ABI);
+     }
++
++    KeepFPCRMode = true;
++    for (auto ABI : ABIS) {
++      ABIPointersKeepFPCR[ABI] = GenerateABICall(ABI);
++    }
++    KeepFPCRMode = false;
+   }
+ 
+   (void)Bind(&l_CTX);
+@@ -2703,7 +2710,7 @@ void Dispatcher::InitThreadPointers(FEXCore::Core::InternalThreadState* Thread)
+     Ptrs.F64FPREM1Handler = F64FPREM1HandlerAddress;
+ 
+     // Fill in the fallback handlers
+-    InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0]);
++    InterpreterOps::FillFallbackIndexPointers(Ptrs.FallbackHandlerPointers, &ABIPointers[0], &ABIPointersKeepFPCR[0]);
+   }
+ }
+ 
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+index 6f460fc424..f781a3b85c 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.h
+@@ -93,6 +93,8 @@ private:
+ 
+   uint64_t PauseReturnInstruction {};
+   std::array<uint64_t, FallbackABI::FABI_UNKNOWN> ABIPointers {};
++  // The same calls, leaving FPCR as it is around the handler (see Arm64Emitter::KeepFPCRMode).
++  std::array<uint64_t, FallbackABI::FABI_UNKNOWN> ABIPointersKeepFPCR {};
+   /**  @} */
+ 
+   uint64_t Start {};
+diff --git a/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp b/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp
+index f203ba9283..ffa80ea8de 100644
+--- a/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp
++++ b/FEXCore/Source/Interface/Core/Interpreter/Fallbacks/InterpreterFallbacks.cpp
+@@ -10,7 +10,7 @@
+ 
+ namespace FEXCore::CPU {
+ 
+-void InterpreterOps::FillFallbackIndexPointers(Core::FallbackABIInfo* Info, uint64_t* ABIHandlers) {
++void InterpreterOps::FillFallbackIndexPointers(Core::FallbackABIInfo* Info, uint64_t* ABIHandlers, uint64_t* KeepFPCRABIHandlers) {
+   Info[Core::OPINDEX_F80CVTTO_4] = {ABIHandlers[FABI_F80_I16_F32_PTR],
+                                     reinterpret_cast<uint64_t>(&FEXCore::CPU::OpHandlers<IR::OP_F80CVTTO>::handle4)};
+   Info[Core::OPINDEX_F80CVTTO_8] = {ABIHandlers[FABI_F80_I16_F64_PTR],
+@@ -105,6 +105,47 @@ void InterpreterOps::FillFallbackIndexPointers(Core::FallbackABIInfo* Info, uint
+                                     reinterpret_cast<uint64_t>(&FEXCore::CPU::OpHandlers<IR::OP_VPCMPESTRX>::handle)};
+   Info[Core::OPINDEX_VPCMPISTRX] = {ABIHandlers[FABI_I32_V128_V128_I16],
+                                     reinterpret_cast<uint64_t>(&FEXCore::CPU::OpHandlers<IR::OP_VPCMPISTRX>::handle)};
++
++  // Handlers that execute no floating-point instruction whose result depends on FPCR.AH, FPCR.NEP
++  // or FPCR.FIZ, so the call needs no FPCR writes around it: the x87 ones, which are integer
++  // softfloat (extF80, and f128 for the transcendentals). Checked by disassembling the built
++  // handlers and everything they call; recheck when changing them. The F64 (reduced precision)
++  // handlers call libm and keep the FPCR switch.
++  const std::pair<Core::FallbackHandlerIndex, FallbackABI> FPCRAgnostic[] = {
++    {Core::OPINDEX_F80CVT_4, FABI_F32_I16_F80_PTR},
++    {Core::OPINDEX_F80CVT_8, FABI_F64_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_2, FABI_I16_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_4, FABI_I32_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_8, FABI_I64_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_TRUNC2, FABI_I16_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_TRUNC4, FABI_I32_I16_F80_PTR},
++    {Core::OPINDEX_F80CVTINT_TRUNC8, FABI_I64_I16_F80_PTR},
++    {Core::OPINDEX_F80CMP, FABI_I64_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80ROUND, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80F2XM1, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80TAN, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80SQRT, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80SIN, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80COS, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80SINCOS, FABI_F80x2_I16_F80_PTR},
++    {Core::OPINDEX_F80XTRACT_EXP, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80XTRACT_SIG, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80BCDSTORE, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80BCDLOAD, FABI_F80_I16_F80_PTR},
++    {Core::OPINDEX_F80ADD, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80SUB, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80MUL, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80DIV, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80FYL2X, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80FYL2XP1, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80ATAN, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80FPREM1, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80FPREM, FABI_F80_I16_F80_F80_PTR},
++    {Core::OPINDEX_F80SCALE, FABI_F80_I16_F80_F80_PTR},
++  };
++  for (auto [Index, ABI] : FPCRAgnostic) {
++    Info[Index].ABIHandler = KeepFPCRABIHandlers[ABI];
++  }
+ }
+ 
+ bool InterpreterOps::GetFallbackHandler(const IR::IROp_Header* IROp, FallbackInfo* Info) {
+diff --git a/FEXCore/Source/Interface/Core/Interpreter/InterpreterOps.h b/FEXCore/Source/Interface/Core/Interpreter/InterpreterOps.h
+index 66ea1658a7..0ec72d4386 100644
+--- a/FEXCore/Source/Interface/Core/Interpreter/InterpreterOps.h
++++ b/FEXCore/Source/Interface/Core/Interpreter/InterpreterOps.h
+@@ -40,7 +40,7 @@ struct FallbackInfo {
+ 
+ class InterpreterOps {
+ public:
+-  static void FillFallbackIndexPointers(Core::FallbackABIInfo* Info, uint64_t* ABIHandlers);
++  static void FillFallbackIndexPointers(Core::FallbackABIInfo* Info, uint64_t* ABIHandlers, uint64_t* KeepFPCRABIHandlers);
+   static bool GetFallbackHandler(const IR::IROp_Header* IROp, FallbackInfo* Info);
+ };
+ } // namespace FEXCore::CPU
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 22a63302bc..955eb56caf 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -89,6 +89,46 @@ static void PrintVectorValue(uint64_t Value, uint64_t ValueUpper) {
+ 
+ namespace FEXCore::CPU {
+ 
++#ifdef ARCHITECTURE_arm64ec
++bool Arm64JITCore::OpRequiresAFPMode(IR::IROps Op) {
++  // Conservative: every op that may emit a floating-point data-processing instruction, whose result
++  // FPCR.AH, FPCR.NEP and FPCR.FIZ change, or that reads or writes FPCR (the rounding mode ops save
++  // and restore the whole register, so they must see the mode they restore). Ops that only move,
++  // load, store or do integer arithmetic on vector registers do not depend on the mode.
++  static const auto Table = [] {
++    std::array<bool, IR::IROps::OP_LAST + 1> T {};
++    for (size_t i = 0; i < IR::IROps::OP_LAST; ++i) {
++      const auto Name = IR::GetName(static_cast<IR::IROps>(i));
++      const auto Starts = [&](std::string_view Prefix) {
++        return Name.starts_with(Prefix);
++      };
++      T[i] = Starts("VF") || Starts("Float") || Starts("Vector_") || Starts("VSToF") || Starts("VBFCVT") || Starts("FCmp") ||
++             Starts("F64") || Starts("F80") || Name.ends_with("RoundingMode") || Starts("VPCMP");
++    }
++    // The x87 stack ops are lowered to F80 ops and moves; keep them on the safe side anyway.
++    for (auto Op : {IR::OP_SYNCSTACKTOSLOW, IR::OP_STACKFORCESLOW, IR::OP_INITSTACK, IR::OP_INCSTACKTOP, IR::OP_DECSTACKTOP,
++                    IR::OP_INVALIDATESTACK, IR::OP_PUSHSTACK, IR::OP_COPYPUSHSTACK, IR::OP_STORESTACKMEM, IR::OP_STORESTACKTOSTACK,
++                    IR::OP_POPSTACKDESTROY, IR::OP_READSTACKVALUE, IR::OP_STACKVALIDTAG}) {
++      T[Op] = true;
++    }
++    return T;
++  }();
++  return Table[Op];
++}
++
++void Arm64JITCore::EmitEnsureAFPMode() {
++  // FPCR reads are cheap; writes are not (they wait for in-flight floating-point work). Only write
++  // when entered from native code. Same bits as FillSpecialRegs sets on entry from ARM64EC code:
++  // NEP and AH, with FIZ kept as it is.
++  ARMEmitter::ForwardLabel Done;
++  mrs(TMP1, ARMEmitter::SystemRegister::FPCR);
++  (void)tbnz(TMP1, 1, &Done);
++  orr(ARMEmitter::Size::i64Bit, TMP1, TMP1, (1U << 2) | (1U << 1));
++  msr(ARMEmitter::SystemRegister::FPCR, TMP1);
++  (void)Bind(&Done);
++}
++#endif
++
+ void Arm64JITCore::Op_Unhandled(const IR::IROp_Header* IROp, IR::Ref Node) {
+   FallbackInfo Info;
+   if (!InterpreterOps::GetFallbackHandler(IROp, &Info)) {
+@@ -956,6 +996,20 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+   PendingTargetLabel = nullptr;
+   PendingCallReturnTargetLabel = nullptr;
+ 
++#ifdef ARCHITECTURE_arm64ec
++  // Code entered from native code runs with FPCR.AH and FPCR.NEP clear. If any op in this
++  // multiblock depends on them, every entry point sets them; otherwise none does, and native code
++  // called from here finds them still clear.
++  AFPModeKnown = false;
++  if (HostSupportsAFP) {
++    for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
++      for (auto [CodeNode, IROp] : IR->GetCode(BlockNode)) {
++        AFPModeKnown |= OpRequiresAFPMode(IROp->Op);
++      }
++    }
++  }
++#endif
++
+   for (auto [BlockNode, BlockHeader] : IR->GetBlocks()) {
+     auto BlockIROp = BlockHeader->CW<FEXCore::IR::IROp_CodeBlock>();
+ #if defined(ASSERTIONS_ENABLED) && ASSERTIONS_ENABLED
+@@ -994,6 +1048,13 @@ CPUBackend::CompiledCode Arm64JITCore::EmitJITCode(uint64_t Entry, uint64_t Size
+         DebugData->GuestOpcodes.push_back({BlockIROp->GuestEntryOffset, GetCursorAddress<uint8_t*>() - CodeData.BlockBegin});
+ 
+         EmitEntryPoint(JITCodeHeaderLabel, CheckTF);
++#ifdef ARCHITECTURE_arm64ec
++        // Entry points are the only way in from native code. Branches inside the multiblock skip
++        // this, and nothing inside it clears the mode (calls out restore it on return).
++        if (AFPModeKnown) {
++          EmitEnsureAFPMode();
++        }
++#endif
+       }
+ 
+       if (PendingCallReturnTargetLabel) {
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index 980a83237c..9f5564220b 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -70,6 +70,15 @@ private:
+   const bool HostSupportsRPRES {};
+   const bool HostSupportsAFP {};
+ 
++#ifdef ARCHITECTURE_arm64ec
++  // ARM64EC enters JIT code from native code, which runs with FPCR.AH and FPCR.NEP clear, without
++  // setting them, and native code is left without clearing them unless they were set. Set while
++  // emitting a multiblock whose entry points set them (it has ops that depend on them).
++  bool AFPModeKnown {};
++  void EmitEnsureAFPMode();
++  static bool OpRequiresAFPMode(IR::IROps Op);
++#endif
++
+   struct RestartOptions {
+     enum class Control : uint64_t {
+       Incoming = 0,
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index ce36c1d688..e854694f6c 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -56,9 +56,13 @@ BeginSimulation:
+ .global ExitFunctionEC
+ ExitFunctionEC:
+   // Clear any the AFP NEP and AH bits in FPCR as native code won't expect their behaviour.
++  // JIT code only sets them (together) when it runs code that depends on them, and FPCR writes are
++  // expensive, so skip the write when they are already clear. Flags are left untouched.
+   mrs x17, fpcr
++  tbz x17, #1, 1f // AH clear: NEP is clear too
+   and x17, x17, #~6 // NEP + AH
+   msr fpcr, x17
++1:
+   ldr x17, [x18, #0x1788] // TEB->ChpeV2CpuAreaInfo
+   strb wzr, [x17, #0x0] // ChpeV2CpuAreaInfo->InSimulation
+   ldr x17, [x17, #0x20] // ChpeV2CpuAreaInfo->SuspendDoorbell
+-- 
+2.54.0 (Apple Git-157)
+

@@ -3664,3 +3664,54 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Calls from x64 code into Wine spent most of their time switching FEX's floating-point mode (fixed, #107)
+
+FEX runs translated x86 code with FPCR.AH and FPCR.NEP set (Arm's alternate floating-point
+behaviour, FEAT_AFP, which matches SSE's NaN and flush rules) and clears them for native code. It
+wrote FPCR on every exit to ARM64EC code, on every entry back, and around every x87 softfloat call.
+On the M4 a write that changes FPCR costs about 8 ns, a write of the same value 2.5-3 ns and a
+read 0.2 ns (`fpcrcost` probe, 2026-12-07). Measured with `tests/win/fex-crossings-bench.c` on the
+mini, an x64 call into a Wine DLL took 27 ns against 0.9 ns native, and 5.2 ns with
+`FEX_HOSTFEATURES=disableafp`: most of it was the two writes.
+
+Patch 0013 sets the mode only where translated code needs it. Each entry point of a multiblock with
+an op that may emit a floating-point instruction or touch FPCR reads FPCR and writes it only when the
+mode is not yet set; branches inside the multiblock skip the check, so loops pay nothing. The exit to
+native code clears the mode only when it is set. The x87 fallback handlers are integer softfloat, so
+their calls leave FPCR alone. The bits written are the old ones, and native code sees what it saw
+before. Disk caches from older builds expect the mode on entry, so `DownstreamVersion` goes to 2.
+
+Rejected: setting the mode only when MXCSR asks for DAZ or FTZ (AH also decides which NaN an SSE
+operation returns and how min and max treat NaN and signed zero, so results would differ), and
+keeping the mode set across native calls (the procedure call standard requires NEP clear there, and
+native code would compute differently).
+
+Results on the mini, ns per operation, before and after (two runs each): last error 27 to 5.4, thread
+id and TLS 26 to 5, critical section 62 to 16, SRW lock 75 to 28, malloc 85 to 28, HeapAlloc 81 to
+26, QueryPerformanceCounter 58-71 to 43-45, x87 arithmetic 125 to 46, x87 transcendentals 537 to
+411. Plain translated code (integer, SSE loops) is unchanged. A first version that checked the mode
+at every IR block made a tight SSE loop 76% slower; checking at entry points does not.
+
+Checked:
+
+- `tests/win/fex-mxcsr.c`, 224 checks with values from the Intel SDM (rounding modes, DAZ, FTZ with
+  tininess after rounding, NaN propagation, min and max with NaN and signed zero, scalar ops keeping
+  the upper lanes, x87 precision and rounding, SSE after native calls), passes before and after.
+- `tests/win/fex-fpmix.c` built for SSE2, SSE4.2 and AVX2 with FMA gives bit-identical checksums.
+- A probe build (not committed) scanned the code emitted for every op that runs without the mode
+  for floating-point instructions: none in about 13,000 ops over these programs; with the check
+  forced off it found 28-255 per program and the MXCSR test failed 33 checks.
+- An independent review traced every way into and out of translated code and every emitter for ops
+  not on the list, and found nothing that runs in the wrong mode. Its remaining notes: the op list
+  matches op names, so a future op could be missed; and the 32-bit build's x87 handlers were checked
+  from source, not disassembled.
+- Games on the mini: Factorio's own benchmark on a generated map runs and gives the same tick time
+  (0.1 ms per tick, too light to show a difference). Half-Life (32-bit, WoW64 FEX) reaches its menu;
+  `lsof` showed the patched DLLs mapped.
+
+Open: the first Half-Life launch with the patched build logged two critical-section waits that timed
+out (the process heap, "blocked by 0000", and the loader lock) and then went on to its menu. Ten
+more launches, five per build alternating and two per build with FEX's disk cache off, logged none,
+and the four earlier Half-Life logs on the mini have none. The cause is not known; that launch was
+also the one that wrote the new disk cache.
