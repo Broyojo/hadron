@@ -4192,3 +4192,26 @@ ID and the shuffled local ID. The two tests pass (556 and 823 checks). The Vulka
 compute derivative and compute quad cases give the same results before and after (367 pass, the
 rest skip): they address their data by local ID. panvk is the one other driver that combines the
 shuffle with a hardware global ID, so it should have had the same bug; it was not tested.
+
+## Large texel buffer views aborted the process (fixed, #111)
+
+vkd3d-proton's `test_large_buffer_descriptors` and `test_large_texel_buffer_view` ended with Metal
+aborting the process: `MTLTextureDescriptor has width (268435457) greater than the maximum
+allowed size of 268435456`. A game that made such a view would end the same way.
+
+KosmicKrisp makes a texel buffer view as a Metal texture buffer starting at the 16-byte aligned
+offset at or below the view's own, so the texture holds up to 15 one-byte texels of lead before
+the view's first element. It advertised `maxTexelBufferElements` as Metal's whole width, 2^28, so
+a view of 2^28 elements at an offset that was not 16-byte aligned (which
+`*TexelBufferOffsetSingleTexelAlignment` allows) asked Metal for one texel more than it makes.
+
+**The fix (Mesa 0095)** advertises 2^28 - 15. A view past the limit breaks a valid usage rule, and
+vkd3d-proton makes one when an application asks for a larger typed view; KosmicKrisp now keeps its
+first `maxTexelBufferElements` elements and warns, where Metal ended the process. The row size of
+the texture, a 32-bit field, then stays below 4 GiB for 16-byte formats too.
+
+`test_large_buffer_descriptors` passes (343 checks). `test_large_texel_buffer_view` runs to the
+end: the view of 2^27 elements, Direct3D's minimum, reads right; the views of 2^28 and 2^29
+elements, which the test notes AMD and NVIDIA support beyond that minimum, read zeros past
+Metal's width. The CTS's 22,999 texel buffer and buffer view cases give the same results before
+and after (12,762 pass).
