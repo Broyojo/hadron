@@ -6,7 +6,7 @@
 #
 # <pid> is the game's launcher process (scripts/play execs into it); the watchdog exits with it.
 #
-# Installed runtimes stop at critical pressure or less than 1 GB free disk.
+# Installed runtimes stop at critical pressure lasting 3 s or less than 1 GB free disk.
 # Checkouts also stop above half of RAM footprint or 2 GB swap growth, with
 # 5 GB free disk required. Explicit HADRON_* limits are hard in either mode.
 # scripts/play documents the policy and warning thresholds.
@@ -61,7 +61,7 @@ swap_base=$(swap_used_mb)
 mem_description=none swap_description=none
 [ "$mem_hard" -eq 0 ] || mem_description="${mem_limit_mb} MB"
 [ "$swap_hard" -eq 0 ] || swap_description="${swap_limit_mb} MB"
-echo "watchdog: mode=$mode warning at ${mem_warn_mb} MB footprint or ${swap_warn_mb} MB swap growth; hard limits footprint=$mem_description swap=$swap_description from ${swap_base} MB, ${disk_min_mb} MB free disk, critical pressure" >> "$log"
+echo "watchdog: mode=$mode warning at ${mem_warn_mb} MB footprint or ${swap_warn_mb} MB swap growth; hard limits footprint=$mem_description swap=$swap_description from ${swap_base} MB, ${disk_min_mb} MB free disk, critical pressure for ${critical_grace_s} s" >> "$log"
 warned=0
 while kill -0 "$pid" 2>/dev/null; do
     wine_memory
@@ -73,6 +73,7 @@ while kill -0 "$pid" 2>/dev/null; do
     # Growth counts from the lowest swap seen, so reclaimed stale swap is not headroom.
     [ "$swap" -ge "$swap_base" ] || swap_base=$swap
     swap_growth=$((swap - swap_base))
+    now=$(date +%s)
     watchdog_decide
     if [ "$warned" -eq 0 ] && [ "$warning" -eq 1 ]; then
         warned=1

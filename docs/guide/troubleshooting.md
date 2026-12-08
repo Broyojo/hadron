@@ -66,7 +66,8 @@ While a game runs, Hadron's watchdog checks the Mac's memory once a second.
   2 to 4 GB (depending on your Mac's memory), or memory pressure rises, macOS shows a notification,
   *"Hadron memory warning"*, once. The game keeps running.
 - **Stopping the game.** Hadron stops the game only at an emergency: when macOS reports critical
-  memory pressure, or when less than 1 GB of disk space is left. You then see *"Hadron stopped the
+  memory pressure for 3 seconds in a row, or when less than 1 GB of disk space is left. A moment of
+  critical pressure while a large game loads does not stop it. You then see *"Hadron stopped the
   game"* with the reason.
 
 This protects the Mac: a game that fills unified memory fast enough can otherwise freeze it. You
