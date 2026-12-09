@@ -4237,3 +4237,39 @@ custom border lowering already does. The three tests pass (36, 394 and 393 check
 assertions on. The CTS's 115,921 sparse resource and robustness cases give the same results:
 every case that differed between the runs was run three more times with each driver, and the
 same 15 never pass with either; the rest pass or fail by chance with both.
+
+## Subnautica 2 drew a flat colour where its world should be: plain 2D reads through array views (fixed, #113)
+
+On the mini, Subnautica 2 reached its menu and its game but drew the world as one flat colour,
+the interface on top intact. Capturing each render pass's output in the driver (a local,
+measurement-only build) showed the scene itself rendered: the frame went wrong at Unreal's
+tonemapper, whose input was uniform across the screen. The tonemapper samples a 1920x1080
+r11g11b10 image, the scene colour after temporal upscaling, and the values it read matched
+another render target (TSR's 1440x812 history), not the image bound.
+
+That image's only views are VK_IMAGE_VIEW_TYPE_2D_ARRAY; the shader declares it a plain 2D
+image (`Texture2D` in HLSL, SPIR-V `OpTypeImage` 2D with Arrayed 0). Vulkan allows that: a view's
+type must match the shader image's dimension, and a 2D image may use a 2D or a 2D_ARRAY view,
+a cube a CUBE or a CUBE_ARRAY one (VUID-vkCmdDispatch-viewType-07752 and its table). KosmicKrisp
+made the Metal view with the Vulkan view type (MTLTextureType2DArray) and declared the MSL
+argument from the shader's type (`texture2d`), and Metal requires the two to be the same type:
+with them different, the read returns data from elsewhere. Rewriting only the tonemapper's MSL
+to declare `texture2d_array` and sample layer 0 brought the world back.
+
+`tests/mac/vk-plain-image-array-view.sh` shows it without the game. Through a 2D_ARRAY view of
+one layer read as a plain 2D image (texelFetch, textureLod, imageLoad) and a 2D view read as an
+array image, every texel came back as texel 0's value; a cube read through a CUBE_ARRAY view
+came back as 0. Sizes were right. The CTS has no case for this: 172,636 image, texture, sampler,
+binding, robustness, copy, render pass, sparse and multisample cases pass and fail the same with
+and without the fix.
+
+**The fix (Mesa 0097)**: every sampled and storage view of a 2D, multisampled 2D or cube view is
+made a Metal array view (2DArray, 2DMultisampleArray, CubeArray; storage cubes were 2D arrays
+already), and a pass after KosmicKrisp's texture lowering turns every plain 2D, multisampled
+and cube access, sampled or storage, into the arrayed one at layer 0, trimming size queries to
+what the shader asked for. 1D images, which KosmicKrisp makes 2D, go through the same path.
+Metal accepts these views of plain textures, and of linear (buffer-backed) ones: a 2DArray view
+of a linear 2D texture reads and writes correctly under API and GPU validation, though a linear
+texture cannot itself be created as an array. With it the test passes, and Subnautica 2's menu
+on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
+the layer coordinate each access now carries; it has not been measured.
