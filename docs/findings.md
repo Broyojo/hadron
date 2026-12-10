@@ -4273,3 +4273,78 @@ of a linear 2D texture reads and writes correctly under API and GPU validation, 
 texture cannot itself be created as an array. With it the test passes, and Subnautica 2's menu
 on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
 the layer coordinate each access now carries; it has not been measured.
+
+## Subnautica 2's speed on the M4: what was measured, the barriers' cache flushes, encoder costs (open, #114)
+
+With the world drawn (#113), Subnautica 2 runs its menu at about 15 fps on the mini and its
+game at 15 to 17, with the GPU busy the whole of each second (per-second command-buffer
+timing in a local measurement build of the driver). In the game, the driver's per-encoder
+timestamps put about 56 ms of GPU work in a frame: 28 ms in some 260 compute encoders, and 19
+ms in two render encoders that draw the virtual shadow maps. Their vertex shaders are 3,000 to
+9,000 lines of MSL with about 100 bounds-checked 4-byte loads each; their fragment shaders do little
+more than a 64-bit atomic maximum into the shadow map. Metal's shader profiler (Instruments) attributes
+258 ms per second to compute shaders, 200 to fragment and 136 to vertex, and finds a shader
+running during only 42% of the time, though encoders cover 82% of it.
+
+Three ideas measured no gain, each with an A/B in one session or both builds warm: skipping
+the queue barrier before query resets (14.8 against 14.5 fps), committing several Vulkan
+command buffers as one Metal command buffer (3,900 commits a second down to 600, 15.0 against
+15.1 fps), and merging robust storage-buffer loads of neighbouring words into vector loads
+with a whole-vector bounds check (15.0 against 15.0 fps once its shaders were compiled).
+
+**The barriers' cache flushes cost about 5%.** KosmicKrisp issues its Metal barriers with
+`MTL4VisibilityOptionResourceAlias` (55 of 58 sites; an upstream comment notes it should only
+be needed for occlusion queries). With a switch that turns those into
+`MTL4VisibilityOptionDevice` while the game runs, the menu went from 14.7 to 15.5, 14.6 to 15.5
+and 14.8 to 15.6 fps in one session, 15.0 to 15.6 in a second, 14.7 to 15.4 and 14.7 to 15.5
+in a third. Doing so only for the barriers that order
+the driver's own work (indirect-draw patching, tessellation and geometry emulation, render
+pass restarts, 30 sites in the draw and dispatch paths) gained nothing (14.7 against 14.6 and
+14.7): the cost is in the barriers that carry the application's own.
+
+`tools/metal-probes/alias-visibility.m` shows when the stronger option is needed: a write
+through a placed buffer, then a read through a placement-sparse buffer whose pages map the same
+heap memory (or the other way round), reads stale data in every word unless the barrier uses
+`ResourceAlias`; `Device` is not enough. One buffer, one sparse buffer, and a texture and a
+buffer placed at the same heap offset read correctly with `Device`, and even with no flush. So
+the stronger flush is needed when memory is reached both through a sparse resource and
+through another address. Subnautica 2 creates a sparse buffer and a sparse image at startup
+(vkd3d-proton makes them only for reserved resources), so a device-wide rule ("device flushes
+until a sparse resource exists") would not help it, and deciding per command buffer at
+recording time misses command buffers recorded before memory became aliased and run after.
+Open: a rule that is correct for those and still cheap; dropping every barrier, measured as an
+upper bound, hangs the game.
+
+**Where the frame goes instead.** Not to the quality settings: with every scalability group at
+Low the menu runs at 17 to 18 fps against 15, still with about 250 command buffers, 300 compute
+and 115 render encoders a frame. Not to the CPU: the game uses about 1.4 cores in gameplay and
+no thread is near 100%. Not to robust buffer access: a build that drops every bounds check (a
+measurement only; Direct3D 12 needs them) runs the menu at 16 fps. Not to the number of barriers:
+merging each encoder's producer barriers into one at its end (they order only later encoders)
+changed nothing (14.9, 15.0, 15.0 against 14.8, 15.0, 15.0). The busy time KosmicKrisp's local
+timing reports sums command buffers' start-to-end spans, which overlap; it counts waits.
+
+`tools/metal-probes/encoder-cost.m` measures what encoders cost the GPU on the M4. A compute
+encoder costs about 16 to 18 µs however little it holds (from the slope between 300 and 3,000
+encoders, one tiny dispatch each), and work shorter than that hides inside it; a separate
+command buffer about 21 µs; an empty render encoder 40 to 50 µs, whatever its size or load and
+store actions. A barrier inside one encoder costs about 1.3 µs. The same layout through the
+legacy API costs 1 µs per encoder, but only because nothing orders those encoders: with a fence
+between them it costs 23 to 31 µs. Metal 4 encoders appear to be ordered even without barriers,
+so the cost is that of an ordered encoder boundary, not of Metal 4. (Reviewed by a second
+agent, which found the first legacy comparison unfair; the fenced mode is its correction.)
+
+Per-encoder GPU timestamps at Low (a local build) put 14 of the frame's 40 ms of encoder time
+in about 164 compute encoders a frame labelled "Query_Resets": for each command list with
+queries, vkd3d-proton records a separate command buffer holding only its `vkCmdResetQueryPool`
+calls, and KosmicKrisp runs each reset as a compute dispatch between a queue-wide consumer
+barrier and a producer barrier. About 70 more a frame hold only the `write_u32` dispatch a
+timestamp outside a render pass needs. A switch that skips timestamp-pool resets and writes a
+timestamp with no encoder open on the command buffer (measurement only: neither is correct,
+a reset query must read unavailable and a command-buffer timestamp waits only for its own
+command buffer) gained about 6% (15.0 to 15.7, 14.9 to 15.9, 15.0 to 15.9, then 14.9 to 15.9
+and 15.0 to 15.7); skipping the resets alone gained 3%, the timestamps alone nothing.
+Open: a correct way to order query resets and timestamps without an encoder each. Metal 4's
+command-buffer `resolveCounterHeap` writes memory in GPU order without an encoder, and
+invalidated counter entries resolve to 0, but how such writes order against earlier encoders
+needs probing first.

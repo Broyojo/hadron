@@ -138,4 +138,13 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   operation (`OPS=x:page,...`, `X0`, `WIDTH`, `FMT=R8|RGBA8|RGBA32`, args `w h d`): positions cover
   several pages each and positions from 3 up do nothing for 1024x128x8 RGBA8; mapped one position
   per operation back to back, the tail fills exactly `tailSizeInBytes` and every level is right,
-  while the single whole-tail operation skips a page and writes one past the tail
+  while the single whole-tail operation skips a page and writes one past the tail- `alias-visibility.m`: which barrier visibility option makes a write through one GPU address
+  visible to a read of the same memory through another (args: path `pp|ps|sp|ss|tb|bt|tt`,
+  `none|device|alias`, `encoder|queue`). A placed buffer and a placement-sparse buffer mapping the
+  same heap pages need `ResourceAlias`: with `Device` or none, every word reads stale. One buffer,
+  one sparse buffer, and a texture and a buffer placed at the same heap offset read correctly
+  with `Device` and even with no flush
+- `encoder-cost.m`: GPU cost of encoder boundaries, command buffers and barriers on Metal 4 and the
+  legacy API (modes in its header). On M4: an ordered compute encoder about 16-18 µs however little
+  it holds, a command buffer about 21 µs, an empty render encoder 40-50 µs, an intra-encoder barrier
+  about 1.3 µs; legacy encoders cost 1 µs only when nothing orders them (23-31 µs with a fence)
