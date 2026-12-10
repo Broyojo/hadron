@@ -144,3 +144,7 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   same heap pages need `ResourceAlias`: with `Device` or none, every word reads stale. One buffer,
   one sparse buffer, and a texture and a buffer placed at the same heap offset read correctly
   with `Device` and even with no flush
+- `encoder-cost.m`: GPU cost of encoder boundaries, command buffers and barriers on Metal 4 and the
+  legacy API (modes in its header). On M4: an ordered compute encoder about 16-18 µs however little
+  it holds, a command buffer about 21 µs, an empty render encoder 40-50 µs, an intra-encoder barrier
+  about 1.3 µs; legacy encoders cost 1 µs only when nothing orders them (23-31 µs with a fence)

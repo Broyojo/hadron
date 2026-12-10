@@ -4274,7 +4274,7 @@ texture cannot itself be created as an array. With it the test passes, and Subna
 on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
 the layer coordinate each access now carries; it has not been measured.
 
-## Subnautica 2's speed on the M4: what was measured, and the barriers' cache flushes (open, #114)
+## Subnautica 2's speed on the M4: what was measured, the barriers' cache flushes, encoder costs (open, #114)
 
 With the world drawn (#113), Subnautica 2 runs its menu at about 15 fps on the mini and its
 game at 15 to 17, with the GPU busy the whole of each second (per-second command-buffer
@@ -4314,3 +4314,37 @@ until a sparse resource exists") would not help it, and deciding per command buf
 recording time misses command buffers recorded before memory became aliased and run after.
 Open: a rule that is correct for those and still cheap; dropping every barrier, measured as an
 upper bound, hangs the game.
+
+**Where the frame goes instead.** Not to the quality settings: with every scalability group at
+Low the menu runs at 17 to 18 fps against 15, still with about 250 command buffers, 300 compute
+and 115 render encoders a frame. Not to the CPU: the game uses about 1.4 cores in gameplay and
+no thread is near 100%. Not to robust buffer access: a build that drops every bounds check (a
+measurement only; Direct3D 12 needs them) runs the menu at 16 fps. Not to the number of barriers:
+merging each encoder's producer barriers into one at its end (they order only later encoders)
+changed nothing (14.9, 15.0, 15.0 against 14.8, 15.0, 15.0). The busy time KosmicKrisp's local
+timing reports sums command buffers' start-to-end spans, which overlap; it counts waits.
+
+`tools/metal-probes/encoder-cost.m` measures what encoders cost the GPU on the M4. A compute
+encoder costs about 16 to 18 µs however little it holds (from the slope between 300 and 3,000
+encoders, one tiny dispatch each), and work shorter than that hides inside it; a separate
+command buffer about 21 µs; an empty render encoder 40 to 50 µs, whatever its size or load and
+store actions. A barrier inside one encoder costs about 1.3 µs. The same layout through the
+legacy API costs 1 µs per encoder, but only because nothing orders those encoders: with a fence
+between them it costs 23 to 31 µs. Metal 4 encoders appear to be ordered even without barriers,
+so the cost is that of an ordered encoder boundary, not of Metal 4. (Reviewed by a second
+agent, which found the first legacy comparison unfair; the fenced mode is its correction.)
+
+Per-encoder GPU timestamps at Low (a local build) put 14 of the frame's 40 ms of encoder time
+in about 164 compute encoders a frame labelled "Query_Resets": for each command list with
+queries, vkd3d-proton records a separate command buffer holding only its `vkCmdResetQueryPool`
+calls, and KosmicKrisp runs each reset as a compute dispatch between a queue-wide consumer
+barrier and a producer barrier. About 70 more a frame hold only the `write_u32` dispatch a
+timestamp outside a render pass needs. A switch that skips timestamp-pool resets and writes a
+timestamp with no encoder open on the command buffer (measurement only: neither is correct,
+a reset query must read unavailable and a command-buffer timestamp waits only for its own
+command buffer) gained about 6% (15.0 to 15.7, 14.9 to 15.9, 15.0 to 15.9, then 14.9 to 15.9
+and 15.0 to 15.7); skipping the resets alone gained 3%, the timestamps alone nothing.
+Open: a correct way to order query resets and timestamps without an encoder each. Metal 4's
+command-buffer `resolveCounterHeap` writes memory in GPU order without an encoder, and
+invalidated counter entries resolve to 0, but how such writes order against earlier encoders
+needs probing first.
