@@ -4273,3 +4273,44 @@ of a linear 2D texture reads and writes correctly under API and GPU validation, 
 texture cannot itself be created as an array. With it the test passes, and Subnautica 2's menu
 on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
 the layer coordinate each access now carries; it has not been measured.
+
+## Subnautica 2's speed on the M4: what was measured, and the barriers' cache flushes (open, #114)
+
+With the world drawn (#113), Subnautica 2 runs its menu at about 15 fps on the mini and its
+game at 15 to 17, with the GPU busy the whole of each second (per-second command-buffer
+timing in a local measurement build of the driver). In the game, the driver's per-encoder
+timestamps put about 56 ms of GPU work in a frame: 28 ms in some 260 compute encoders, and 19
+ms in two render encoders that draw the virtual shadow maps. Their vertex shaders are 3,000 to
+9,000 lines of MSL with about 100 bounds-checked 4-byte loads each; their fragment shaders do little
+more than a 64-bit atomic maximum into the shadow map. Metal's shader profiler (Instruments) attributes
+258 ms per second to compute shaders, 200 to fragment and 136 to vertex, and finds a shader
+running during only 42% of the time, though encoders cover 82% of it.
+
+Three ideas measured no gain, each with an A/B in one session or both builds warm: skipping
+the queue barrier before query resets (14.8 against 14.5 fps), committing several Vulkan
+command buffers as one Metal command buffer (3,900 commits a second down to 600, 15.0 against
+15.1 fps), and merging robust storage-buffer loads of neighbouring words into vector loads
+with a whole-vector bounds check (15.0 against 15.0 fps once its shaders were compiled).
+
+**The barriers' cache flushes cost about 5%.** KosmicKrisp issues its Metal barriers with
+`MTL4VisibilityOptionResourceAlias` (55 of 58 sites; an upstream comment notes it should only
+be needed for occlusion queries). With a switch that turns those into
+`MTL4VisibilityOptionDevice` while the game runs, the menu went from 14.7 to 15.5, 14.6 to 15.5
+and 14.8 to 15.6 fps in one session, 15.0 to 15.6 in a second, 14.7 to 15.4 and 14.7 to 15.5
+in a third. Doing so only for the barriers that order
+the driver's own work (indirect-draw patching, tessellation and geometry emulation, render
+pass restarts, 30 sites in the draw and dispatch paths) gained nothing (14.7 against 14.6 and
+14.7): the cost is in the barriers that carry the application's own.
+
+`tools/metal-probes/alias-visibility.m` shows when the stronger option is needed: a write
+through a placed buffer, then a read through a placement-sparse buffer whose pages map the same
+heap memory (or the other way round), reads stale data in every word unless the barrier uses
+`ResourceAlias`; `Device` is not enough. One buffer, one sparse buffer, and a texture and a
+buffer placed at the same heap offset read correctly with `Device`, and even with no flush. So
+the stronger flush is needed when memory is reached both through a sparse resource and
+through another address. Subnautica 2 creates a sparse buffer and a sparse image at startup
+(vkd3d-proton makes them only for reserved resources), so a device-wide rule ("device flushes
+until a sparse resource exists") would not help it, and deciding per command buffer at
+recording time misses command buffers recorded before memory became aliased and run after.
+Open: a rule that is correct for those and still cheap; dropping every barrier, measured as an
+upper bound, hangs the game.
