@@ -3664,3 +3664,60 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## WiX installers spun on the test build, and `scripts/stop` left some of them running (#116)
+
+Teardown's first launch on the mini's test build (0.4.1-dev.932d0f8, 2026-12-13) never started the
+game: Steam's install script ran `VC_redist.x86.exe` (Visual C++ 2022), whose two Burn processes
+(its `.cr` and `.be` copies) used about 90% of a core each for over 7 minutes. `sample` showed the
+main thread in winemac, in `-[NSApplication _setPresentationOptions:...]`, called from a
+`-[NSWindow _setFrameCommon:display:fromServer:]` notification, inside AppKit's
+`-[NSWindow _displayChangedSoAdjustWindows:]`, inside another `_setPresentationOptions`.
+
+That is the loop of the first version of 0061, the menu bar hiding of #86 (PR #230). Burn keeps
+visible 0×0 windows at (0,0), which winemac shows as 1×1 windows in the top row. The first 0061
+counted them, on their Cocoa frame: hiding the menu bar made AppKit re-place them, which brought the
+menu bar back, Wine put them back (`REASSERT_WINDOW_POSITION`, about 9,900 times per window in 22 s
+for three such windows of the `.be` process, `WINEDEBUG=+macdrv,+event`), and so on. 9606729 on
+`retina-dpi` (4 December) fixed it: 0061 decides on `wineFrame` and leaves out windows without
+visible content. The test build never got that fix: `test-latest` took 0061 from
+`writecopy-tracking`, which branched from `retina-dpi` before it. Release builds have no 0061.
+
+The 2022 x86 redistributable in a fresh prefix through `scripts/play` on the mini, with winemac built
+from the test build's source and with the same source and the fixed 0061:
+
+| Case | First 0061 | Fixed 0061 |
+|---|---|---|
+| `/install /quiet /norestart` | 41 s | 9 s |
+| the same over the 2019 one (an upgrade: Burn removes the older bundle with that bundle's Burn) | 74 to 75 s (3 runs) | 8 s (3 runs) |
+| `/install /passive /norestart` (Burn shows its progress window) | still spinning after 240 s | 9 s |
+| the 2019 x86 one alone | 40 to 44 s (18 runs) | 9 to 12 s |
+| `tests/win/close-message-window.c` (Burn's shutdown) | 15 s, then Burn gives up | 48 ms |
+
+With `/quiet`, the first 0061 cost two 15 s timeouts per bundle (#86's Among Us numbers); with a
+window shown, it did not end.
+
+### `scripts/stop` and the watchdog did not see every Wine process
+
+A `msiexec /qn ... REMOVE=ALL` of Teardown's run sat idle for 47 minutes after `scripts/stop`, its
+parent gone. `scripts/stop`, the watchdog's memory count and `runtime_in_use` (whether a runtime
+copy may be deleted) took for Wine processes only those whose command line has `C:\windows`,
+`C:\Program Files`, `Z:\` or `wine` in it, and lsof decided among those. A Wine process shows its
+Windows command line, which need have none of them: Burn's elevated copy runs as
+`C:\users\<user>\AppData\Local\Temp\{...}\.be\VC_redist.x86.exe -q -burn.elevated ...`, the
+older bundle it removes as `C:\ProgramData\Package Cache\{...}\VC_redist.x86.exe`, and a program
+can start `msiexec /qn ...` by its bare name. With the redistributable spinning, the test build's
+`scripts/stop` killed everything but the `.be` process and said "remaining Hadron processes: 0".
+
+Every Wine process is accounted (`ps -o ucomm`) under the name of the file it ran, which Wine does
+not change: `wine`, and `wineserver` for the server. The scripts now take processes by that name,
+skipping zombies, which keep only their name (the laptop had five `wine` zombies, which
+`runtime_in_use` would have counted as live processes it could not look at). The same run with
+the changed `scripts/stop` leaves nothing; `tests/mac/test-runtime-versions.sh` passes.
+
+Open: with the fixed 0061 and `WINEDEBUG=-all`, 3 of 38 runs of the 2019 redistributable never
+ended, all three within one half hour (none of the last 24): Burn's log ends `Exit code: 0x0`, but
+the bundle's first process stayed, idle, until killed. In one upgrade the older bundle's `.cr`,
+started by the 2022 one to remove it, spun in translated x86 code until killed. Neither happened in
+18 runs with the first 0061, whose 15 s waits change the timing, nor in 8 runs with `+process`. A
+race until shown otherwise; not caught live yet.
