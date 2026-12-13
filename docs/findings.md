@@ -4348,3 +4348,63 @@ Open: a correct way to order query resets and timestamps without an encoder each
 command-buffer `resolveCounterHeap` writes memory in GPU order without an encoder, and
 invalidated counter entries resolve to 0, but how such writes order against earlier encoders
 needs probing first.
+
+## Each command buffer's timestamp resolves cost Subnautica 2 a quarter of its frame rate (fixed in part, #117, issue #61)
+
+Subnautica 2 pinned at 25% resolution (`r.ScreenPercentage` with `r.DynamicRes.Min/MaxScreenPercentage`
+at 25 in Engine.ini; the device profile's dynamic resolution overrides the percentage alone) ran at
+18.4 fps against 14.6 at full size, so most of its frame does not shrink with resolution. A local
+build that labelled every Metal command buffer with vkd3d-proton's debug name and its contents found
+about 48 command lists a frame with no copy, clear, barrier or pipeline in them, each about 137 µs
+of GPU time (median), with the GPU running one command buffer at a time most of the frame. They
+hold timestamps. A switch that skips timestamp writes while the game runs (the queries then read 0:
+measurement only) raised it from 18.4 to 24.9 and 18.5 to 24.6 fps in one session. #114 found no
+gain from skipping timestamps in the menu at Low; the game itself writes many more.
+
+What a timestamp costs depends on how it is written (`tools/metal-probes/timestamp-cost.m`,
+`resolve-cost.m`, M4, macOS 27.2.1). A precise timestamp in a compute encoder costs the GPU
+nothing measurable; one on the command buffer after an encoder 7 to 20 µs; a `resolveCounterHeap`
+about 75 µs per call when work follows it, whether it resolves one entry or 256, and almost
+nothing in a command buffer after all the work. KosmicKrisp ended every command buffer that
+wrote a timestamp with its resolves. Resolves in a later command buffer read every earlier
+command buffer's timestamps: no zeros in 1,200 checks, with API validation on.
+
+**Fix (Mesa 0098).** Command buffers leave their resolves to the queue, which collects a
+submission's and resolves them in one command buffer after it, before the submission's signals.
+A command buffer that copies or resets timestamp queries whose resolves are still pending from an
+earlier command buffer of the submission gets them resolved first; one that copies or resets its
+own resolves them in place, as before. `tests/mac/vk-timestamp-resolve-order.c` writes timestamps
+in one command buffer and copies, resets and rewrites them in later ones of the same submission:
+it passes 200 iterations; with the early resolve removed, the copies read 0 in all 200. The 19,333
+query pool, pipeline timestamp and command buffer cases of the CTS give the same results with and
+without the patch (18,446 pass, 887 skip).
+
+Subnautica 2 with it: 21.0 fps at 25% (18.4 before) and 16.6 at full size (14.6), about 14%,
+with about 5,800 Metal commits a second against 4,800. Resolving only once a frame, at the
+present (a local experiment, not correct for reads from the CPU in between), gave 21.4 against
+21.2: the rest of the 25 fps is not in the resolves.
+
+**Where the rest went.** Switches in one session (each alone or with the others, two rounds, about
+21.2 fps with none): skipping the barrier that ended every encoder with a timestamp (all stages to
+the blit stage, with the `ResourceAlias` cache flush) gave about 0.7 fps, skipping the
+command-buffer timestamp after a render encoder about 0.5, skipping the precise timestamp in a
+compute encoder about 1.4 more on top of both. That last one costs nothing in the probe: in the game
+it does.
+
+The precise compute timestamps were also wrong. `resolve-cost.m` writes one after a dispatch in each
+of 200 command buffers committed together and resolves them after: 3 to 5 read earlier than the one
+before, and 57 to 59 when the barrier after them only orders execution (`MTL4VisibilityOptionNone`).
+A precise timestamp waits only for the work of its own encoder, while Vulkan takes a bottom-of-pipe
+timestamp after all earlier commands; the CTS has no case that overlaps command buffers like this.
+Timestamps written with the command buffer's `writeTimestampIntoHeap` after each encoder never
+decreased.
+
+**Fix (Mesa 0099).** A timestamp written while a compute encoder is open now goes the way of one
+written in a render encoder (0092): all of an encoder's timestamps resolve from one entry, written
+on the command buffer after the encoder ends. One written with no encoder open is taken on the
+command buffer at once. The dispatch before each compute timestamp and the barrier after the
+encoder go. Subnautica 2 at 25%: 21.6 and 21.6 fps against 21.2 and 21.2 with 0098 alone,
+alternating sessions; at full size 16.9 and 16.9 against 16.7. The query CTS gives the same results.
+The command-buffer timestamps cost the rest: about 3 fps at 25%. Taking all of a command buffer's
+timestamps at its end would remove most of them, but every pair in one command list would then
+measure 0, and Unreal's dynamic resolution and GPU profiler time passes within one.

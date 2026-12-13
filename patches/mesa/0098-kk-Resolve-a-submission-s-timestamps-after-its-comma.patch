@@ -1,0 +1,353 @@
+From f2a407266bd0a3064e14250fffcfbd2c34440f53 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 13 Dec 2026 03:45:27 -0500
+Subject: [PATCH] kk: Resolve a submission's timestamps after its command
+ buffers
+
+Every command buffer that wrote a timestamp ended with resolveCounterHeap
+calls for them. Metal runs each such call as a pass that, between two
+command buffers' work, costs the GPU about 75 us on an M4 with macOS 27,
+whatever the number of entries; the same calls in a command buffer after
+the work cost almost nothing. Subnautica 2 writes timestamps in some 100
+command buffers per frame, and skipping them raised it from 18.4 to 24.8
+frames per second.
+
+Command buffers now leave their resolves to the queue, which collects
+those of a submission and resolves them in one command buffer after it,
+before the submission's signals. A command buffer that copies or resets
+timestamp queries whose resolves are still pending from earlier command
+buffers of the submission gets them resolved before it; one that copies or
+resets its own still resolves them in place.
+
+Generated-by: LLM
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c |   9 +-
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h |  14 ++-
+ src/kosmickrisp/vulkan/kk_query_pool.c |  23 ++++
+ src/kosmickrisp/vulkan/kk_queue.c      | 147 ++++++++++++++++++++++++-
+ 4 files changed, 186 insertions(+), 7 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index b19d47ef29a..583ee732e9f 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -63,6 +63,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->post_render_writes);
+    util_dynarray_clear(&cmd->post_render_stats);
+    util_dynarray_clear(&cmd->ts_resolves);
++   util_dynarray_clear(&cmd->ts_reads);
+    cmd->ts_render.heap = NULL;
+    cmd->ts_written = false;
+ }
+@@ -104,8 +105,10 @@ end_recording(struct kk_cmd_buffer *cmd)
+       }
+    }
+ 
++   /* Pending timestamp resolves are left to the queue: a resolve between two
++    * command buffers' work costs the GPU about 75 us on an M4, one in a
++    * command buffer after the submission's work almost nothing. */
+    cs_end(cmd);
+-   kk_cmd_flush_ts_resolves(cmd);
+    mtl_end_command_buffer(cmd->metal.cmd_buf);
+    kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd), cmd->metal.allocator);
+    cmd->metal.allocator = NULL;
+@@ -138,6 +141,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+    util_dynarray_fini(&cmd->post_render_writes);
+    util_dynarray_fini(&cmd->post_render_stats);
+    util_dynarray_fini(&cmd->ts_resolves);
++   util_dynarray_fini(&cmd->ts_reads);
+ 
+    vk_free(&pool->vk.alloc, cmd);
+ }
+@@ -168,6 +172,7 @@ kk_create_cmd_buffer(struct vk_command_pool *vk_pool,
+       goto alloc_fail;
+ 
+    cmd->ts_resolves = UTIL_DYNARRAY_INIT;
++   cmd->ts_reads = UTIL_DYNARRAY_INIT;
+    cmd->post_render_writes = UTIL_DYNARRAY_INIT;
+    cmd->post_render_stats = UTIL_DYNARRAY_INIT;
+ 
+@@ -457,7 +462,7 @@ compare_ts_resolves(const void *a, const void *b)
+ }
+ 
+ /* Resolves the pending timestamps into their query pools. No encoder may be
+- * open. Metal's driver encodes every resolveCounterHeap as a pass of its own
++ * open. The queue also uses it for the resolves of a submission. Metal's driver encodes every resolveCounterHeap as a pass of its own
+  * and keeps that pass's memory, about 48 KiB, in the command buffer for as long
+  * as the command buffer is reused; one call per timestamp grew games that
+  * time many passes by gigabytes. Entries that follow each other in a heap and
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 61ddab8790a..41552924a28 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -291,6 +291,10 @@ struct kk_ts_resolve {
+    uint64_t dst_addr;
+ };
+ 
++struct kk_ts_range {
++   uint64_t start, end;
++};
++
+ struct kk_cmd_buffer {
+    struct vk_command_buffer vk;
+ 
+@@ -300,9 +304,15 @@ struct kk_cmd_buffer {
+       mtl_render_encoder *render;
+       mtl_compute_encoder *compute;
+    } metal;
+-   /* Pending timestamp resolves (struct kk_ts_resolve), resolved when the
+-    * command buffer ends or a query command needs them. */
++   /* Pending timestamp resolves (struct kk_ts_resolve). A query command in
++    * this command buffer that needs them resolves them in place; the rest are
++    * resolved by the queue after the command buffer, together with those of
++    * the other command buffers of the submission (kk_queue.c). */
+    struct util_dynarray ts_resolves;
++   /* Ranges of timestamp query reports (struct kk_ts_range) that this command
++    * buffer copies or resets: resolves still pending for them from earlier
++    * command buffers must land before it. */
++   struct util_dynarray ts_reads;
+    /* The current encoder wrote a timestamp: when it ends, it must keep later
+     * blit work, where the resolves run, after itself. */
+    bool ts_written;
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index d962edb6e61..733e167a0de 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -399,6 +399,25 @@ kk_query_stages(struct kk_query_pool *pool)
+    return stages;
+ }
+ 
++/* Records that this command buffer copies or resets timestamp queries, so that
++ * the queue resolves earlier command buffers' timestamps for them before it. */
++static void
++kk_cmd_note_ts_read(struct kk_cmd_buffer *cmd, struct kk_query_pool *pool,
++                    uint32_t first, uint32_t count)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   if (!kk_pool_is_ts(pool) || count == 0u)
++      return;
++
++   struct kk_ts_range range = {
++      .start = kk_query_report_addr(dev, pool, first),
++      .end = kk_query_report_addr(dev, pool, first + count - 1u) +
++             kk_reports_per_query(pool) * sizeof(uint64_t),
++   };
++   util_dynarray_append(&cmd->ts_reads, range);
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ kk_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+                      uint32_t firstQuery, uint32_t queryCount)
+@@ -408,6 +427,8 @@ kk_CmdResetQueryPool(VkCommandBuffer commandBuffer, VkQueryPool queryPool,
+ 
+    assert(cmd->metal.render == NULL);
+ 
++   kk_cmd_note_ts_read(cmd, pool, firstQuery, queryCount);
++
+    /* A prior timestamp write may have a resolve still pending. Land it before
+     * the reset zeroes the pool BO, otherwise the deferred resolve would clobber
+     * the reset and leave the query spuriously available. */
+@@ -719,6 +740,8 @@ kk_CmdCopyQueryPoolResultsToMemoryKHR(
+    VK_FROM_HANDLE(kk_query_pool, pool, queryPool);
+    struct kk_device *dev = kk_cmd_buffer_device(cmd);
+ 
++   kk_cmd_note_ts_read(cmd, pool, firstQuery, queryCount);
++
+    /* Timestamp results are resolved into the pool BO on a deferred command
+     * buffer; make sure any pending resolve lands before this copy reads it.
+     * This also gives VK_QUERY_RESULT_WAIT_BIT its meaning for timestamps. */
+diff --git a/src/kosmickrisp/vulkan/kk_queue.c b/src/kosmickrisp/vulkan/kk_queue.c
+index 745a3ad293c..ae9468589ce 100644
+--- a/src/kosmickrisp/vulkan/kk_queue.c
++++ b/src/kosmickrisp/vulkan/kk_queue.c
+@@ -126,9 +126,116 @@ kk_queue_commit(struct kk_queue *queue, struct kk_cmd_buffer *cmd,
+    mtl_release(options);
+ }
+ 
++/* Timestamp resolves. Command buffers leave the resolves of their timestamps
++ * (struct kk_ts_resolve) to the queue, which collects those of a submission and
++ * resolves them in one command buffer after it. Metal runs each
++ * resolveCounterHeap as a pass that, between two command buffers' work, cost
++ * the GPU about 75 us on an M4 with macOS 27 whatever the number of entries,
++ * and almost nothing once the work before it is done
++ * (tools/metal-probes/resolve-cost.m). A command buffer that copies or resets
++ * queries whose resolves are still pending gets them resolved before it. */
++static bool
++kk_ts_pending_read_by(const struct util_dynarray *pending,
++                      const struct kk_cmd_buffer *cmd)
++{
++   util_dynarray_foreach(&cmd->ts_reads, struct kk_ts_range, range) {
++      util_dynarray_foreach(pending, struct kk_ts_resolve, resolve) {
++         if (resolve->dst_addr >= range->start &&
++             resolve->dst_addr < range->end)
++            return true;
++      }
++   }
++   return false;
++}
++
++/* Moves a command buffer's resolves to the submission's, before it is
++ * committed, after any resolves it needs from earlier command buffers. */
++static VkResult
++kk_ts_take_resolves(struct kk_queue *queue, struct util_dynarray *pending,
++                    struct kk_cmd_buffer *cmd)
++{
++   unsigned size = cmd->ts_resolves.size;
++   if (size == 0u)
++      return VK_SUCCESS;
++
++   void *dst = util_dynarray_grow_bytes(pending, 1u, size);
++   if (dst == NULL)
++      return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++   memcpy(dst, cmd->ts_resolves.data, size);
++   util_dynarray_clear(&cmd->ts_resolves);
++   return VK_SUCCESS;
++}
++
++/* Commits a command buffer that resolves the pending timestamps. Called with
++ * the queue's mutex held. */
++static VkResult
++kk_queue_resolve_timestamps_locked(struct kk_queue *queue,
++                                   struct util_dynarray *pending)
++{
++   struct kk_device *dev = kk_queue_device(queue);
++   struct vk_command_buffer *vk_cmd = NULL;
++   VkResult result;
++
++   if (util_dynarray_num_elements(pending, struct kk_ts_resolve) == 0u)
++      return VK_SUCCESS;
++
++   if (util_dynarray_num_elements(&queue->free_cmd_buffers,
++                                  struct vk_command_buffer *) > 0u) {
++      vk_cmd = util_dynarray_pop(&queue->free_cmd_buffers,
++                                 struct vk_command_buffer *);
++   } else {
++      result = kk_cmd_buffer_ops.create(
++         &queue->cmd_pool->vk, VK_COMMAND_BUFFER_LEVEL_PRIMARY, &vk_cmd);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
++   struct kk_cmd_buffer *cmd = container_of(vk_cmd, struct kk_cmd_buffer, vk);
++   VkCommandBuffer handle = kk_cmd_buffer_to_handle(cmd);
++   const VkCommandBufferBeginInfo begin_info = {
++      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
++      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
++   };
++   result = kk_BeginCommandBuffer(handle, &begin_info);
++   if (result != VK_SUCCESS)
++      goto release;
++
++   void *dst = util_dynarray_grow_bytes(&cmd->ts_resolves, 1u, pending->size);
++   if (dst == NULL) {
++      result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++      goto release;
++   }
++   memcpy(dst, pending->data, pending->size);
++   util_dynarray_clear(pending);
++   kk_cmd_flush_ts_resolves(cmd);
++
++   result = kk_EndCommandBuffer(handle);
++   if (result != VK_SUCCESS)
++      goto release;
++
++   struct kk_commit_data *commit = vk_alloc(&dev->vk.alloc, sizeof(*commit), 8,
++                                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   if (commit == NULL) {
++      result = vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
++      goto release;
++   }
++   commit->queue = queue;
++   commit->cmd = cmd;
++
++   queue->commits_in_flight++;
++   queue->work_in_flight++;
++   kk_queue_commit(queue, cmd, rerecord_commit_callback, commit);
++   return VK_SUCCESS;
++
++release:
++   kk_queue_release_cmd_buffer_locked(queue, cmd);
++   return result;
++}
++
+ static VkResult
+ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+-                               struct kk_cmd_buffer *cmd)
++                               struct kk_cmd_buffer *cmd,
++                               struct util_dynarray *ts_pending)
+ {
+    struct kk_device *dev = kk_queue_device(queue);
+    struct vk_command_buffer *vk_cmd = NULL;
+@@ -182,6 +289,15 @@ rerecord_and_commit_cmd_buffer(struct kk_queue *queue,
+    /* Need to ensure the new buffers allocated at record are resident. */
+    kk_device_make_resources_resident(dev);
+ 
++   if (kk_ts_pending_read_by(ts_pending, rerecord))
++      result = kk_queue_resolve_timestamps_locked(queue, ts_pending);
++   if (result == VK_SUCCESS)
++      result = kk_ts_take_resolves(queue, ts_pending, rerecord);
++   if (result != VK_SUCCESS) {
++      vk_free(&dev->vk.alloc, commit);
++      goto release;
++   }
++
+    queue->commits_in_flight++;
+    queue->work_in_flight++;
+    kk_queue_commit(queue, rerecord, rerecord_commit_callback, commit);
+@@ -495,6 +611,7 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       util_dynarray_fini(&fills);
+    }
+ 
++   struct util_dynarray ts_pending = UTIL_DYNARRAY_INIT;
+    for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
+       struct kk_cmd_buffer *cmd_buffer =
+          container_of(submit->command_buffers[i], struct kk_cmd_buffer, vk);
+@@ -507,11 +624,24 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       /* Metal's command buffers are one time use, re-record multiple
+        * submissions. */
+       if (cmd_buffer->submitted) {
+-         VkResult result = rerecord_and_commit_cmd_buffer(queue, cmd_buffer);
+-         if (result != VK_SUCCESS)
++         VkResult result =
++            rerecord_and_commit_cmd_buffer(queue, cmd_buffer, &ts_pending);
++         if (result != VK_SUCCESS) {
++            util_dynarray_fini(&ts_pending);
+             return result;
++         }
+       } else if (kk_cmd_buffer_has_work(cmd_buffer)) {
++         VkResult result = VK_SUCCESS;
+          mtx_lock(&queue->mutex);
++         if (kk_ts_pending_read_by(&ts_pending, cmd_buffer))
++            result = kk_queue_resolve_timestamps_locked(queue, &ts_pending);
++         if (result == VK_SUCCESS)
++            result = kk_ts_take_resolves(queue, &ts_pending, cmd_buffer);
++         if (result != VK_SUCCESS) {
++            mtx_unlock(&queue->mutex);
++            util_dynarray_fini(&ts_pending);
++            return result;
++         }
+          queue->work_in_flight++;
+          mtx_unlock(&queue->mutex);
+          kk_queue_commit(queue, cmd_buffer, commit_callback, dev);
+@@ -527,6 +657,17 @@ kk_queue_submit_locked(struct kk_queue *queue, struct vk_queue_submit *submit)
+       }
+    }
+ 
++   if (util_dynarray_num_elements(&ts_pending, struct kk_ts_resolve) > 0u) {
++      mtx_lock(&queue->mutex);
++      VkResult result = kk_queue_resolve_timestamps_locked(queue, &ts_pending);
++      mtx_unlock(&queue->mutex);
++      if (result != VK_SUCCESS) {
++         util_dynarray_fini(&ts_pending);
++         return result;
++      }
++   }
++   util_dynarray_fini(&ts_pending);
++
+    for (uint32_t i = 0u; i < submit->signal_count; ++i) {
+       struct vk_sync_signal *signal = &submit->signals[i];
+       struct kk_sync_timeline *sync =
+-- 
+2.54.0 (Apple Git-157)
+
