@@ -14,6 +14,12 @@ finish."*
 
 `hadron status` tells you from a terminal whether Steam is set up.
 
+If you take part in Steam's client beta, a beta build can change what Hadron hooks in Steam. When
+Hadron does not recognise the build it leaves Steam alone, so Steam starts but without Hadron's
+games, and `~/Library/Application Support/notproton/notproton.log` says which probe failed.
+Repair does not help then: leave the beta (Steam **Settings → Interface → Client Beta
+Participation**) until Hadron supports that build.
+
 ## Setup fails with "Operation not permitted"
 
 macOS did not let Hadron change Steam. Allow Hadron under **System Settings → Privacy & Security →
