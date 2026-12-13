@@ -1,4 +1,4 @@
-From f59c812e12405e32f69b586a51396871fbacffae Mon Sep 17 00:00:00 2001
+From c4eee0c23cb1714e1ec29dd431520426e96bb5de Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 3 Dec 2026 20:09:28 -0500
 Subject: [PATCH] winemac.drv: Leave a window at the top of the screen and hide
@@ -18,13 +18,22 @@ window is showing, set the app's presentation to hide the menu bar, and the
 Dock with it as Cocoa requires, until the pointer reaches the top edge, as a
 full-screen app does; this applies only while the app is active.
 
+Decide that on where Wine put each window, not on its Cocoa frame, and leave
+out windows that show nothing. Hiding the menu bar makes Cocoa re-place
+windows for the new screen layout; WiX's hidden 0x0 message window went from
+the top row to y = 447, so the menu bar came back, Wine put the window back,
+and so on without end. Its thread then never reached a posted WM_CLOSE, and
+every WiX installer (the Visual C++ redistributables) waited out two 15 s
+timeouts.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
 ---
  dlls/winemac.drv/cocoa_app.h    |  1 +
- dlls/winemac.drv/cocoa_app.m    | 53 +++++++++++++++++++++++++++++++++
- dlls/winemac.drv/cocoa_window.m | 21 ++++++++++++-
- 3 files changed, 74 insertions(+), 1 deletion(-)
+ dlls/winemac.drv/cocoa_app.m    | 61 +++++++++++++++++++++++++++++++++
+ dlls/winemac.drv/cocoa_window.h |  2 ++
+ dlls/winemac.drv/cocoa_window.m | 22 +++++++++++-
+ 4 files changed, 85 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
 index 8e66af9ab7..db335d886f 100644
@@ -39,10 +48,10 @@ index 8e66af9ab7..db335d886f 100644
      - (BOOL) handleEvent:(NSEvent*)anEvent;
      - (void) didSendEvent:(NSEvent*)anEvent;
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 7e65cb905b..627f6ea074 100644
+index 7e65cb905b..1bb51e9c54 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
-@@ -548,9 +548,62 @@ - (WineWindow*) frontWineWindow
+@@ -548,9 +548,70 @@ - (WineWindow*) frontWineWindow
          return nil;
      }
  
@@ -70,23 +79,31 @@ index 7e65cb905b..627f6ea074 100644
 +                                                    NSApplicationPresentationAutoHideDock;
 +        BOOL underMenuBar = FALSE;
 +
++        /* A window that shows nothing (an empty one, like the hidden message window of WiX's
++           installers) does not count, and the test is on where Wine put the window: hiding the menu
++           bar makes Cocoa re-place windows for the new screen layout, and a decision taken on that
++           place would bring the menu bar back, which re-places them again, without end. */
 +        for (NSWindow* window in [NSApp windows])
 +        {
-+            NSScreen* screen;
-+            NSRect frame, strip;
++            WineWindow* wineWindow;
 +
 +            if (![window isKindOfClass:[WineWindow class]] || ![window isVisible] ||
-+                [window isMiniaturized] || ![window isOnActiveSpace] || ((WineWindow*)window).fullscreen)
++                [window isMiniaturized] || ![window isOnActiveSpace])
 +                continue;
-+            if (!(screen = [window screen])) continue;
-+            frame = [screen frame];
-+            strip = NSMakeRect(NSMinX(frame), NSMaxY(frame) - menu_bar_height(screen),
-+                               NSWidth(frame), menu_bar_height(screen));
-+            if (NSIntersectsRect([window frame], strip))
++            wineWindow = (WineWindow*)window;
++            if (wineWindow.fullscreen || ![wineWindow presentsVisibleContent]) continue;
++            for (NSScreen* screen in [NSScreen screens])
 +            {
-+                underMenuBar = TRUE;
-+                break;
++                NSRect frame = [screen frame];
++                NSRect strip = NSMakeRect(NSMinX(frame), NSMaxY(frame) - menu_bar_height(screen),
++                                          NSWidth(frame), menu_bar_height(screen));
++                if (NSIntersectsRect(wineWindow.wineFrame, strip))
++                {
++                    underMenuBar = TRUE;
++                    break;
++                }
 +            }
++            if (underMenuBar) break;
 +        }
 +
 +        /* Leave options someone else set (full-screen presentation, a hidden menu bar) alone. */
@@ -105,11 +122,32 @@ index 7e65cb905b..627f6ea074 100644
          NSMutableArray* wineWindows;
          NSNumber* windowNumber;
          NSUInteger nextFloatingIndex = 0;
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 6e5e7e81c6..22662332c5 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -91,6 +91,8 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ @property (readonly, getter=isFullscreen, nonatomic) BOOL fullscreen;
+ @property (readonly, getter=isFakingClose, nonatomic) BOOL fakingClose;
+ @property (readonly, nonatomic) NSRect wine_fractionalFrame;
++/* Where Wine last put the window, which Cocoa's own adjustments do not change. */
++@property (readonly, nonatomic) NSRect wineFrame;
+ 
+ /* Whether this window, when ordered in and not miniaturized, would appear to
+    the user on-screen. That means it has a non-zero size and is not empty-
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 6d7d063f9f..d6926e779f 100644
+index 6d7d063f9f..508a125e80 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -1859,6 +1859,8 @@ - (void) updateFullscreen
+@@ -914,6 +914,7 @@ @implementation WineWindow
+     @synthesize drawnSinceShown;
+     @synthesize minimizeAwaitingStart;
+     @synthesize shapeChangedSinceLastDraw;
++    @synthesize wineFrame;
+     @synthesize usePerPixelAlpha;
+     @synthesize ime_update, commandDone;
+     @synthesize contentViewMaskLayers;
+@@ -1859,6 +1860,8 @@ - (void) updateFullscreen
  
              [controller adjustWindowLevels];
          }
@@ -118,7 +156,7 @@ index 6d7d063f9f..d6926e779f 100644
      }
  
      - (void) setFrameAndWineFrame:(NSRect)frame
-@@ -2329,8 +2331,25 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
+@@ -2329,8 +2332,25 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
          // it.
          NSArray* screens = [NSScreen screens];
          NSRect contentRect = [self contentRectForFrameRect:frameRect];
