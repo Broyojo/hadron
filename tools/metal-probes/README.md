@@ -13,6 +13,13 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   entries each)
 - `timestamp-granularity.m`: timestamps in one compute encoder: relaxed ones fill only the first four
   entries, with one value, and leave the rest 0; precise ones after dispatches are all filled
+- `timestamp-cost.m`: what a timestamp costs the GPU by how it is written (a precise one in a compute
+  encoder about nothing, one on the command buffer 7 to 20 µs, one with its resolve in the same
+  command buffer about 100 µs)
+- `resolve-cost.m`: what `resolveCounterHeap` costs (about 75 µs a call between two command buffers'
+  work, whatever the number of entries; almost nothing in one command buffer after the work), that
+  resolves in a later command buffer read every earlier command buffer's timestamps, and that
+  precise timestamps in overlapping command buffers can decrease while command-buffer ones do not
 - `sparse.m`, `heap.m`, `ptr.m`: placement sparse buffers, heaps and mapping updates
 - `tiles.m`, `tail.m`, `view.m`: sparse texture tile shapes, mip tails, residency through views
 - `tb.m`, `tb2.m`, `tb3.m`: texel-buffer views of sparse buffers

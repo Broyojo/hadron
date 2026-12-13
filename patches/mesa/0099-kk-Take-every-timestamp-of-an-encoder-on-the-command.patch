@@ -1,0 +1,238 @@
+From 507d8601182d3972bdebfaa73e3e46ee99c9af2c Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 13 Dec 2026 05:40:39 -0500
+Subject: [PATCH] kk: Take every timestamp of an encoder on the command buffer
+ after it
+
+A timestamp written while a compute encoder was open was a precise
+timestamp in the encoder, after a dispatch that gave it work to follow,
+and the encoder then ended with a barrier from all stages to the blit
+stage, where its resolve runs. A precise timestamp waits only for the
+encoder's own work: with command buffers overlapping, one read earlier
+than a timestamp of an earlier command buffer in 57 of 200 cases with an
+execution-only barrier and in about 5 of 200 with the barrier's cache
+flush, while Vulkan takes a bottom-of-pipe timestamp after all earlier
+commands. The dispatch, the timestamp and the barrier also cost Subnautica
+2 about 2 of its 21 frames per second at a quarter of its resolution.
+
+Timestamps written in a compute encoder now go the way of those written
+in a render encoder: all of an encoder's resolve from one entry, written
+with the command buffer's writeTimestampIntoHeap after the encoder ends,
+once everything recorded before it has completed. Vulkan allows a
+timestamp to be taken at any later point at which its stage has
+completed. A timestamp written with no encoder open is taken on the
+command buffer at once. The compute encoder timestamp is no longer used.
+
+Generated-by: LLM
+---
+ src/kosmickrisp/bridge/mtl_encoder.h       |  3 --
+ src/kosmickrisp/bridge/mtl_encoder.m       | 18 ---------
+ src/kosmickrisp/bridge/stubs/mtl_encoder.c |  6 ---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c     | 29 +++++---------
+ src/kosmickrisp/vulkan/kk_cmd_buffer.h     |  9 ++---
+ src/kosmickrisp/vulkan/kk_query_pool.c     | 46 ++++++++++------------
+ 6 files changed, 32 insertions(+), 79 deletions(-)
+
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.h b/src/kosmickrisp/bridge/mtl_encoder.h
+index 9d215bc6143..04691b50e71 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.h
++++ b/src/kosmickrisp/bridge/mtl_encoder.h
+@@ -149,9 +149,6 @@ void mtl_draw_indexed_primitives_indirect(mtl_render_encoder *encoder,
+                                           uint64_t index_buffer_length,
+                                           uint64_t addr);
+ 
+-void mtl_compute_write_timestamp(mtl_compute_encoder *encoder,
+-                                 mtl_counter_heap *heap, uint32_t index);
+-
+ void mtl_render_write_timestamp(mtl_render_encoder *encoder,
+                                 enum mtl_render_stages stage,
+                                 mtl_counter_heap *heap, uint32_t index);
+diff --git a/src/kosmickrisp/bridge/mtl_encoder.m b/src/kosmickrisp/bridge/mtl_encoder.m
+index 5ddfeca1672..9058a13fc3b 100644
+--- a/src/kosmickrisp/bridge/mtl_encoder.m
++++ b/src/kosmickrisp/bridge/mtl_encoder.m
+@@ -518,24 +518,6 @@
+    }
+ }
+ 
+-void
+-mtl_compute_write_timestamp(mtl_compute_encoder *encoder,
+-                            mtl_counter_heap *heap, uint32_t index)
+-{
+-   @autoreleasepool {
+-      id<MTL4ComputeCommandEncoder> enc =
+-         (id<MTL4ComputeCommandEncoder>)encoder;
+-      id<MTL4CounterHeap> h = (id<MTL4CounterHeap>)heap;
+-      /* Relaxed timestamps in a compute encoder fill only the first four
+-       * entries (with one shared value) and leave the rest 0, so queries
+-       * after the fourth in an encoder would read 0. Precise ones are
+-       * sampled after each dispatch, which the caller always records first. */
+-      [enc writeTimestampWithGranularity:MTL4TimestampGranularityPrecise
+-                                intoHeap:h
+-                                 atIndex:index];
+-   }
+-}
+-
+ void
+ mtl_render_write_timestamp(mtl_render_encoder *encoder,
+                            enum mtl_render_stages stage, mtl_counter_heap *heap,
+diff --git a/src/kosmickrisp/bridge/stubs/mtl_encoder.c b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+index 474f28ae113..9d5968f3c95 100644
+--- a/src/kosmickrisp/bridge/stubs/mtl_encoder.c
++++ b/src/kosmickrisp/bridge/stubs/mtl_encoder.c
+@@ -274,12 +274,6 @@ mtl_render_write_timestamp(mtl_render_encoder *encoder,
+ {
+ }
+ 
+-void
+-mtl_compute_write_timestamp(mtl_compute_encoder *encoder,
+-                            mtl_counter_heap *heap, uint32_t index)
+-{
+-}
+-
+ void
+ mtl_render_set_color_store_action(mtl_render_encoder *encoder,
+                                   enum mtl_store_action action, uint32_t index)
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 583ee732e9f..4b822532667 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -64,8 +64,7 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->post_render_stats);
+    util_dynarray_clear(&cmd->ts_resolves);
+    util_dynarray_clear(&cmd->ts_reads);
+-   cmd->ts_render.heap = NULL;
+-   cmd->ts_written = false;
++   cmd->ts_encoder.heap = NULL;
+ }
+ 
+ /* Ends Metal command buffer recording and returns allocator to pool for reuse */
+@@ -433,18 +432,16 @@ cs_get_compute(struct kk_cmd_buffer *cmd)
+ static void
+ end_encoder(struct kk_cmd_buffer *cmd, mtl_command_encoder *encoder)
+ {
+-   struct kk_device *dev = kk_cmd_buffer_device(cmd);
+-
+-   /* Resolving the counter heap is part of MTL_STAGE_BLIT. The resolves wait
+-    * for the end of the command buffer, so every encoder that wrote a
+-    * timestamp keeps the blit work after it. */
+-   if (cmd->ts_written)
+-      mtl_barrier_after_stages(encoder, kk_enabled_stages(dev), MTL_STAGE_BLIT,
+-                               MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+-   cmd->ts_written = false;
+-
+    mtl_end_encoding(encoder);
+    mtl_release(encoder);
++
++   /* After everything before it in the command buffer has completed, take
++    * the timestamp that the encoder's timestamp queries resolve from. */
++   if (cmd->ts_encoder.heap) {
++      mtl_command_write_timestamp(cmd->metal.cmd_buf, cmd->ts_encoder.heap,
++                                  cmd->ts_encoder.index);
++      cmd->ts_encoder.heap = NULL;
++   }
+ }
+ 
+ static int
+@@ -716,14 +713,6 @@ cs_end(struct kk_cmd_buffer *cmd)
+    if (cmd->metal.render) {
+       end_encoder(cmd, cmd->metal.render);
+       cmd->metal.render = NULL;
+-
+-      /* After everything before it in the command buffer has completed, take
+-       * the timestamp that the encoder's timestamp queries resolve from. */
+-      if (cmd->ts_render.heap) {
+-         mtl_command_write_timestamp(cmd->metal.cmd_buf, cmd->ts_render.heap,
+-                                     cmd->ts_render.index);
+-         cmd->ts_render.heap = NULL;
+-      }
+       flush_post_render_writes(cmd);
+    }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+index 41552924a28..97304d9ce6a 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
+@@ -313,16 +313,13 @@ struct kk_cmd_buffer {
+     * buffer copies or resets: resolves still pending for them from earlier
+     * command buffers must land before it. */
+    struct util_dynarray ts_reads;
+-   /* The current encoder wrote a timestamp: when it ends, it must keep later
+-    * blit work, where the resolves run, after itself. */
+-   bool ts_written;
+    /* The counter-heap entry that every timestamp written in the current
+-    * render encoder resolves from, or heap NULL if none was written. It is
+-    * written on the command buffer when the encoder ends. */
++    * encoder resolves from, or heap NULL if none was written. It is written
++    * on the command buffer when the encoder ends. */
+    struct {
+       mtl_counter_heap *heap;
+       uint32_t index;
+-   } ts_render;
++   } ts_encoder;
+    /* Deferred writes due to being mid render encoder */
+    struct util_dynarray post_render_writes;
+    struct util_dynarray post_render_stats;
+diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
+index 733e167a0de..d0de61aa82b 100644
+--- a/src/kosmickrisp/vulkan/kk_query_pool.c
++++ b/src/kosmickrisp/vulkan/kk_query_pool.c
+@@ -505,35 +505,29 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+    mtl_counter_heap *heap = chunk->heap;
+    uint32_t heap_index = chunk->base + query % KK_TS_CHUNK_ENTRIES;
+ 
+-   if (cmd->metal.render) {
+-      /* Timestamps written into a render encoder are not usable: on M4 with
+-       * macOS 27 Metal leaves entries unwritten (0) after the first four in
+-       * an encoder and when no draw came before them, the ones it writes
+-       * after draws all hold one value for the pass, and nothing orders them
+-       * after the work of earlier encoders. So every timestamp of the encoder
+-       * resolves from one entry, which cs_end writes on the command buffer
+-       * after the encoder, once all work recorded before it has completed.
+-       * Vulkan allows this: a timestamp may be written at any later point at
+-       * which the stage has completed. */
+-      if (!cmd->ts_render.heap) {
+-         cmd->ts_render.heap = heap;
+-         cmd->ts_render.index = heap_index;
++   if (cmd->metal.render || cmd->metal.compute) {
++      /* Timestamps written into an encoder are not usable. In a render
++       * encoder on M4 with macOS 27, Metal leaves entries unwritten (0) after
++       * the first four and when no draw came before them, and the ones it
++       * writes after draws all hold one value for the pass. In a compute
++       * encoder, precise timestamps wait only for the encoder's own work, so
++       * one can read earlier than a timestamp of an earlier command buffer
++       * still running, and they cost Subnautica 2 about 6% of its frame rate.
++       * So every timestamp of an encoder resolves from one entry, which
++       * end_encoder writes on the command buffer after the encoder, once all
++       * work recorded before it has completed. Vulkan allows this: a
++       * timestamp may be written at any later point at which the stage has
++       * completed. */
++      if (!cmd->ts_encoder.heap) {
++         cmd->ts_encoder.heap = heap;
++         cmd->ts_encoder.index = heap_index;
+       } else {
+-         heap = cmd->ts_render.heap;
+-         heap_index = cmd->ts_render.index;
++         heap = cmd->ts_encoder.heap;
++         heap_index = cmd->ts_encoder.index;
+       }
+    } else {
+-      /* compute encoder active or nothing active. If the latter, the write will
+-       * create a new compute encoder.  The timestamp write needs compute work
+-       * in the encoder to trigger it.  Rewrite the low half of the sentinel the
+-       * report already holds, which leaves the query unavailable until the
+-       * resolve lands. */
+-      libkk_write_u32(cmd, kk_grid_1d(1), true,
+-                      kk_query_report_addr(dev, pool, query),
+-                      (uint32_t)LIBKK_QUERY_UNAVAILABLE);
+-
+-      mtl_compute_write_timestamp(cmd->metal.compute, heap, heap_index);
+-      cmd->ts_written = true;
++      /* No encoder open: all work recorded before is in the command buffer. */
++      mtl_command_write_timestamp(cmd->metal.cmd_buf, heap, heap_index);
+    }
+ 
+    /* Resolve the Metal timestamp value to all multiview query indices so that
+-- 
+2.54.0 (Apple Git-157)
+
