@@ -158,7 +158,7 @@ index 18f27d99a6..ebb08fe0bf 100644
  extern void macdrv_status_item_mouse_move(const macdrv_event *event);
  
  extern void check_retina_status(void);
-+extern BOOL macdrv_main_display_is_hidpi(void);
++extern WINBOOL macdrv_main_display_is_hidpi(void);
  extern void init_user_driver(void);
  
  extern struct format_entry *get_format_entries(CFTypeRef pasteboard, UINT *entries_size);
