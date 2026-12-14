@@ -5108,3 +5108,20 @@ posting about 780 moves a second for 5 s, three runs each, idle window server, 1
 Plain moves now arrive like drags. `windowNumberAtPoint:` itself measured mean 41 us, p99 90 us,
 max 4.2 ms idle; its cost under a game's presentation load, which the report is about, was not
 measured here.
+## Alpha cursors and Dock icons were drawn darker at their soft edges (#89, issue #55)
+
+winemac turns a Windows cursor or icon frame into a `CGImage` by drawing it with `DrawIconEx`
+onto a cleared 32-bit buffer (`create_cgimage_from_icon_bitmaps`, `image.c`). For a frame with
+alpha, `DrawIconEx` alpha-blends the icon's premultiplied bitmap onto the buffer, which leaves the
+colours premultiplied, but the buffer went to Core Graphics as straight alpha
+(`kCGImageAlphaFirst`). Every partly transparent pixel came out darker.
+
+**Measured** (`tests/win/alpha-cursor.c`: a 32x32 cursor, left half white at alpha 128, right
+half opaque red; the cursor macOS shows read back with `NSCursor.currentSystem`): before,
+(128, 128, 128, 128) for the white half; with wine 0055, (255, 255, 255, 128). Red unchanged.
+Subnautica's cursor, read back the same way over its menu: an edge pixel at alpha 193 went from
+(69, 139, 145) to (91, 184, 192), the arrow's own cyan; over a light background its edges had a
+dark fringe, now gone. Whether this is what #55 reported ("artifacts") still needs a look by eye.
+
+**Fix** (wine 0055): declare the buffer premultiplied. Upstream winemac has the same code. The
+same function makes Dock and status-item icons from a program's icon, so those get the fix too.
