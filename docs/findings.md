@@ -3691,7 +3691,7 @@ for empty sources are the game's, and Windows logs them too. It compiles the FXA
 Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on the mac-mini
 (macOS 27.2.1, test-0.4.2 runtime), 2026-12-14:
 
-| Case | Microsoft's d3dx9_35 | Wine (vkd3d-shader) before | with patch 0055 |
+| Case | Microsoft's d3dx9_35 | Wine (vkd3d-shader) before | with patch 0056 |
 |---|---|---|---|
 | `sampler` to a `sampler2D` / `sampler3D` / `samplerCUBE` parameter | compiles, constant table `sampler2D` / `sampler3D` / `samplerCUBE` | no compatible declaration | as Microsoft |
 | three `sampler`s to `sampler2D` parameters in one call | compiles, `sampler2D` | no compatible declaration | as Microsoft |
@@ -3702,7 +3702,7 @@ Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on t
 | overloads for `sampler2D` and `sampler3D`, given a `sampler` | X3067, ambiguous | error | error (ambiguous) |
 | empty source | X3501 | E5005 | E5005 |
 
-Wine patch 0055 changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
+Wine patch 0056 changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
 links): a sampler without a dimension converts implicitly to one with a dimension, other than a
 comparison sampler, and is passed without a cast, so the parameter refers to the sampler itself
 and how it's sampled gives its dimension in the constant table, as for a direct `tex2D(s, ...)`.
