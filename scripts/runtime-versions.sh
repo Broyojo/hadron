@@ -131,8 +131,8 @@ runtime_in_use() {
         rm -f "$_mark"
     done
     _real=$(cd "$1" 2>/dev/null && pwd -P) || return 0
-    _wine=$(ps -U "$(id -u)" -o pid=,command= 2>/dev/null) || return 0
-    printf '%s\n' "$_wine" | grep -E 'C:\\windows|C:\\Program Files|Z:\\|wine' |
+    _wine=$(ps -U "$(id -u)" -o pid=,stat=,ucomm= 2>/dev/null) || return 0
+    printf '%s\n' "$_wine" | awk '$2 !~ /^Z/ && $3 ~ /^wine/' |
         while read -r _pid _rest; do
             if _files=$(lsof -a -p "$_pid" -d txt -Fn 2>/dev/null); then
                 printf '%s\n' "$_files" | grep -qF "$_real/" && exit 3
