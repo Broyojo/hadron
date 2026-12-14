@@ -3664,3 +3664,70 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## SpaceEngine's first start grew to 22 GB: Zink's shader queue kept the NIR of every waiting shader (fixed, #124)
+
+SpaceEngine (OpenGL, so Zink on KosmicKrisp) builds a cache of its shader programs the first time
+it starts, or after the driver's version string changes: 1,823 programs, compiled and linked on
+eight worker threads, each with its own context sharing objects with the main one. On the mac-mini
+(M4, 16 GB), with the test build 0.4.2-15f8f31, that start grew by about 2 GB every 16 seconds,
+to 22 GB with 1.4 GB of swap and memory pressure 2; the next start, which loads the programs from the game's own cache with
+`glProgramBinary`, stays at 7.8 to 8.5 GB.
+
+**Where the memory was.** `footprint` put all of the growth in `Malloc Small`: native `malloc`, not
+Metal (`IOAccelerator` stayed at 37 MB until the menu), not the emulated game's heap (`Untagged`,
+flat at 127 MB). Mesa's disk cache was not it: with `MESA_SHADER_CACHE_DISABLE=true` the growth was
+the same. With `MallocStackLogging=lite` (a test copy of `scripts/play` passed it on) and Mesa built
+with symbols, `heap` and `malloc_history` at 5.9 GB, 273 programs in: 5.3 GB of live allocations,
+2% fragmentation, 3.8 GB of it NIR (`gc_alloc_size`) and 1.35 GB more NIR blocks (`rzalloc`), made
+by `st_link_shader`. That is the linked program's NIR, which the state tracker hands to Zink's
+`zink_create_gfx_shader_state()`. Zink queues the shader on `cache_get_thread` for
+`zink_shader_init()` and frees the NIR when that job has run. `sample` showed the queue's four
+threads busy in `zink_shader_init()` (NIR optimization) and the game's eight `glthread` threads
+busy linking: eight threads made shaders, four finished them, and the queue, created with
+`UTIL_QUEUE_INIT_RESIZE_IF_FULL`, kept every waiting shader's NIR, 10 to 20 MB each for these
+shaders.
+
+At the menu after a normal start (`PreloadShaders 2`, 345 programs) the queue had drained, but the
+memory stayed with the process: 1.1 GB live, 1.8 GB free and 62% fragmented in malloc's small
+regions, which macOS's allocator does not give back.
+
+**Fix (Mesa 0080).** Zink counts the shaders queued for or running `zink_shader_init()`; once there
+are as many as the queue has threads, the thread creating the next shader initializes it itself,
+as `ZINK_DEBUG=nobgc` does for all of them. The waiting NIR is then bounded by the queue's thread
+count, and the work spreads over the application's threads as well.
+
+SpaceEngine, from a fresh prefix cache and Mesa cache, Mesa main (debugoptimized, no assertions)
+with and without 0080, through `steam-run` and `scripts/play` with a 12 GB watchdog limit:
+
+| Start | Without 0080 | With 0080 |
+|---|---|---|
+| All 1,823 programs (`PreloadShaders 1`, as a first start) | stopped by the watchdog at 12.4 GB after 585 programs | all compiled after 227 s, 12.1 GB peak at the menu, no swap growth |
+| Footprint after about 580 programs | 12.4 GB (585) | 3.6 GB (576) |
+| Normal start (`PreloadShaders 2`, 345 programs) | menu after 42 s, 9.2 GB peak, 3.4 GB of malloc | menu after 37 s, 7.2 GB peak, 1.5 GB of malloc |
+
+The menu itself takes 3.9 GB of Metal memory and 1.5 GB of the game's heap.
+
+**What is left.** At the menu after compiling all 1,823 programs with 0080, 5.7 GB is live malloc,
+7% fragmented: 2.9 GB is the unlinked NIR that the GLSL compiler keeps for each shader object
+(`_mesa_glsl_compile_shader` stores `gl_shader::nir` until the shader is deleted, and SpaceEngine
+keeps its shaders), 0.9 GB the state tracker's two serialized copies of each program's NIR, 0.8 GB
+Zink's serialized NIR per shader (a `struct blob` that keeps its spare capacity), 0.33 GB the
+shader sources. Keeping the unlinked NIR serialized until a link needs it would save about 2 GB
+here; it touches the GLSL linker, which reads `shader_list[i]->nir` in many places and can run on
+several contexts at once for one shader, so it is a change of its own.
+
+`tests/win/gl-link-threads.c` links programs as SpaceEngine does: eight threads with shared
+contexts, large distinct fragment shaders, the programs kept. It shows the unlinked NIR above: 320
+programs of 2,000 statements took the process to 5.1 GB with their shaders kept and 1.4 GB with them
+deleted after linking. It does not reproduce the queue's backlog: with or without 0080 the
+numbers are the same (1,428 and 1,450 MB), and its shaders are linked about as fast (12 a second
+over eight threads) as the queue initializes them. SpaceEngine's shaders cost the queue more,
+and only the game showed the difference.
+
+The conformance suites on the mini, Mesa main with and without 0080, give the same results:
+OpenGL ES 3.1 35,078 pass, OpenGL ES 3 42,494 pass and 5 warnings, both as in `gles31-r13` and
+`gles3-r13`, and OpenGL 4.6 15,303 pass, 2 fail and 1 warning, the same tests in both builds
+and the same as the full run on Mesa main in docs/conformance.md: the known
+`limits.max_fragment_input_components` and `direct_state_access.buffers_errors`, a test that
+predates Mesa's `GL_MESA_map_buffer_client_pointer`.
