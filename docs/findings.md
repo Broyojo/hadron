@@ -3664,3 +3664,66 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Kerbal Space Program never left "Loading...": exceptions left x87 at single precision (fixed, #121)
+
+Starting a new Sandbox game in Kerbal Space Program 1.12.5 (64-bit Unity 2019, Mono, D3D11 through
+DXMT) on the mini stopped at "Loading..." for good, with `KSP.log` repeating `IndexOutOfRangeException`
+in `MapSO.GreyFloat`, from `PQSMod_VertexHeightMap.OnVertexBuildHeight`. The first one already
+came at the main menu, from `PQSCity2.Orientate`. Not every launch: of the stock launches to the
+main menu, 7 of 11 had it.
+
+**Math first, ruled out.** `tests/win/math-sweep.c` prints the exact results of ucrtbase's and
+msvcrt's math functions (loaded with `GetProcAddress`) and of the SSE, SSE4.1 and x87 conversion,
+rounding and transcendental instructions over about 2400 inputs per function, in all four rounding
+modes; `tests/win/math-sweep-check.c` checks them on the Mac against its libm and the SDM's
+semantics. The Windows reference VM was stopped, so the reference is that. Under Hadron every CRT
+function and every SSE instruction agreed (to 4 ulps for transcendental functions, exactly for the
+rest). The x87 differences are all FEX's, and none is in this path: FSIN and FCOS of a finite
+argument of 2^63 or more give 0 with C2 clear, where the hardware leaves the operand with C2 set; FSIN,
+FPATAN, F2XM1 and FYL2XP1 lose the sign of -0; FPATAN(-0, x < 0) gives +pi; F2XM1 and FYL2XP1 turn a NaN
+into a number; FYL2X(0) gives -16384 and FYL2X(inf) 16384; F2XM1 and FYL2XP1 flush denormals to 0.
+Unity's Mono and UnityPlayer link the MSVC runtime statically, so their `Math.Asin` and the like
+run as x86 code; a probe plugin (below) compared those in the game, and they agreed too.
+
+**What it was.** KSP's maps were whole (a probe plugin read every height map's size and data, and
+200,000 random directions per body went through `GetPixelFloat` without an exception). A small
+native DLL called from the plugin each frame reported the main thread's x87 control word: on every
+launch that failed it had gone from 0x27f to 0 during loading, on every launch that passed it stayed
+0x27f (12 launches). With it at 0, `Math.Sqrt(1.7)` gave `0x3ff4dc87e0000000` instead of
+`0x3ff4dc87d61451da`: Unity's Mono computes `Math.Sqrt` with FSQRT, and a control word of 0 sets the
+x87 precision to 24 bits (and unmasks every x87 exception). In one launch the change came 100 ms
+before the first exception. KSP's `PQS.BuildVertexMapCoords` divides by vector lengths and takes
+`Math.Asin` of the quotient without clamping it; at single precision the quotient passes 1, the
+longitude is NaN, and `(int)Math.Floor(NaN)` indexes the map.
+
+The 0 comes from Wine. Under ARM64EC an x64 thread's context goes through an arm64 one, which has
+no x87 control, status or tag word, and `context_arm_to_x64()` (`dlls/ntdll/unwind.h`) clears the
+whole x64 context and never sets them. The context an exception handler gets is made there, and so
+is the one FEX resumes from (`dispatch_emulation()`; FEX loads `FltSave.ControlWord` into its state).
+`tests/win/x87-after-exception.c` takes an access violation that a vectored handler resumes, as
+Mono does for a null reference: the control word comes back as 0 and FSQRT(2) as
+1.4142135381698608. The 32-bit (WoW64) build keeps it. Upstream Wine has the same code.
+
+Wine 0055 sets the control word to 0x27f there, the value Windows starts a thread with and the one
+`capture_context()` already gives `RtlCaptureContext()`. A program that set a different control word
+and then takes an exception gets 0x27f back; that needs the emulator to carry the word, as below.
+With 0055 (built from the 0.4.2 test build's Wine, `ntdll.dll` swapped into a copy of that runtime):
+`x87-after-exception` passes, 64- and 32-bit; KSP reached the main menu with the control word at 0x27f
+and no exception on 11 launches of 11, and a new Sandbox game reached the Space Center.
+
+Open, for FEX (its ARM64EC module, not patched here: FEX takes no AI-written code):
+
+- The x87 stack does not survive the round trip either. `StoreStateToPackedECContext()` packs
+  `State.mm` in physical register order and loses TOP and the tag word, and
+  `LoadStateFromECContext()` copies `FltSave.FloatRegisters`, which are in stack order, straight
+  back into `State.mm`. `x87-after-exception stack`, with 1 and pi loaded when the fault comes, reads
+  back 0 and 0 (TOP 6 becomes 0). Linux FEX rotates by TOP (`GuestFramesManagement.cpp`); the ARM64EC
+  module would need to pack in stack order, as FXSAVE does. x64 code rarely faults with values on the
+  x87 stack, but a thread suspended there would lose them too.
+- While checking that, a test thread looping over x87 code (`fld`, `fcos`, `fmulp`... with an
+  `InterlockedIncrement`) and suspended once with `SuspendThread()` never answered
+  `GetThreadContext()` (60 s); not followed up, and not compared with Windows yet.
+
+`tests/win/x87-xmm-registers.c` checks that the x87 fallbacks keep all of XMM0-15, MXCSR and the rest
+of the x87 stack; it passes (64- and 32-bit), which ruled that out on the way.
