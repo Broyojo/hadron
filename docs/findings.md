@@ -5586,3 +5586,64 @@ start), Pathologic's `engine.log` keeps the 13 lines for empty sources and adds 
 `motionblur.hlsl`'s file: the game now gets that far. It then logs "PostFX initialization ok". A new
 game's theatre prologue renders with the effects on; no comparison with Windows was made of how
 they look.
+
+## Help Wanted 2's menu: a shader Metal's compiler crashes on (worked around in DXMT, #123)
+
+Five Nights at Freddy's: Help Wanted 2 (2287520, Unreal Engine, Direct3D 11 through DXMT) showed
+black for about 2.5 minutes, then a blank menu, on the mini (M4, macOS 27.2.1). In the same minute
+the log had five `Failed to create PSO ... XPC_ERROR_CONNECTION_INTERRUPTED`, and
+MTLCompilerService left crash reports: SIGSEGV in `llvm::PHINode::removeIncomingValue`, called
+from an unnamed pass in the GPU compiler's libLLVM while AGXCompilerCore compiled a fragment
+program. That pass's strings are `llvm.agx2.tpp.visibility.pass`, `agx.early.fragment.tests`
+and `tpp.entry`: by its name, the pass that splits off the part of a fragment program that
+decides visibility (discard, sample mask).
+
+DXMT keeps what it compiles in `$(getconf DARWIN_USER_CACHE_DIR)dxmt/<exe>/shaders_<n>.db`
+(SQLite; the values are the metallibs), so the game's 102 shaders came out of the cache without
+running it again. Each pairing of their 48 fragment and 34 vertex functions was built as a
+pipeline from a small native program. Exactly one fragment shader takes the compiler down, every
+time, and with any vertex shader: the crash comes before Metal checks that the stages link. With
+`MTL_SHADER_VALIDATION=1` it compiles, since validation adds bounds checks and branches.
+
+LLVM's verifier accepts the shader. A small tool built against DXMT's LLVM 15 and its metallib
+writer turns a metallib into IR and back. With it the shader was cut down: by folding branches
+and zeroing instructions, keeping each change that still crashed the compiler, then by hand. All
+of these are needed:
+
+- a branch whose arm calls `air.discard_fragment` and then falls through, and a phi after it
+  that takes one value from that arm;
+- that phi written to the `[[sample_mask]]` output (into colour it compiles);
+- after it, a branch doing two device loads at addresses taken from a `flat` integer input (one
+  load, or an index from a constant buffer, compiles).
+
+DXMT's bounds-checked loads (`select` of the pointer and null) are not needed.
+
+The same shape in plain MSL, compiled by Metal at run time, crashes the compiler the same way:
+`tests/mac/metal-discard-sample-mask.m`. So does Apple's own front end's lowering of it, which is
+the reduced IR: discard in an arm, then a phi. Neither the pipeline descriptor (one colour
+attachment and no depth, or eight and depth-stencil) nor the compile options (safe math,
+optimise for size) change this. A fresh agent was given the IR, the MSL and the crash report, not
+this conclusion, and found nothing out of contract in any of them. It is a bug in Apple's
+compiler. Nothing has been filed.
+
+Fix: a pass at the end of airconv's pipeline (`DiscardPhiToSelectPass`, DXMT patch 0004)
+rewrites a two-way phi as a select on the branch condition when an arm of the branch only
+discards. The arms hold nothing else, so the program means the same. In the menu shader the mask
+becomes `select i1 %74, i32 0, i32 15`. It changes 2 of the game's 102 shaders. All 48 fragment
+shaders now compile, against 47 before, and so do the select and no-mask controls in the test.
+The DXMT shader cache's version gains a Hadron revision (`AIRCONV_VERSION * 100 + 1`), so a cache
+holding the crashing shader is not read back.
+
+In the game the menu draws. The test ran on the mini, from Steam in flat mode, on a copy of the
+combined test runtime test-0.4.2-ca8b849 with only `winemetal.so` replaced. That library was built
+from the main checkout's DXMT objects plus the two changed airconv files, and `lsof` showed the
+game loading it. The DXMT shader cache was empty. The EULA showed about a minute after Play, and
+the menu, fully drawn, 15 seconds after accepting it, against 2.5 minutes of black and then an
+empty menu before. The session log had no `Failed to create PSO`, and MTLCompilerService left no
+crash report.
+
+Open: in the menu shader every path discards. Both arms of the branch call
+`air.discard_fragment`, one writing mask 0 and the other 15. That is valid, but check it against
+the game's DXBC to make sure DXMT translated the two `discard`s' conditions correctly. The DXBC
+wasn't found: of the 20,144 `DXBC` headers in the game's pak, none hashes to any of the 102
+shaders in DXMT's cache, so the game's shader library is probably stored compressed.
