@@ -1,0 +1,141 @@
+From 4fc3cb9bd1d8396bfcd91362f7e8da7b5a542190 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 18:27:17 -0500
+Subject: [PATCH 55/56] dnsapi: Answer the computer's own .local name from its
+ interfaces.
+
+macOS names the computer "name.local", and resolving that name sends
+multicast DNS queries. macOS holds those until the user allows the
+program to use the local network, so the query waited out its 35 s
+timeout. Every process that loaded dnsapi paid it, wineboot among them,
+which held up the start of every game by about 45 s.
+
+Windows answers a query for its own name from its own interfaces,
+without asking the network; do the same for a name in the "local"
+domain. The addresses are the ones the default routes leave from.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/dnsapi/libresolv.c | 90 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 90 insertions(+)
+
+diff --git a/dlls/dnsapi/libresolv.c b/dlls/dnsapi/libresolv.c
+index dd9b32d00d..282a41a004 100644
+--- a/dlls/dnsapi/libresolv.c
++++ b/dlls/dnsapi/libresolv.c
+@@ -30,7 +30,14 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <sys/types.h>
++#include <sys/socket.h>
+ #include <unistd.h>
++#ifdef HAVE_IFADDRS_H
++# include <ifaddrs.h>
++#endif
++#ifdef HAVE_NET_IF_H
++# include <net/if.h>
++#endif
+ 
+ #ifdef HAVE_NETINET_IN_H
+ # include <netinet/in.h>
+@@ -325,6 +332,83 @@ static NTSTATUS resolv_query( void *args )
+     return ret;
+ }
+ 
++/* A name in the multicast DNS domain ("local", RFC 6762), as macOS gives the host itself. */
++static BOOL is_mdns_name( const char *name )
++{
++    size_t len = strlen( name );
++
++    if (len && name[len - 1] == '.') len--;
++    return len > 6 && !strncasecmp( name + len - 6, ".local", 6 );
++}
++
++/* The address the system would send from on its default route, if there is one. Connecting a
++ * UDP socket only chooses the route; nothing is sent. The destinations are documentation
++ * addresses (RFC 5737, RFC 3849). */
++static BOOL get_route_source( int family, void *addr )
++{
++    struct sockaddr_storage dst = {0}, src;
++    socklen_t len = sizeof(src);
++    BOOL ret = FALSE;
++    int fd;
++
++    if (family == AF_INET)
++    {
++        struct sockaddr_in *sin = (struct sockaddr_in *)&dst;
++        sin->sin_family = AF_INET;
++        sin->sin_port = htons( 9 );
++        sin->sin_addr.s_addr = htonl( 0xc0000201 ); /* 192.0.2.1 */
++    }
++    else
++    {
++        static const unsigned char doc6[16] = {0x20, 0x01, 0x0d, 0xb8, [15] = 1}; /* 2001:db8::1 */
++        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&dst;
++        sin6->sin6_family = AF_INET6;
++        sin6->sin6_port = htons( 9 );
++        memcpy( &sin6->sin6_addr, doc6, sizeof(doc6) );
++    }
++
++    if ((fd = socket( family, SOCK_DGRAM, 0 )) < 0) return FALSE;
++    if (!connect( fd, (struct sockaddr *)&dst, family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6) ) &&
++        !getsockname( fd, (struct sockaddr *)&src, &len ) && src.ss_family == family)
++    {
++        if (family == AF_INET) memcpy( addr, &((struct sockaddr_in *)&src)->sin_addr, 4 );
++        else memcpy( addr, &((struct sockaddr_in6 *)&src)->sin6_addr, 16 );
++        ret = TRUE;
++    }
++    close( fd );
++    return ret;
++}
++
++/* The host's own addresses, without asking the network: as Windows answers a query for its own
++ * name from its interfaces. Resolving a ".local" name would send multicast DNS queries, which
++ * macOS holds until the user allows the program local network access, and a process that loads
++ * dnsapi would wait out the query's timeout (35 s measured) before it could go on. */
++static void get_own_addresses( IP4_ADDRESS *ip4, IP6_ADDRESS *ip6 )
++{
++    BOOL have4 = get_route_source( AF_INET, ip4 ), have6 = get_route_source( AF_INET6, ip6 );
++#ifdef HAVE_IFADDRS_H
++    struct ifaddrs *ifs, *ifa;
++
++    if ((have4 && have6) || getifaddrs( &ifs )) return;
++    for (ifa = ifs; ifa; ifa = ifa->ifa_next)
++    {
++        if (!ifa->ifa_addr || !(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK)) continue;
++        if (!have4 && ifa->ifa_addr->sa_family == AF_INET)
++        {
++            memcpy( ip4, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, 4 );
++            have4 = TRUE;
++        }
++        else if (!have6 && ifa->ifa_addr->sa_family == AF_INET6 &&
++                 !IN6_IS_ADDR_LINKLOCAL( &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr ))
++        {
++            memcpy( ip6, &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr, 16 );
++            have6 = TRUE;
++        }
++    }
++    freeifaddrs( ifs );
++#endif
++}
++
+ static NTSTATUS get_hostinfo( void *args )
+ {
+     struct addrinfo hints = { .ai_flags = AI_CANONNAME }, *result, *next;
+@@ -339,6 +423,12 @@ static NTSTATUS get_hostinfo( void *args )
+ 
+     if (gethostname( params->name, DNS_MAX_NAME_LENGTH )) return map_h_errno( h_errno );
+ 
++    if (is_mdns_name( params->name ))
++    {
++        get_own_addresses( params->ip4, params->ip6 );
++        return ERROR_SUCCESS;
++    }
++
+     if (!getaddrinfo( params->name, NULL, &hints, &result ))
+     {
+         if (result->ai_canonname) strcpy( params->cname, result->ai_canonname );
+-- 
+2.54.0 (Apple Git-157)
+

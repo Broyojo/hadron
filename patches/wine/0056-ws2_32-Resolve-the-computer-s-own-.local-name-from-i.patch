@@ -1,0 +1,171 @@
+From 7478d3c947731566cfdb0a899467afc377bfc315 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 18:27:17 -0500
+Subject: [PATCH 56/56] ws2_32: Resolve the computer's own .local name from its
+ interfaces.
+
+As with dnsapi, getaddrinfo() on the name gethostname() returns sent
+multicast DNS queries on macOS and waited 35 s for them to time out
+before failing, where Windows answers at once with the addresses of its
+interfaces. List the interfaces' addresses instead, IPv6 first as
+Windows does, each passed through getaddrinfo() as a numeric host so
+that the service and hints apply as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/ws2_32/unixlib.c | 110 ++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 107 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ws2_32/unixlib.c b/dlls/ws2_32/unixlib.c
+index d16107be1a..e8ca7d2664 100644
+--- a/dlls/ws2_32/unixlib.c
++++ b/dlls/ws2_32/unixlib.c
+@@ -693,6 +693,101 @@ static BOOL addrinfo_in_list( const struct WS_addrinfo *list, const struct WS_ad
+     return FALSE;
+ }
+ 
++#ifdef HAVE_GETADDRINFO
++
++/* Whether node names this computer by its multicast DNS name ("name.local", as macOS gives the
++ * host; RFC 6762), or by that name without the domain. */
++static BOOL is_own_mdns_name( const char *node )
++{
++    char host[256];
++    size_t len, nlen;
++
++    if (!node || gethostname( host, sizeof(host) )) return FALSE;
++    host[sizeof(host) - 1] = 0;
++    len = strlen( host );
++    if (len && host[len - 1] == '.') host[--len] = 0;
++    if (len <= 6 || strcasecmp( host + len - 6, ".local" )) return FALSE;
++    nlen = strlen( node );
++    if (nlen && node[nlen - 1] == '.') nlen--;
++    return (nlen == len && !strncasecmp( node, host, len )) ||
++           (nlen == len - 6 && !strncasecmp( node, host, nlen ));
++}
++
++/* Resolve this computer's own name from its interfaces, as Windows does, instead of asking the
++ * network: resolving a ".local" name sends multicast DNS queries, which macOS holds until the
++ * user allows the program local network access, so the call would wait out the query's timeout
++ * (35 s measured) and then fail. Each address is passed through getaddrinfo() as a numeric host,
++ * so service and hints apply as usual. The list is allocated here: free it with free_own_info(). */
++static int getaddrinfo_own_name( const char *node, const char *service, const struct addrinfo *hints,
++                                 struct addrinfo **res )
++{
++#ifdef HAVE_IFADDRS_H
++    struct addrinfo numeric_hints = {0}, *list = NULL, **tail = &list, *info, *src;
++    struct ifaddrs *ifs, *ifa;
++    char addr[INET6_ADDRSTRLEN + IF_NAMESIZE + 2];
++    int family = hints ? hints->ai_family : AF_UNSPEC, pass;
++
++    if (getifaddrs( &ifs )) return EAI_FAIL;
++    if (hints) numeric_hints = *hints;
++    numeric_hints.ai_flags = (numeric_hints.ai_flags & ~AI_CANONNAME) | AI_NUMERICHOST;
++    numeric_hints.ai_canonname = NULL;
++    numeric_hints.ai_addr = NULL;
++    numeric_hints.ai_next = NULL;
++
++    /* IPv6 first, then IPv4, as Windows lists them; loopback only if nothing else is up. */
++    for (pass = 0; pass < 4 && !(pass >= 2 && list); pass++)
++    {
++        int want = (pass % 2) ? AF_INET : AF_INET6;
++        BOOL loopback = pass >= 2;
++
++        if (family != AF_UNSPEC && family != want) continue;
++        for (ifa = ifs; ifa; ifa = ifa->ifa_next)
++        {
++            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != want || !(ifa->ifa_flags & IFF_UP)) continue;
++            if (!!(ifa->ifa_flags & IFF_LOOPBACK) != loopback) continue;
++            if (getnameinfo( ifa->ifa_addr, want == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6),
++                             addr, sizeof(addr), NULL, 0, NI_NUMERICHOST )) continue;
++            if (getaddrinfo( addr, service, &numeric_hints, &info )) continue;
++            for (src = info; src; src = src->ai_next)
++            {
++                struct addrinfo *copy;
++
++                if (!(copy = calloc( 1, sizeof(*copy) + src->ai_addrlen ))) break;
++                *copy = *src;
++                copy->ai_addr = (struct sockaddr *)(copy + 1);
++                memcpy( copy->ai_addr, src->ai_addr, src->ai_addrlen );
++                copy->ai_canonname = NULL;
++                copy->ai_next = NULL;
++                *tail = copy;
++                tail = &copy->ai_next;
++            }
++            freeaddrinfo( info );
++        }
++    }
++    freeifaddrs( ifs );
++
++    if (!list) return EAI_NONAME;
++    if (hints && (hints->ai_flags & AI_CANONNAME)) list->ai_canonname = strdup( node );
++    *res = list;
++    return 0;
++#else
++    return EAI_NONAME;
++#endif
++}
++
++static void free_own_info( struct addrinfo *info )
++{
++    while (info)
++    {
++        struct addrinfo *next = info->ai_next;
++        free( info->ai_canonname );
++        free( info );
++        info = next;
++    }
++}
++
++#endif
++
+ static NTSTATUS unix_getaddrinfo( void *args )
+ {
+ #ifdef HAVE_GETADDRINFO
+@@ -703,6 +798,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
+     struct addrinfo *unix_info, *src;
+     struct WS_addrinfo *dst, *prev = NULL;
+     unsigned int needed_size = 0;
++    BOOL own = FALSE;
+     int ret;
+ 
+     /* servname tweak required by OSX and BSD kernels */
+@@ -750,7 +846,13 @@ static NTSTATUS unix_getaddrinfo( void *args )
+         }
+     }
+ 
+-    ret = getaddrinfo( params->node, service, hints ? &unix_hints : NULL, &unix_info );
++    if (is_own_mdns_name( params->node ))
++    {
++        own = TRUE;
++        ret = getaddrinfo_own_name( params->node, service, hints ? &unix_hints : NULL, &unix_info );
++    }
++    else
++        ret = getaddrinfo( params->node, service, hints ? &unix_hints : NULL, &unix_info );
+     if (ret)
+         return addrinfo_err_from_unix( ret );
+ 
+@@ -765,7 +867,8 @@ static NTSTATUS unix_getaddrinfo( void *args )
+     if (*params->size < needed_size)
+     {
+         *params->size = needed_size;
+-        freeaddrinfo( unix_info );
++        if (own) free_own_info( unix_info );
++        else freeaddrinfo( unix_info );
+         return ERROR_INSUFFICIENT_BUFFER;
+     }
+ 
+@@ -813,7 +916,8 @@ static NTSTATUS unix_getaddrinfo( void *args )
+         }
+     }
+ 
+-    freeaddrinfo( unix_info );
++    if (own) free_own_info( unix_info );
++    else freeaddrinfo( unix_info );
+     return 0;
+ #else
+     FIXME( "getaddrinfo() not found during build time\n" );
+-- 
+2.54.0 (Apple Git-157)
+
