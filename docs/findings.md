@@ -3664,3 +3664,57 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Pathologic's post-processing failed to start: vkd3d-shader refused a `sampler` for a `sampler2D` parameter (fixed, #122)
+
+Pathologic Classic HD (384110, D3D9, 32-bit) logged 14 "Pixel shader error(...): E5005: Entry point
+"main" is not defined" lines in its `engine.log`, for `blur`, `dof`, `ssao`, `fxaa`, `skybloom`,
+`skymask`, `depthprep` and `debug`, then "PostFX initialization failed" and "Failed to initialize
+post processing effects": no depth of field, SSAO, bloom, FXAA or motion blur, though all five are
+on in its settings.
+
+The game compiles each effect at run time with d3dx9_35's `D3DXCompileShader` (ps_3_0, flags
+0x8000), twice: first from a `.hlsl` file, then from a copy built into `D3D.dll`.
+`WINEDEBUG=+d3dx` and `VKD3D_SHADER_DUMP_PATH` show that each first attempt passes an empty source
+(`length 0`: the file isn't there, and the dump's checksum is the MD5 of nothing), and each builtin
+compiles, except two:
+
+- `debug.hlsl`'s builtin is empty too.
+- `fxaa.hlsl`'s builtin, NVIDIA's FXAA 3.11 with a `main` that passes a `sampler` declared without
+  a dimension to `FxaaPixelShader()`, whose parameters are `sampler2D`. vkd3d-shader found "No
+  compatible 16 parameter declaration", and the game gave up on all of its post-processing.
+
+Microsoft's own d3dx9_35 (AUG2007_d3dx9_35_x86.cab from the DirectX redistributable that Steam
+installs) fails an empty source as well ("X3501: 'main': entrypoint not found"), so the 13 errors
+for empty sources are the game's, and Windows logs them too. It compiles the FXAA case.
+`tests/win/d3dx9-sampler-args.c` compiles small shaders of its own through `D3DXCompileShader`, by
+Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on the mac-mini
+(macOS 27.2.1, test-0.4.2 runtime), 2026-12-14:
+
+| Case | Microsoft's d3dx9_35 | Wine (vkd3d-shader) before | with patch 0056 |
+|---|---|---|---|
+| `sampler` to a `sampler2D` / `sampler3D` / `samplerCUBE` parameter | compiles, constant table `sampler2D` / `sampler3D` / `samplerCUBE` | no compatible declaration | as Microsoft |
+| three `sampler`s to `sampler2D` parameters in one call | compiles, `sampler2D` | no compatible declaration | as Microsoft |
+| element of a `sampler` array to a `sampler2D` parameter | compiles, `sampler2D` | no compatible declaration | as Microsoft |
+| `sampler2D` to a `sampler` parameter; to a `sampler3D` one | X3017, cannot convert | error | error |
+| one `sampler` to a `sampler2D` and a `sampler3D` parameter | X4539, sampler used inconsistently | error | error (E5026) |
+| overloads for `sampler` and `sampler2D`, given a `sampler` | picks `sampler` | picks `sampler` | picks `sampler` |
+| overloads for `sampler2D` and `sampler3D`, given a `sampler` | X3067, ambiguous | error | error (ambiguous) |
+| empty source | X3501 | E5005 | E5005 |
+
+Wine patch 0056 changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
+links): a sampler without a dimension converts implicitly to one with a dimension, other than a
+comparison sampler, and is passed without a cast, so the parameter refers to the sampler itself
+and how it's sampled gives its dimension in the constant table, as for a direct `tex2D(s, ...)`.
+Overload ranking gave every non-numeric argument the same rank, so it now ranks an argument of
+the parameter's own type first; without that, the overloads for `sampler` and `sampler2D` would
+have become ambiguous. A first version added a cast node, which copy propagation can't follow to a
+uniform, and it crashed (`copy_propagation_transform_object_load`). Upstream vkd3d has the same
+code and no test for sampler arguments, so the change matters upstream too.
+
+With the patch (wined3d and the d3dx9 and d3dcompiler DLLs built from the 0.4.2 Wine tree, put in a
+copy of the test-0.4.2 runtime that also had mtld3d's patch 0004 (#120), which the game needs to
+start), Pathologic's `engine.log` keeps the 13 lines for empty sources and adds a 14th, for
+`motionblur.hlsl`'s file: the game now gets that far. It then logs "PostFX initialization ok". A new
+game's theatre prologue renders with the effects on; no comparison with Windows was made of how
+they look.
