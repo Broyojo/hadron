@@ -4975,3 +4975,31 @@ only once critical pressure has lasted 3 seconds (`critical_grace_s` in
 critical sample. The other limits (swap growth and footprint in a checkout, free disk) are
 unchanged. `tests/mac/test-watchdog-policy.sh` replays the recorded sequence: critical for 3
 samples continues, for 4 stops, and any lower sample in between starts the count again.
+## A program's own TLS callbacks are told about process exit (#94, issue #133)
+
+Issue #133 is Portal 2 sometimes showing Source's "Illegal termination of worker thread" assert when
+quitting. The check is in `CThread`'s destructor, which runs in tier0.dll's `DLL_PROCESS_DETACH` and
+asks `GetExitCodeThread` whether the thread is `STILL_ACTIVE`. The issue guessed that Wine ends
+the other threads at exit later than Windows does. It doesn't.
+
+`tests/win/exit-thread-state.c` starts six threads (two sleep in a loop, two wait on an event that
+is never set, two spin), then calls `ExitProcess`. A DLL's `DllMain` and the program's own TLS
+callback both record each thread's exit code at `DLL_PROCESS_DETACH`. The DLL is loaded with
+`LoadLibrary` or, built with `-DSTATIC_IMPORT`, imported.
+
+| | Windows 11 (VM) | Hadron (mini) |
+|---|---|---|
+| Runs with threads still `STILL_ACTIVE` at DLL detach | 45 of 60, up to all six threads | 0 of 110 |
+| Program's TLS callback called at exit | 70 of 70 runs, after every DLL | never (with 0055: 50 of 50) |
+
+On Windows the threads are often still running, and their handles unsignaled, while DLLs detach:
+`NtTerminateProcess( 0, … )` doesn't wait for them. Wine waits, so a program sees less of this race
+under Hadron than on Windows. Portal 2 quit cleanly six times out of six on the test build, so #133
+stays open but unexplained, and isn't a thread exit bug.
+
+The test did find another difference. Wine calls the main program's TLS callbacks at
+`DLL_PROCESS_ATTACH` and for every thread, but never at `DLL_PROCESS_DETACH`, so a program that
+flushes or frees something there never did (upstream Wine 12.0-rc1 does the same). Wine patch 0055
+calls them in `LdrShutdownProcess`, after `process_detach` has told every DLL, which is the order
+Windows uses. With it the test logs the DLL's detach and then the program's in all 50 runs, 32- and
+64-bit, with the DLL loaded or imported, as on Windows. Portal 2 starts and quits with it.
