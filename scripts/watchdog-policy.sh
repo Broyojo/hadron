@@ -32,9 +32,14 @@ watchdog_limits() {  # <RAM in MB> <checkout|installed>
         swap_limit_mb=$HADRON_SWAP_LIMIT_MB
     fi
     disk_min_mb=$(( ${HADRON_DISK_MIN_GB:-$default_disk_gb} * 1024 ))
+    # A game loading fast can make macOS report critical pressure for a moment
+    # (Subnautica 2 grows by 9 GB in 7 s loading its menu on a 16 GB Mac);
+    # memory running away keeps it critical. Stop only once it has lasted.
+    critical_grace_s=3
+    critical_since=
 }
 
-watchdog_decide() {  # uses footprint, pressure, swap_growth, disk; sets reason and warning
+watchdog_decide() {  # uses footprint, pressure, swap_growth, disk, now (s); sets reason and warning
     reason= warning=0
     if [ "$swap_hard" -eq 1 ] && [ "$swap_growth" -gt "$swap_limit_mb" ]; then
         reason="swap grew by ${swap_growth} MB"
@@ -43,7 +48,13 @@ watchdog_decide() {  # uses footprint, pressure, swap_growth, disk; sets reason 
         reason="Wine memory footprint at ${footprint} MB"
     fi
     [ "$disk" -ge "$disk_min_mb" ] || reason="only ${disk} MB of disk left"
-    [ "$pressure" -lt 4 ] || reason="critical memory pressure"
+    if [ "$pressure" -ge 4 ]; then
+        [ -n "$critical_since" ] || critical_since=$now
+        [ $((now - critical_since)) -lt "$critical_grace_s" ] ||
+            reason="critical memory pressure for $((now - critical_since)) s"
+    else
+        critical_since=
+    fi
     if [ -z "$reason" ] && { [ "$footprint" -gt "$mem_warn_mb" ] || [ "$swap_growth" -gt "$swap_warn_mb" ] || [ "$pressure" -ge 2 ]; }; then
         warning=1
     fi

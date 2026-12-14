@@ -4960,3 +4960,18 @@ out (the process heap, "blocked by 0000", and the loader lock) and then went on 
 more launches, five per build alternating and two per build with FEX's disk cache off, logged none,
 and the four earlier Half-Life logs on the mini have none. The cause is not known; that launch was
 also the one that wrote the new disk cache.
+## A moment of critical memory pressure stopped Subnautica 2 while it loaded its menu (fixed, #106)
+
+With KosmicKrisp's shader cache warm, Subnautica 2 on the 16 GB mini stays at 2.5 GB for two minutes
+and then grows to 11.3 GB within 7 seconds as it loads the menu. macOS reported critical memory
+pressure (`kern.memorystatus_vm_pressure_level` 4) for the one sample that caught the jump, and the
+watchdog, which stopped the game at the first critical sample, stopped it twice in a row on
+2026-12-07 (`~/Library/Logs/Hadron/1962700-20261207-202001.mem.log` and `-203023.mem.log` on the
+mini). Installed runtimes have the same rule, so a player on a 16 GB Mac could see the same.
+
+Memory running away keeps the pressure critical; a load does not. The watchdog now stops the game
+only once critical pressure has lasted 3 seconds (`critical_grace_s` in
+`scripts/watchdog-policy.sh`), which still catches a runaway within a few seconds of the first
+critical sample. The other limits (swap growth and footprint in a checkout, free disk) are
+unchanged. `tests/mac/test-watchdog-policy.sh` replays the recorded sequence: critical for 3
+samples continues, for 4 stops, and any lower sample in between starts the count again.
