@@ -5083,3 +5083,28 @@ Subnautica moves further per notch and feels fast. What a Windows touchpad sends
 swipe is not measured: the Windows VM has no touchpad, and Windows cannot inject touchpad input.
 A measurement on a Windows laptop (a slow two-finger swipe of known length, logged by a probe)
 would settle it.
+## Mouse moves: a window-server query per move, and AppKit merged them (#90, issue #218)
+
+DevSeldron's diagnosis: `handleMouseMove:` asked the window server which window is under the
+cursor (`windowNumberAtPoint:`, synchronous) for every plain mouse move, while a drag took the
+event's window; and AppKit merges mouse-moved events but never dragged ones. A game doing
+mouselook from the cursor stuttered unless a button was held.
+
+**Fix** (wine 0055): while the cursor is clipped inside a window (as games, and GLFW's disabled
+cursor, clip it), take that window from the event, as for a drag; turn AppKit's merging of
+mouse-moved events off. Windows gives raw input every report and merges only queued
+`WM_MOUSEMOVE`, which wineserver also does.
+
+**Measured** (`tests/win/mouse-rate.c` with the cursor clipped, `tests/win/move-mouse.swift`
+posting about 780 moves a second for 5 s, three runs each, idle window server, 120 Hz display):
+
+| | WM_MOUSEMOVE | raw input | gap p99 | gap max |
+|---|---|---|---|---|
+| before, move | 517-598 | 516-598 | 9.9-12.8 ms | 13-26 ms |
+| before, drag | 599 | 598-600 | 8.8-10.9 ms | 15-23 ms |
+| after, move | 784-797 | 1080-1115 | 9.5-9.8 ms | 17-18 ms |
+| after, drag | 727-808 | 1148-1305 | 9.0-9.9 ms | 12-17 ms |
+
+Plain moves now arrive like drags. `windowNumberAtPoint:` itself measured mean 41 us, p99 90 us,
+max 4.2 ms idle; its cost under a game's presentation load, which the report is about, was not
+measured here.
