@@ -5125,3 +5125,26 @@ dark fringe, now gone. Whether this is what #55 reported ("artifacts") still nee
 
 **Fix** (wine 0055): declare the buffer premultiplied. Upstream winemac has the same code. The
 same function makes Dock and status-item icons from a program's icon, so those get the fix too.
+## Opening installers, batch files and shortcuts like a double-click (#88, issue #209)
+
+Hadron opened only `.exe` files. Windows opens an `.msi` with Windows Installer, a `.bat` or `.cmd`
+with `cmd` and a `.lnk` by starting its target, all through `ShellExecuteEx` and the file
+associations. `scripts/play` now hands any file other than an `.exe` or `.com` to Wine's
+`start /wait /unix`, which does the same in the prefix, and the app opens and registers those
+types. `/unix` takes the next word as the file and ends the options, so `/wait` goes first.
+
+**Shortcuts: a Wine bug, fixed (wine 0055).** On Windows, `ShellExecuteEx` with
+`SEE_MASK_NOCLOSEPROCESS` on a `.lnk` returns the target's process, so `start /wait` waits for it
+and returns its exit code (`tests/win/shellexecute-wait.c`, `mklnk.c`,
+`reference/shellexecute-shortcut.txt`). Wine opened a shortcut through the link's
+`IContextMenu::InvokeCommand`, which can't return a process: no handle, `start /wait` back at
+once with 0. Wine now opens a shortcut with the open verb through the link object with the
+caller's `SHELLEXECUTEINFO`. A shortcut's own arguments are now passed to the target when
+`InvokeCommand` is called with a plain `CMINVOKECOMMANDINFO` too; before they were dropped.
+
+**Measured:** a batch file's `exit /b 7` comes back as 7; Wine Mono's support `.msi` installs and
+registers with Windows Installer; a bad `.msi` returns msiexec's 1627 cut to 8 bits (91), as every
+Windows exit code over 255 is in a Mac process status.
+
+**Not yet run end to end through `program-run`**: the watchdog stopped every test launch because
+free disk had fallen under 5 GB (my scratch prefixes); `play` alone returned the right codes.

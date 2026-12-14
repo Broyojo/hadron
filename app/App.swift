@@ -44,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Programs {
     static func choose() {
         let panel = NSOpenPanel()
+        // Programs, and what a double-click opens on Windows: installers, batch files, shortcuts.
         panel.allowedContentTypes = [UTType("com.microsoft.windows-executable") ?? .executable]
+            + ["msi", "bat", "cmd", "lnk"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Windows program to run."
         if panel.runModal() == .OK { start(panel.urls) }
