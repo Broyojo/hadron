@@ -3695,6 +3695,14 @@ case, FEX's 80-bit mode honouring the precision control, only at the cost of com
 They differ for a program running at 64 bits, after `_controlfp(_PC_64)` or as built with mingw-w64,
 whose startup code resets the FPU to 0x37f: there the double mode loses the extra 11 bits
 (`1 + 2^-60 - 1` gives 0, not 2^-60). The exponent range of intermediate results is also a double's.
+The precision control does not apply to the transcendental instructions (FSIN, FCOS, FSINCOS, FPTAN,
+FPATAN, F2XM1, FYL2X, FYL2XP1): on Windows they give a 64-bit result whatever the control word says,
+which rounds correctly to a double when stored. In the double mode FEX computes them as doubles, which
+can be one ulp off: `fsin(0.5)` stored as a double gave 0x3fdeaee8744b05ef (0.47942553860420295) where
+Windows gives 0x3fdeaee8744b05f0 (0.479425538604203); `tests/win/x87-after-exception.c` (#121) checks
+that value and fails under the default for this reason. Mono's `Math.Sin` and friends call the C
+runtime, which uses SSE, so .NET programs are not affected; native 32-bit code that uses x87
+transcendentals is.
 
 `scripts/play` now sets `FEX_X87REDUCEDPRECISION=1`, and `FEX_X87REDUCEDPRECISION=0` gives 80 bits
 again. Open: the exact fix is a double-precision fast path taken only while the precision control is
