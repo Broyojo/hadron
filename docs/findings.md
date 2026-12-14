@@ -5253,3 +5253,109 @@ every case above is unchanged.
 A self-framed window (`nccalc`) couldn't be resized by a window tool on 0.3.3 (#83 since): the
 tool's size was refused and only the move applied, so without #83 such a window restores at its
 full size where the tool moved it.
+
+## A maximized window's hidden border showed past the screen's edges (fixed, #86)
+
+Windows maximizes a window with a sizing border so that the border hangs past the edges of the area
+it maximizes over: off the monitor, or under the taskbar, where the user never sees it. winemac
+showed it. A maximized window that draws its own frame but leaves `WM_GETMINMAXINFO` to Windows
+(Enterprise Architect's frame, `tests/win/own-frame.c nccalc default-minmax`) hung 2 to 3 points
+past both sides of the display, and, started maximized, 5 points into the Dock. A popup without a
+caption, which Windows maximizes over the whole monitor, hung past every edge.
+
+Wine patch 0056 (win32u) clips the visible rect of a maximized top-level window to that area, but
+only for a window that sits where the default maximize puts it: within the area, and past it by
+no more than the border `get_min_max_info` gives it. The area comes from `get_maximized_rect`'s
+rule, which the two now share: the work area for a window with a caption and a maximize box, the
+whole monitor for any other. A window the program placed itself is left as it is, such as a game
+that strips its caption and maximizes for borderless fullscreen, or one whose `WM_GETMINMAXINFO`
+puts it over the whole monitor. What the program reads (`GetWindowRect`, `GetClientRect`,
+`WM_NCCALCSIZE`, `GetWindowPlacement`) doesn't change.
+
+Patch 0057 keeps winemac in step. The driver took a window whose visible rect is its whole window
+rect for one that draws its own frame; a clipped one isn't, and would get a Mac title bar. It now
+asks what win32u asks, with no monitor queries: the window is all client area, it's shaped, or its
+style has no frame Wine draws. A frame the Mac side then gives such a window (a window tool) is the
+whole window; it isn't at the default maximize's place any more, so win32u shows all of it. So it
+is where winemac's `ShowWindow` takes a window's rect from its Cocoa frame, during a frame change
+from the Mac side: with #182 (#85), which restores a maximized window a window tool tiles, a
+maximized `own-frame nccalc default-minmax` (Enterprise Architect's frame) tiled to the left half
+at 192 DPI restored to 1738×2058 px at -5,61, larger than the tile by the hidden border; it now
+restores to the tile, 1728×2048 at 0,66. The other kinds (`standard`, `nccalc`, `popup`, `border`)
+restored to the tile before and after.
+
+`own-frame check` expects the area Windows maximizes a window over: the work area, or the whole
+monitor for a window without a caption or a maximize box (`strip`, `popup default-minmax`) and for
+`monitor-minmax`, with the sizing border hanging past it where Windows' own maximize hangs it.
+
+On a second display, Windows shows the hanging border on the neighbouring display, where it
+bleeds over. This hides it there too.
+
+0056 and 0057 build on #83 (patches 0052 and 0053) and #85 (0055).
+
+Measured with `tests/win/own-frame.c` and `tests/mac/ax-window.swift`, on a display of 1728×1117
+points (usable 0,33 1728×1024). Each window was started maximized (`hold-maximized`) or maximized as
+a title-bar double-click does it (`hold`, then `tests/win/win-info.c own-frame maximize`). Hadron
+0.3.3's runtime; the first version of these patches (#173, which clipped every maximized window);
+this one:
+
+| Frame | How | DPI | 0.3.3 | First version | Patched |
+|---|---|---|---|---|---|
+| `nccalc default-minmax` | started maximized | 192 | -3,33 1733×1029 | 0,33 1728×1024 | 0,33 1728×1024, the usable area |
+| `nccalc default-minmax` | started maximized | 96 | -2,33 1732×1028 | | 0,33 1728×1024 |
+| `nccalc default-minmax` | double-click | 192 | -3,65 1733×992 | 0,65 1728×992 | 0,65 1728×992 |
+| `nccalc default-minmax` | double-click | 96 | -2,65 1732×992 | | 0,65 1728×992 |
+| `popup default-minmax` | double-click | 192 | -2,-2 1732×1121 | 0,0 1728×1117 | 0,0 1728×1117, the whole display |
+| `standard strip` (a game's borderless fullscreen) | started maximized | 192 | 0,0 1728×1117 | 0,33 1728×1024, cropped | 0,0 1728×1117 |
+| `nccalc monitor-minmax` | started maximized | 192 | 0,0 1728×1117 | 0,33 1728×1024, cropped | 0,0 1728×1117 |
+| `standard monitor-minmax` | started maximized | 192 | 2,33 1723×1024, Mac title bar | | the same |
+
+No frame gained or lost a Mac title bar. The window rect the program reads, started maximized at
+192 DPI, keeps its border past the work area: -5,61 3466×2058 pixels (0.3.3: -6,66 3466×2058). A
+window tool's left half of the maximized `nccalc default-minmax` window gives 0,33 864×1024 with
+window rect 0,66 1728×2048 pixels, the whole frame. It stays maximized, as Hadron keeps such windows
+(#85 changes that).
+
+**Still open:** a window maximized after it was shown, as with the double-click here, comes out
+32 points short at the top at 96 and 192 DPI, with and without these patches. The `nccalc` window
+still has a Mac title bar when it is maximized, so Cocoa keeps the frame Wine sets below the menu
+bar and moves the window down by the bar's height when it loses it. Its window rect's top then is
+130 pixels, not 61. That move is Cocoa's adjustment of the frame Wine set, so the window rect keeps
+its hidden border once Cocoa reports it as such (`skip_size_move_loop`), which #182 makes it do as
+a window's title bar goes: -5,125 3466×1994 pixels at 192 DPI, -4,126 3464×1992 at 96 (0.3.3:
+-6,130 3466×1984). With these patches alone it comes as a move from the Mac side, and the window
+rect loses its hidden border: 0,130 3456×1984.
+
+With Wine's `Decorated=N` option, win32u draws no window's frame, so every window draws its own.
+winemac reads the option as win32u does (the `X11 Driver` key, and the app's own under
+`AppDefaults`), so a clipped maximized window with a caption is still taken as drawing its own
+frame. Measured with `standard hold-maximized` at 192 DPI and `Decorated=N`: 0,33 1728×1024 with
+no Mac title bar (0.3.3: -3,33 1733×1029, no Mac title bar).
+
+A window restored from the Dock converts its frame with the rects it had before it was minimized
+(#82, Wine 0051). 0057 does the same for whether it draws its own frame (`normal_own_frame` beside
+`normal_rects`, as the review combined the two). Measured on Wine 11.23 with `own-frame` minimized
+through Accessibility and restored with a reopen event (a click on its Dock icon), twice:
+`standard`, `nccalc` and `border` in a window, and `nccalc default-minmax`, `border` and `standard`
+started maximized, all keep their window rect through both cycles, on trunk and with 0056 and 0057.
+A build that judged the frame with the window's current `own_frame` kept them too: 0057 judges by
+the style and the client area, which minimizing doesn't change, so no case here depends on
+`normal_own_frame`.
+
+Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same display), trunk against
+0055 to 0057, `own-frame check` at 192 and 96 DPI: `popup default-minmax`, `standard strip`,
+`popup monitor-minmax` and `popup` pass on both. `nccalc default-minmax` comes within 1 px of the
+work area's sides and bottom (trunk: 3 px short at the bottom); its top is the 32 points still
+open above. Maximized after it is shown, `nccalc default-minmax` reads -4,126 3464×1992 pixels
+(trunk: -4,130 3464×1984) and shows at 0,65 1728×992 points (trunk: -2,65 1732×992, past both
+edges of the display).
+
+**Also still open, `border`:** maximized after it is shown, or started maximized, its window rect
+loses its hidden border: 0,130 3456×1984 pixels (trunk: -4,130 3464×1984), so `check` finds its
+sides 3 px inside where Windows hangs them (trunk: 1 px outside). AppKit moves the clipped window
+below the menu bar, and 0057 maps the move keeping the border: -4,126. But that window's top is no
+longer where the default maximize puts it, so 0056 stops clipping it, while the Mac frame stays
+where AppKit put it; AppKit's second frame event for the same move then maps the frame with the
+unclipped rects. Letting 0056 clip a window whose top is lower kept the border (-4,126 3464×1992,
+within 1 px) but gave the maximized window a Mac title bar over its own caption, so it isn't in
+these patches. What shows on the Mac is right: 0,65 1728×992, nothing past the display's edges.
