@@ -5064,3 +5064,22 @@ screen at about 13 s (was 104 s). `hostprobe.exe`: every own-name query 35 009 m
 **Open:** the local-network prompt itself still appears once a game touches the network (it
 showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
 prompt corresponds to. Measuring the remaining launch stages against Windows is next.
+## Trackpad scrolling in fractions of a notch by default (#91)
+
+Subnautica's lists scrolled in jerks with a trackpad. winemac added a trackpad's movement up into
+whole notches of WHEEL_DELTA (120), sending a full notch as soon as any movement came and then
+nothing until it was paid back, so a smooth swipe reached the game as uneven steps. A Windows
+precision touchpad sends fractions of WHEEL_DELTA ("high-resolution scrolling"), and Unity adds
+them up. With `HADRON_PRECISE_SCROLLING=1` the same swipe was smooth (checked by the user,
+2026-12-04).
+
+**Change** (wine 0055): fractions are the default. A clicky wheel still sends one notch per
+detent. `UsePreciseScrolling=N` or `HADRON_PRECISE_SCROLLING=0` sends whole notches again, for a
+game that moves a fixed step per message.
+
+**Open:** the scale. A trackpad's pixels become notches at 3 of macOS's lines (30 px) per notch,
+so a Windows program scrolls as far as a Mac app would if it scrolls 3 lines per notch.
+Subnautica moves further per notch and feels fast. What a Windows touchpad sends for a given
+swipe is not measured: the Windows VM has no touchpad, and Windows cannot inject touchpad input.
+A measurement on a Windows laptop (a slow two-finger swipe of known length, logged by a probe)
+would settle it.

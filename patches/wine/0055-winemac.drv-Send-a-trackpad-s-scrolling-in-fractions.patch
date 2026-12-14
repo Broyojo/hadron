@@ -1,0 +1,41 @@
+From e6fe77b41b9ae2b175d90b8bae376e4032f8ccac Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 13:05:46 -0500
+Subject: [PATCH] winemac.drv: Send a trackpad's scrolling in fractions of a
+ notch by default.
+
+A Windows precision touchpad sends wheel messages with fractions of
+WHEEL_DELTA. Accumulating a trackpad's movement into whole notches made a
+smooth swipe reach programs as uneven steps, which Unity games show as jerky
+scrolling (Subnautica's lists). A clicky wheel still sends one notch per
+detent. UsePreciseScrolling=N, or HADRON_PRECISE_SCROLLING=0, sends whole
+notches for a game that moves a fixed step per message.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/macdrv_main.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index afb35ae699..57d91253e0 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -49,9 +49,11 @@ bool allow_software_rendering = false;
+ bool allow_immovable_windows = true;
+ bool use_confinement_cursor_clipping = true;
+ bool cursor_clipping_locks_windows = true;
+-/* Fractions of WHEEL_DELTA are valid Win32, but many games move a fixed step per wheel message and
+-   become many times too sensitive; whole notches are the default, UsePreciseScrolling=Y opts in. */
+-bool use_precise_scrolling = false;
++/* A trackpad sends fractions of WHEEL_DELTA, as a Windows precision touchpad does, so that programs
++   which scale by the delta scroll smoothly; a clicky wheel still sends one notch per detent. Games
++   that move a fixed step per wheel message are as sensitive as with a touchpad on Windows;
++   UsePreciseScrolling=N sends whole notches instead. */
++bool use_precise_scrolling = true;
+ bool scroll_momentum = false;
+ bool accelerate_scroll_wheel = false;
+ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -17,8 +17,9 @@
 # Checkouts stop above half of RAM footprint, 2 GB swap growth or below 5 GB free disk.
 # HADRON_MEM_LIMIT_GB, HADRON_SWAP_LIMIT_MB and HADRON_DISK_MIN_GB override these defaults
 # as hard limits in either mode. Footprint includes compressed and graphics memory.
-# Scrolling sends whole wheel notches, which every game handles; HADRON_PRECISE_SCROLLING=1 sends
-# fractions for smooth scrolling, for applications that scale by the wheel delta.
+# A trackpad scrolls in fractions of a wheel notch, as a Windows touchpad does; a wheel sends one
+# notch per click. HADRON_PRECISE_SCROLLING=0 sends whole notches, for a game that moves a fixed
+# step per wheel message and is too sensitive with a trackpad.
 # 32-bit games get the full 4GB address space, as under Proton; HADRON_LARGE_ADDRESS_AWARE=0
 # limits those not marked large address aware to 2GB, as on Windows.
 # D3D12 runs through vkd3d-proton on KosmicKrisp (docs/findings.md #22); HADRON_D3D12=wine uses
