@@ -1,0 +1,192 @@
+From 146ff317214eb93647456f30e97b2141840d4d2d Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sun, 13 Dec 2026 22:50:18 -0500
+Subject: [PATCH] winemac.drv: Default to Retina mode only when the main
+ display is a Retina display.
+
+Retina mode counts two pixels to a point everywhere. On a display with
+as many pixels as points, a 1920x1080 monitor at 1x, it showed programs
+a 3840x2160 desktop: a game that takes the desktop's size drew four
+times the display's pixels, and a 1920x1080 window covered a quarter of
+the screen. Turn it on by default only when the main display has more
+pixels than points, judged from the mode recorded for the Wine session
+so that every process of the prefix agrees; RetinaMode in the registry
+still decides when set. win32u's default DPI follows the same rule.
+---
+ dlls/win32u/sysparams.c        | 58 ++++++++++++++++++++++++++++------
+ dlls/winemac.drv/display.c     | 37 ++++++++++++++++++++++
+ dlls/winemac.drv/macdrv.h      |  1 +
+ dlls/winemac.drv/macdrv_main.c |  7 ++--
+ 4 files changed, 92 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 886925fc55..3470e5dd80 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -26,6 +26,10 @@
+ 
+ #include <pthread.h>
+ #include <assert.h>
++#include <stdio.h>
++#ifdef __APPLE__
++#include <CoreGraphics/CoreGraphics.h>
++#endif
+ 
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+@@ -6036,22 +6040,58 @@ static char *get_app_compat_flags( const WCHAR *path, const WCHAR *appname )
+ }
+ 
+ #ifdef __APPLE__
+-/* Whether the Mac driver runs in Retina mode: its RetinaMode setting, on unless it says
+- * otherwise. Read as the driver reads it, for the whole prefix and not per program. */
++/* Whether the main display has more pixels than points, as winemac's macdrv_main_display_is_hidpi
++ * decides it: in the mode recorded for the Wine session, or else in its current mode. */
++static BOOL mac_main_display_is_hidpi(void)
++{
++    char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[sizeof(DWORD)])];
++    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
++    CGDirectDisplayID id = CGMainDisplayID();
++    DWORD width = 0, pixel_width = 0;
++    CGDisplayModeRef mode;
++    char name[128];
++    BOOL ret = FALSE;
++    HKEY hkey;
++
++    snprintf( name, sizeof(name), "\\Registry\\Machine\\Software\\Wine\\Mac Driver\\Initial Display Mode\\Display 0x%08x",
++              CGDisplayUnitNumber( id ) );
++    if ((hkey = reg_open_ascii_key( NULL, name )))
++    {
++        if (query_reg_ascii_value( hkey, "Width", value, sizeof(buffer) ) && value->Type == REG_DWORD)
++            width = *(DWORD *)value->Data;
++        if (query_reg_ascii_value( hkey, "PixelWidth", value, sizeof(buffer) ) && value->Type == REG_DWORD)
++            pixel_width = *(DWORD *)value->Data;
++        NtClose( hkey );
++        return pixel_width > width;
++    }
++
++    if ((mode = CGDisplayCopyDisplayMode( id )))
++    {
++        ret = CGDisplayModeGetPixelWidth( mode ) > CGDisplayModeGetWidth( mode );
++        CGDisplayModeRelease( mode );
++    }
++    return ret;
++}
++
++/* Whether the Mac driver runs in Retina mode: its RetinaMode setting, or else whether the main
++ * display is a high-density one. Read as the driver reads it, for the whole prefix and not per
++ * program. */
+ static BOOL mac_retina_mode(void)
+ {
+     char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[8 * sizeof(WCHAR)])];
+     KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
+     const WCHAR *str = (const WCHAR *)value->Data;
+-    BOOL ret = TRUE;
++    BOOL ret = -1;
+     HKEY hkey;
+ 
+-    if (!(hkey = reg_open_hkcu_key( "Software\\Wine\\Mac Driver" ))) return ret;
+-    if (query_reg_ascii_value( hkey, "RetinaMode", value, sizeof(buffer) ) && value->Type == REG_SZ &&
+-        value->DataLength >= sizeof(WCHAR))
+-        ret = str[0] == 'y' || str[0] == 'Y' || str[0] == 't' || str[0] == 'T' || str[0] == '1';
+-    NtClose( hkey );
+-    return ret;
++    if ((hkey = reg_open_hkcu_key( "Software\\Wine\\Mac Driver" )))
++    {
++        if (query_reg_ascii_value( hkey, "RetinaMode", value, sizeof(buffer) ) && value->Type == REG_SZ &&
++            value->DataLength >= sizeof(WCHAR))
++            ret = str[0] == 'y' || str[0] == 'Y' || str[0] == 't' || str[0] == 'T' || str[0] == '1';
++        NtClose( hkey );
++    }
++    return ret == -1 ? mac_main_display_is_hidpi() : ret;
+ }
+ #endif
+ 
+diff --git a/dlls/winemac.drv/display.c b/dlls/winemac.drv/display.c
+index c0016a13bb..785c25e3cf 100644
+--- a/dlls/winemac.drv/display.c
++++ b/dlls/winemac.drv/display.c
+@@ -280,6 +280,43 @@ static void free_display_mode_descriptor(struct display_mode_descriptor* desc)
+ }
+ 
+ 
++/***********************************************************************
++ *              macdrv_main_display_is_hidpi
++ *
++ * Whether the main display has more pixels than points, as a Retina display does: in its
++ * mode recorded when the Wine session first changed or recorded modes, which every process of
++ * the prefix reads alike, or else in its current mode.
++ */
++bool macdrv_main_display_is_hidpi(void)
++{
++    static const char display_key_format[] =
++        "\\Registry\\Machine\\Software\\Wine\\Mac Driver\\Initial Display Mode\\Display 0x%08x";
++    CGDirectDisplayID id = CGMainDisplayID();
++    char display_key[sizeof(display_key_format) + 10];
++    WCHAR nameW[ARRAYSIZE(display_key)];
++    DWORD width, pixel_width;
++    CGDisplayModeRef mode;
++    bool ret = false;
++    HKEY hkey;
++
++    snprintf(display_key, sizeof(display_key), display_key_format, CGDisplayUnitNumber(id));
++    if ((hkey = reg_open_key(NULL, nameW, asciiz_to_unicode(nameW, display_key) - sizeof(WCHAR))))
++    {
++        if (read_dword(hkey, "Width", &width) && read_dword(hkey, "PixelWidth", &pixel_width))
++            ret = pixel_width > width;
++        NtClose(hkey);
++        return ret;
++    }
++
++    if ((mode = CGDisplayCopyDisplayMode(id)))
++    {
++        ret = CGDisplayModeGetPixelWidth(mode) > CGDisplayModeGetWidth(mode);
++        CGDisplayModeRelease(mode);
++    }
++    return ret;
++}
++
++
+ static struct display_mode_descriptor* create_original_display_mode_descriptor(CGDirectDisplayID displayID)
+ {
+     static const char display_key_format[] =
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 18f27d99a6..23245091e3 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -320,6 +320,7 @@ extern CGImageRef create_cgimage_from_icon_bitmaps(HDC hdc, HANDLE icon, HBITMAP
+ extern void macdrv_status_item_mouse_move(const macdrv_event *event);
+ 
+ extern void check_retina_status(void);
++extern bool macdrv_main_display_is_hidpi(void);
+ extern void init_user_driver(void);
+ 
+ extern struct format_entry *get_format_entries(CFTypeRef pasteboard, UINT *entries_size);
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index afb35ae699..249dfe1e81 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -55,8 +55,9 @@ bool use_precise_scrolling = false;
+ bool scroll_momentum = false;
+ bool accelerate_scroll_wheel = false;
+ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+-/* Games get the display's pixels, as on Windows; RetinaMode=n in the registry gives points. */
+-bool retina_enabled = true;
++/* Games get a Retina display's pixels, as on Windows: on by default when the main display has
++ * more pixels than points (see setup_options); RetinaMode in the registry decides otherwise. */
++bool retina_enabled = false;
+ bool enable_app_nap = false;
+ 
+ pthread_key_t macdrv_thread_data_key = 0;
+@@ -380,6 +381,8 @@ static void setup_options(void)
+        processes in the prefix. */
+     if (!get_config_key(hkey, NULL, "RetinaMode", buffer, sizeof(buffer)))
+         retina_enabled = IS_OPTION_TRUE(buffer[0]);
++    else
++        retina_enabled = macdrv_main_display_is_hidpi();
+ 
+     retina_on = retina_enabled;
+ 
+-- 
+2.54.0 (Apple Git-157)
+
