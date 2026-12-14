@@ -1,0 +1,19 @@
+# fs-awareness.exe d3d9reset 3840 2160 2 x 1920 1080 1920 1200 on Windows 11 26H2 (26300.9457), 3840x2160 at 200%, two runs
+start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+window created: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(3840,2160) client 3840x2160; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+Reset fullscreen 1920x1080 0
+second mode: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+Reset windowed 1920x1200 0
+windowed: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(0,0) client 0x0; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+window created: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(640,480) client 640x480; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(3840,2160) client 3840x2160; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+Reset fullscreen 1920x1080 0
+second mode: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 960,540; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+Reset windowed 1920x1200 0
+windowed: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3840x2160; monitor 3840x2160; mode 3840x2160; window (0,0)-(1920,1080) client 1920x1080; cursor 1920,1080; monitor dpi 192, new window dpi 192; WM_DPICHANGED none

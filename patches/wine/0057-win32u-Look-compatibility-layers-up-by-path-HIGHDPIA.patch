@@ -1,0 +1,80 @@
+From e7c30a12c6ece4055ed936ed02006c891e394064 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 11:06:13 -0500
+Subject: [PATCH 57/58] win32u: Look compatibility layers up by path;
+ HIGHDPIAWARE is per-monitor aware.
+
+Windows names a program in AppCompatFlags\Layers by its full path, and
+Windows itself writes the HIGHDPIAWARE layer there for a program that
+enters Direct3D exclusive fullscreen. Wine only looked for the file name.
+Look for the full path first, then Wine's file name and default value.
+
+On Windows 11 a program with HIGHDPIAWARE starts per-monitor aware
+(version 1), whether Windows or a person wrote the layer, with or without
+"~", and its own SetProcessDpiAwarenessContext then fails. Wine made it
+system aware.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/win32u/sysparams.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 8ef754231a..fa1bd42cfa 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -5998,7 +5998,9 @@ static DWORD get_config_key( HKEY defkey, HKEY appkey, const char *name,
+     return ERROR_FILE_NOT_FOUND;
+ }
+ 
+-static char *get_app_compat_flags( const WCHAR *appname )
++/* Windows names a program in AppCompatFlags\Layers by its full path; Wine also takes its file name
++ * (in lower case) and the key's default value. */
++static char *get_app_compat_flags( const WCHAR *path, const WCHAR *appname )
+ {
+     char buffer[4096];
+     KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
+@@ -6009,7 +6011,8 @@ static char *get_app_compat_flags( const WCHAR *appname )
+ 
+     if ((hkey = reg_open_hkcu_key( "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers" )))
+     {
+-        if ((query_reg_value( hkey, appname, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
++        if ((query_reg_value( hkey, path, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
++            (query_reg_value( hkey, appname, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
+             /* Wine extension: set default application flag using the default key value */
+             (query_reg_value( hkey, NULL, value, sizeof(buffer) ) && value->Type == REG_SZ))
+             value_str = (WCHAR *)value->Data;
+@@ -6018,7 +6021,8 @@ static char *get_app_compat_flags( const WCHAR *appname )
+ 
+     if (!value_str && (hkey = reg_open_ascii_key( NULL, "Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers" )))
+     {
+-        if ((query_reg_value( hkey, appname, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
++        if ((query_reg_value( hkey, path, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
++            (query_reg_value( hkey, appname, value, sizeof(buffer) ) && value->Type == REG_SZ) ||
+             /* Wine extension: set default application flag using the default key value */
+             (query_reg_value( hkey, NULL, value, sizeof(buffer) ) && value->Type == REG_SZ))
+             value_str = (WCHAR *)value->Data;
+@@ -6145,7 +6149,7 @@ void sysparams_init(void)
+         buffer[i] = 0;
+         appname = buffer;
+ 
+-        app_compat_flags = get_app_compat_flags( appname );
++        app_compat_flags = get_app_compat_flags( RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer, appname );
+         if (app_compat_flags) TRACE( "Found %s AppCompatFlags %s\n", debugstr_w(appname), debugstr_a(app_compat_flags) );
+ 
+         /* @@ Wine registry key: HKCU\Software\Wine\AppDefaults\app.exe\X11 Driver */
+@@ -6175,7 +6179,9 @@ void sysparams_init(void)
+ 
+     if (app_compat_flags)
+     {
+-        if (strstr( app_compat_flags, "HIGHDPIAWARE" )) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_SYSTEM_AWARE, 0 );
++        /* Windows 11 starts a program with this layer per-monitor aware (version 1), and its own
++         * SetProcessDpiAwarenessContext then fails. */
++        if (strstr( app_compat_flags, "HIGHDPIAWARE" )) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_PER_MONITOR_AWARE, 0 );
+         if (strstr( app_compat_flags, "DPIUNAWARE" )) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_UNAWARE, 0 );
+     }
+     free( app_compat_flags );
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,469 @@
+From 4cdf953127e34e56e73bccc6ae65acb451d9f660 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 11:06:22 -0500
+Subject: [PATCH 58/58] win32u: Do what Windows does when a program enters
+ Direct3D exclusive fullscreen.
+
+Measured on Windows 11: when a program goes exclusive fullscreen through
+Direct3D 9 (a device created or reset with Windowed = FALSE) or DXGI
+(SetFullscreenState), Windows writes the HIGHDPIAWARE layer for it in
+HKCU\...\AppCompatFlags\Layers, under its full path, so every later
+launch is per-monitor aware. A program that never set a DPI awareness
+also becomes per-monitor aware (version 1) at that call, with its threads
+and its existing windows, whose rectangles keep their numbers, now in
+real pixels; it then gets the mode's pixels 1:1 and keeps them after
+leaving fullscreen. One that set an awareness itself keeps it. A plain
+ChangeDisplaySettings, with or without CDS_FULLSCREEN, does neither.
+
+Add user32.__wine_enter_exclusive_fullscreen, a Wine extension for
+implementations of Direct3D 9 and DXGI, Wine's and others, to call before
+they change the mode or the window, and a wineserver request to give a
+window of the process another DPI awareness context. Wine's d3d9 and dxgi
+call it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/d3d9/Makefile.in          |  2 +-
+ dlls/d3d9/d3d9_private.h       |  3 ++
+ dlls/d3d9/device.c             |  4 ++
+ dlls/dxgi/dxgi_private.h       |  3 ++
+ dlls/dxgi/swapchain.c          |  6 +++
+ dlls/user32/misc.c             | 14 +++++++
+ dlls/user32/user32.spec        |  1 +
+ dlls/win32u/sysparams.c        | 70 ++++++++++++++++++++++++++++++++++
+ include/ntuser.h               |  7 ++++
+ include/wine/server_protocol.h | 20 +++++++++-
+ server/protocol.def            |  8 ++++
+ server/request_handlers.h      |  5 +++
+ server/request_trace.h         |  9 +++++
+ server/window.c                | 20 ++++++++++
+ 14 files changed, 170 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/d3d9/Makefile.in b/dlls/d3d9/Makefile.in
+index 8fee4e801a..3e419d93a2 100644
+--- a/dlls/d3d9/Makefile.in
++++ b/dlls/d3d9/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = d3d9.dll
+ IMPORTLIB = d3d9
+-IMPORTS   = dxguid uuid wined3d
++IMPORTS   = dxguid uuid wined3d user32
+ 
+ VER_FILEDESCRIPTION_STR = "Wine Direct3D"
+ VER_PRODUCTVERSION      = 5,3,1,904
+diff --git a/dlls/d3d9/d3d9_private.h b/dlls/d3d9/d3d9_private.h
+index b1e7690cb9..6cf7c85c50 100644
+--- a/dlls/d3d9/d3d9_private.h
++++ b/dlls/d3d9/d3d9_private.h
+@@ -37,6 +37,9 @@
+ #include "d3d9on12.h"
+ #include "wine/wined3d.h"
+ 
++/* user32, Wine extension: what Windows does when a program enters Direct3D exclusive fullscreen */
++extern BOOL CDECL __wine_enter_exclusive_fullscreen(void);
++
+ #define D3D9_MAX_VERTEX_SHADER_CONSTANTF 256
+ #define D3D9_MAX_TEXTURE_UNITS 20
+ #define D3D9_MAX_STREAMS 16
+diff --git a/dlls/d3d9/device.c b/dlls/d3d9/device.c
+index 2d036f2c22..8ebdd557d9 100644
+--- a/dlls/d3d9/device.c
++++ b/dlls/d3d9/device.c
+@@ -1135,6 +1135,9 @@ static HRESULT d3d9_device_reset(struct d3d9_device *device,
+         return D3DERR_DEVICELOST;
+     }
+ 
++    if (!present_parameters->Windowed)
++        __wine_enter_exclusive_fullscreen();
++
+     if (mode)
+     {
+         wined3d_mode.width = mode->Width;
+@@ -4819,6 +4822,7 @@ HRESULT device_init(struct d3d9_device *device, struct d3d9 *parent, struct wine
+ 
+     if (!parameters->Windowed)
+     {
++        __wine_enter_exclusive_fullscreen();
+         if (!focus_window)
+             focus_window = parameters->hDeviceWindow;
+         if (FAILED(hr = wined3d_device_acquire_focus_window(device->wined3d_device, focus_window)))
+diff --git a/dlls/dxgi/dxgi_private.h b/dlls/dxgi/dxgi_private.h
+index 6ecd575124..2082fc4204 100644
+--- a/dlls/dxgi/dxgi_private.h
++++ b/dlls/dxgi/dxgi_private.h
+@@ -38,6 +38,9 @@
+ #include "initguid.h"
+ #endif
+ #include "wine/wined3d.h"
++
++/* user32, Wine extension: what Windows does when a program enters Direct3D exclusive fullscreen */
++extern BOOL CDECL __wine_enter_exclusive_fullscreen(void);
+ #include "wine/winedxgi.h"
+ 
+ enum dxgi_frame_latency
+diff --git a/dlls/dxgi/swapchain.c b/dlls/dxgi/swapchain.c
+index 283c18df00..d74e452f72 100644
+--- a/dlls/dxgi/swapchain.c
++++ b/dlls/dxgi/swapchain.c
+@@ -438,6 +438,8 @@ static HRESULT STDMETHODCALLTYPE DECLSPEC_HOTPATCH d3d11_swapchain_SetFullscreen
+         return old_fs == fullscreen ? S_OK : DXGI_STATUS_MODE_CHANGE_IN_PROGRESS;
+     }
+ 
++    if (fullscreen)
++        __wine_enter_exclusive_fullscreen();
+     wined3d_mutex_lock();
+     state = wined3d_swapchain_get_state(swapchain->wined3d_swapchain);
+     wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &swapchain_desc);
+@@ -1106,6 +1108,7 @@ HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_devi
+             goto cleanup;
+         }
+ 
++        __wine_enter_exclusive_fullscreen();
+         if (FAILED(hr = wined3d_swapchain_state_set_fullscreen(state, desc, NULL)))
+         {
+             WARN("Failed to set fullscreen state, hr %#lx.\n", hr);
+@@ -2499,6 +2502,8 @@ static HRESULT STDMETHODCALLTYPE DECLSPEC_HOTPATCH d3d12_swapchain_SetFullscreen
+         return old_fs == fullscreen ? S_OK : DXGI_STATUS_MODE_CHANGE_IN_PROGRESS;
+     }
+ 
++    if (fullscreen)
++        __wine_enter_exclusive_fullscreen();
+     wined3d_mutex_lock();
+     wined3d_desc.windowed = !fullscreen;
+     hr = wined3d_swapchain_state_set_fullscreen(swapchain->state, &wined3d_desc, NULL);
+@@ -3324,6 +3329,7 @@ static HRESULT d3d12_swapchain_init(struct d3d12_swapchain *swapchain, IWineDXGI
+ 
+     if (fullscreen)
+     {
++        __wine_enter_exclusive_fullscreen();
+         wined3d_desc.windowed = FALSE;
+         hr = wined3d_swapchain_state_set_fullscreen(swapchain->state, &wined3d_desc, NULL);
+         if (FAILED(hr))
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index 0fa04b855d..ac67b612c7 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -267,6 +267,20 @@ DWORD WINAPI RegisterTasklist (DWORD x)
+     return TRUE;
+ }
+ 
++/***********************************************************************
++ *           __wine_enter_exclusive_fullscreen   (USER32.@)
++ *
++ * Wine extension, for implementations of Direct3D 9 and DXGI, Wine's own and others: do what Windows
++ * does when a program enters exclusive fullscreen through them. Windows records the HIGHDPIAWARE
++ * compatibility layer for the program and makes it per-monitor DPI aware if it never set an
++ * awareness. Call it before changing the display mode or the window.
++ */
++BOOL CDECL __wine_enter_exclusive_fullscreen(void)
++{
++    return NtUserEnterExclusiveFullscreen();
++}
++
++
+ /***********************************************************************
+  *           GetAppCompatFlags   (USER32.@)
+  */
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 241b40054b..aae18d12e8 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -508,6 +508,7 @@
+ @ stdcall GetAltTabInfoW(long long ptr ptr long)
+ @ stdcall GetAncestor(long long) NtUserGetAncestor
+ @ stdcall GetAppCompatFlags(long)
++@ cdecl __wine_enter_exclusive_fullscreen()
+ @ stdcall GetAppCompatFlags2(long)
+ @ stdcall -import GetAsyncKeyState(long) NtUserGetAsyncKeyState
+ @ stdcall GetAutoRotationState(ptr)
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index fa1bd42cfa..886925fc55 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7683,6 +7683,72 @@ static BOOL set_keyboard_auto_repeat( BOOL enable )
+     return set_server_keyboard_repeat( enable, delay, speed );
+ }
+ 
++/* Give a window and its descendants another DPI awareness context, where they have the old one. */
++static void set_windows_dpi_context( HWND hwnd, UINT old_context, UINT new_context )
++{
++    HWND *list;
++    UINT i;
++
++    if (get_window_dpi_awareness_context( hwnd ) == old_context)
++    {
++        SERVER_START_REQ( set_window_dpi_context )
++        {
++            req->handle = wine_server_user_handle( hwnd );
++            req->dpi_context = new_context;
++            wine_server_call( req );
++        }
++        SERVER_END_REQ;
++    }
++    if (!(list = list_window_children( hwnd ))) return;
++    for (i = 0; list[i]; i++) set_windows_dpi_context( list[i], old_context, new_context );
++    free( list );
++}
++
++/* What Windows does when a program enters exclusive fullscreen through Direct3D (a D3D9 device
++ * created or reset with Windowed = FALSE, DXGI's SetFullscreenState): it records the HIGHDPIAWARE
++ * compatibility layer for the program, so that every later launch is per-monitor aware, and a
++ * program that never set its awareness becomes per-monitor aware (version 1) at once, with its
++ * threads and windows. A window keeps its rectangle's numbers, now in real pixels. Measured on
++ * Windows 11 (docs/findings.md #86); a program that set an awareness itself keeps it. */
++static void enter_exclusive_fullscreen(void)
++{
++    static const WCHAR highdpiawareW[] = {'H','I','G','H','D','P','I','A','W','A','R','E',0};
++    const WCHAR *path = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer;
++    char buffer[offsetof(KEY_VALUE_PARTIAL_INFORMATION, Data[4096])];
++    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)buffer;
++    HWND *list, desktop = get_desktop_window();
++    RECT *rects = NULL;
++    DWORD pid;
++    HKEY hkey;
++    UINT i, count = 0;
++
++    if (path && (hkey = reg_create_ascii_key( hkcu_key, "Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", 0, NULL )))
++    {
++        if (!query_reg_value( hkey, path, value, sizeof(buffer) ))
++            set_reg_value( hkey, path, REG_SZ, highdpiawareW, sizeof(highdpiawareW) );
++        NtClose( hkey );
++    }
++
++    if (InterlockedCompareExchange( &dpi_context, NTUSER_DPI_PER_MONITOR_AWARE, 0 )) return;
++    TRACE( "process is per-monitor aware from now on\n" );
++
++    if (!(list = list_window_children( desktop ))) return;
++    while (list[count]) count++;
++    if ((rects = calloc( count, sizeof(*rects) )))
++        for (i = 0; i < count; i++) get_window_rect( list[i], &rects[i], USER_DEFAULT_SCREEN_DPI );
++    for (i = 0; i < count; i++)
++    {
++        if (!get_window_thread( list[i], &pid ) || pid != GetCurrentProcessId()) continue;
++        if (get_window_dpi_awareness_context( list[i] ) != NTUSER_DPI_UNAWARE) continue;
++        set_windows_dpi_context( list[i], NTUSER_DPI_UNAWARE, NTUSER_DPI_PER_MONITOR_AWARE );
++        if (rects)
++            NtUserSetWindowPos( list[i], 0, rects[i].left, rects[i].top, rects[i].right - rects[i].left,
++                                rects[i].bottom - rects[i].top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS );
++    }
++    free( rects );
++    free( list );
++}
++
+ /***********************************************************************
+  *	     NtUserCallNoParam    (win32u.@)
+  */
+@@ -7712,6 +7778,10 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+         display_mode_changed( FALSE );
+         return TRUE;
+ 
++    case NtUserCallNoParam_EnterExclusiveFullscreen:
++        enter_exclusive_fullscreen();
++        return TRUE;
++
+     /* temporary exports */
+     case NtUserExitingThread:
+         exiting_thread_id = GetCurrentThreadId();
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 85cbf2b971..d6b207ff6c 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1074,11 +1074,18 @@ enum
+     NtUserCallNoParam_GetShellWindow,
+     NtUserCallNoParam_GetTaskmanWindow,
+     NtUserCallNoParam_DisplayModeChanged,
++    NtUserCallNoParam_EnterExclusiveFullscreen,
+     /* temporary exports */
+     NtUserExitingThread,
+     NtUserThreadDetach,
+ };
+ 
++/* Wine extension: what Windows does when the program enters Direct3D exclusive fullscreen */
++static inline BOOL NtUserEnterExclusiveFullscreen(void)
++{
++    return NtUserCallNoParam( NtUserCallNoParam_EnterExclusiveFullscreen );
++}
++
+ static inline HWND NtUserGetDesktopWindow(void)
+ {
+     return UlongToHandle( NtUserCallNoParam( NtUserCallNoParam_GetDesktopWindow ));
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 076f4949f7..98d73c3429 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -3648,6 +3648,21 @@ struct init_window_info_reply
+ };
+ 
+ 
++/* Give a window of the current process another DPI awareness context, as Windows does to the windows
++ * of a program that enters Direct3D exclusive fullscreen without having set its awareness */
++struct set_window_dpi_context_request
++{
++    struct request_header __header;
++    user_handle_t  handle;
++    unsigned int   dpi_context;
++    char __pad_20[4];
++};
++struct set_window_dpi_context_reply
++{
++    struct reply_header __header;
++};
++
++
+ 
+ struct set_window_info_request
+ {
+@@ -6436,6 +6451,7 @@ enum request
+     REQ_set_window_owner,
+     REQ_get_window_info,
+     REQ_init_window_info,
++    REQ_set_window_dpi_context,
+     REQ_set_window_info,
+     REQ_set_window_fnid,
+     REQ_set_parent,
+@@ -6751,6 +6767,7 @@ union generic_request
+     struct set_window_owner_request set_window_owner_request;
+     struct get_window_info_request get_window_info_request;
+     struct init_window_info_request init_window_info_request;
++    struct set_window_dpi_context_request set_window_dpi_context_request;
+     struct set_window_info_request set_window_info_request;
+     struct set_window_fnid_request set_window_fnid_request;
+     struct set_parent_request set_parent_request;
+@@ -7064,6 +7081,7 @@ union generic_reply
+     struct set_window_owner_reply set_window_owner_reply;
+     struct get_window_info_reply get_window_info_reply;
+     struct init_window_info_reply init_window_info_reply;
++    struct set_window_dpi_context_reply set_window_dpi_context_reply;
+     struct set_window_info_reply set_window_info_reply;
+     struct set_window_fnid_reply set_window_fnid_reply;
+     struct set_parent_reply set_parent_reply;
+@@ -7225,6 +7243,6 @@ union generic_reply
+     struct alpc_create_port_reply alpc_create_port_reply;
+ };
+ 
+-#define SERVER_PROTOCOL_VERSION 988
++#define SERVER_PROTOCOL_VERSION 989
+ 
+ #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/server/protocol.def b/server/protocol.def
+index 21727a9573..c0ed789e50 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -2746,6 +2746,14 @@ enum message_type
+ @END
+ 
+ 
++/* Give a window of the current process another DPI awareness context, as Windows does to the windows
++ * of a program that enters Direct3D exclusive fullscreen without having set its awareness */
++@REQ(set_window_dpi_context)
++    user_handle_t  handle;        /* handle to the window */
++    unsigned int   dpi_context;   /* its new DPI awareness context */
++@END
++
++
+ /* Set some information in a window */
+ @REQ(set_window_info)
+     user_handle_t  handle;        /* handle to the window */
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+index 9a4c3e7a3c..fcc5175801 100644
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -156,6 +156,7 @@ DECL_HANDLER(get_desktop_window);
+ DECL_HANDLER(set_window_owner);
+ DECL_HANDLER(get_window_info);
+ DECL_HANDLER(init_window_info);
++DECL_HANDLER(set_window_dpi_context);
+ DECL_HANDLER(set_window_info);
+ DECL_HANDLER(set_window_fnid);
+ DECL_HANDLER(set_parent);
+@@ -468,6 +469,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+     (req_handler)req_set_window_owner,
+     (req_handler)req_get_window_info,
+     (req_handler)req_init_window_info,
++    (req_handler)req_set_window_dpi_context,
+     (req_handler)req_set_window_info,
+     (req_handler)req_set_window_fnid,
+     (req_handler)req_set_parent,
+@@ -1534,6 +1536,9 @@ C_ASSERT( offsetof(struct init_window_info_request, style) == 16 );
+ C_ASSERT( offsetof(struct init_window_info_request, ex_style) == 20 );
+ C_ASSERT( sizeof(struct init_window_info_request) == 24 );
+ C_ASSERT( sizeof(struct init_window_info_reply) == 8 );
++C_ASSERT( offsetof(struct set_window_dpi_context_request, handle) == 12 );
++C_ASSERT( offsetof(struct set_window_dpi_context_request, dpi_context) == 16 );
++C_ASSERT( sizeof(struct set_window_dpi_context_request) == 24 );
+ C_ASSERT( offsetof(struct set_window_info_request, handle) == 12 );
+ C_ASSERT( offsetof(struct set_window_info_request, offset) == 16 );
+ C_ASSERT( offsetof(struct set_window_info_request, size) == 20 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+index 18fb6618da..399bdb6435 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -1774,6 +1774,12 @@ static void dump_init_window_info_request( const struct init_window_info_request
+     fprintf( stderr, ", ex_style=%08x", req->ex_style );
+ }
+ 
++static void dump_set_window_dpi_context_request( const struct set_window_dpi_context_request *req )
++{
++    fprintf( stderr, " handle=%08x", req->handle );
++    fprintf( stderr, ", dpi_context=%08x", req->dpi_context );
++}
++
+ static void dump_set_window_info_request( const struct set_window_info_request *req )
+ {
+     fprintf( stderr, " handle=%08x", req->handle );
+@@ -3701,6 +3707,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_set_window_owner_request,
+     (dump_func)dump_get_window_info_request,
+     (dump_func)dump_init_window_info_request,
++    (dump_func)dump_set_window_dpi_context_request,
+     (dump_func)dump_set_window_info_request,
+     (dump_func)dump_set_window_fnid_request,
+     (dump_func)dump_set_parent_request,
+@@ -4013,6 +4020,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_set_window_owner_reply,
+     (dump_func)dump_get_window_info_reply,
+     NULL,
++    NULL,
+     (dump_func)dump_set_window_info_reply,
+     NULL,
+     (dump_func)dump_set_parent_reply,
+@@ -4325,6 +4333,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
+     "set_window_owner",
+     "get_window_info",
+     "init_window_info",
++    "set_window_dpi_context",
+     "set_window_info",
+     "set_window_fnid",
+     "set_parent",
+diff --git a/server/window.c b/server/window.c
+index 641915437d..865a1fb706 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -3440,3 +3440,23 @@ DECL_HANDLER(set_window_layered_info)
+     }
+     else set_win32_error( ERROR_INVALID_WINDOW_HANDLE );
+ }
++
++/* give a window of the current process another DPI awareness context */
++DECL_HANDLER(set_window_dpi_context)
++{
++    struct window *win = get_window( req->handle );
++
++    if (!win) return;
++    if (!win->thread || win->thread->process != current->process)
++    {
++        set_error( STATUS_ACCESS_DENIED );
++        return;
++    }
++    SHARED_WRITE_BEGIN( win->shared, window_shm_t )
++    {
++        shared->dpi_context = req->dpi_context;
++    }
++    SHARED_WRITE_END;
++    if (is_toplevel( win )) set_window_monitor_dpi( win );
++    else sync_parent_monitor_dpi( win );
++}
+-- 
+2.54.0 (Apple Git-157)
+

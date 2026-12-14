@@ -1,0 +1,16 @@
+# d3d9-modes.exe (32-bit) on Windows 11 26H2 build 26300.9457, virtio GPU, 3840x2160 at per-display 200%.
+# Argument: the awareness set first (none = never set, so unaware). Awareness: 0 unaware, 1 system, 2 per-monitor.
+== default
+awareness 0; screen 1920x1080; EnumDisplaySettings current 3840x2160
+d3d9 GetAdapterDisplayMode 3840x2160; 23 modes, largest 5120x2160
+== unaware
+awareness 0; screen 1920x1080; EnumDisplaySettings current 3840x2160
+d3d9 GetAdapterDisplayMode 3840x2160; 23 modes, largest 5120x2160
+== system
+awareness 1; screen 3840x2160; EnumDisplaySettings current 3840x2160
+d3d9 GetAdapterDisplayMode 3840x2160; 23 modes, largest 5120x2160
+== permonitor
+awareness 2; screen 3840x2160; EnumDisplaySettings current 3840x2160
+d3d9 GetAdapterDisplayMode 3840x2160; 23 modes, largest 5120x2160
+# Hadron (rt-dpi2, mtld3d), 3024x1964 at 192 DPI, same program: screen 1512x982 unaware / 3024x1964 aware;
+# EnumDisplaySettings and d3d9 current mode 3024x1964 either way; 58 modes, largest 3024x1964.

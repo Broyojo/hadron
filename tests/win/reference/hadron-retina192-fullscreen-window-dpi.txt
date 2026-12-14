@@ -1,0 +1,73 @@
+# The same fs-awareness cases on Hadron (retina-dpi, Wine patches to 0059, mtld3d, DXMT), MacBook built-in display
+# 3024x1964 at 192 DPI, no LogPixels. Compare win11-26300-permonitor200-fullscreen-window-dpi.txt.
+
+== hadron mtld3d d3d9 1920 1080
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 476,939; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+fullscreen, later: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 476,939; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,66)-(640,546) client 640x480; cursor 750,1610; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+== hadron dxmt dxgi 1920 1080
+D3D11CreateDeviceAndSwapChain 0
+SetFullscreenState(TRUE) 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,0)-(3024,1964) client 3024x1964; cursor 750,1610; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+left fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,66)-(640,546) client 640x480; cursor 750,1610; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+== hadron wined3d32 d3d8 1920 1080
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 476,939; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+fullscreen, later: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 476,939; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,0)-(1920,1080) client 1920x1080; cursor 750,1610; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+== hadron wined3d32 d3d8 1920 1080 unaware
+CreateDevice 0
+fullscreen: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1097x617; monitor 1097x617; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 753,518; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+fullscreen, later: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1097x617; monitor 1097x617; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 650,657; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+device released: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1512x982; monitor 1512x982; mode 3024x1964; window (0,0)-(1920,1080) client 1920x1080; cursor 870,684; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+== hadron wined3d ddraw 1920 1080
+DirectDrawCreateEx 0
+SetCooperativeLevel 0
+SetDisplayMode 0
+fullscreen: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1097x617; monitor 1097x617; mode 1920x1080; window (0,0)-(1097,617) client 1097x617; cursor 631,449; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+fullscreen, later: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1097x617; monitor 1097x617; mode 1920x1080; window (0,0)-(1097,617) client 1097x617; cursor 631,449; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+released: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1512x982; monitor 1512x982; mode 3024x1964; window (0,0)-(1512,982) client 1512x982; cursor 870,684; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1512x982
+== hadron wined3d ddraw 1280 720
+DirectDrawCreateEx 0
+SetCooperativeLevel 0
+SetDisplayMode 0
+fullscreen: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1280x720; monitor 1280x720; mode 1280x720; window (0,0)-(1280,720) client 1280x720; cursor 737,523; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+fullscreen, later: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1280x720; monitor 1280x720; mode 1280x720; window (0,0)-(1280,720) client 1280x720; cursor 737,523; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+released: process unaware, thread unaware, window unaware; dpi system 96 window 96; screen 1512x982; monitor 1512x982; mode 3024x1964; window (0,0)-(1512,982) client 1512x982; cursor 870,684; monitor dpi 96, new window dpi 96; WM_DPICHANGED none
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1512x982
+== hadron mtld3d d3d9 1920 1080 permonitor
+CreateDevice 0
+fullscreen: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 1105,785; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+fullscreen, later: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 1105,785; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+device released: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,66)-(640,546) client 640x480; cursor 1740,1368; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+== hadron - cdsfull 1920 1080 permonitor
+ChangeDisplaySettings 0
+mode set: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,66)-(640,546) client 640x480; cursor 1105,785; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+covering: process permonitor, thread permonitor, window permonitor; dpi system 192 window 168; screen 1920x1080; monitor 1920x1080; mode 1920x1080; window (0,0)-(1920,1080) client 1920x1080; cursor 1105,785; monitor dpi 168, new window dpi 168; WM_DPICHANGED none
+mode restored: process permonitor, thread permonitor, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,66)-(1920,1146) client 1920x1080; cursor 1740,1368; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: 
+-- next launch: start: process unaware, thread unaware, window -; dpi system 96 window 0; screen 1512x982
+== hadron dxmt dxgi 1920 1080 permonitorv2
+D3D11CreateDeviceAndSwapChain 0
+SetFullscreenState(TRUE) 0
+fullscreen: process permonitor-v2, thread permonitor-v2, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,0)-(3024,1964) client 3024x1964; cursor 1740,1368; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+left fullscreen: process permonitor-v2, thread permonitor-v2, window permonitor; dpi system 192 window 192; screen 3024x1964; monitor 3024x1964; mode 3024x1964; window (0,66)-(640,546) client 640x480; cursor 1740,1368; monitor dpi 192, new window dpi 192; WM_DPICHANGED none
+-- layer: HIGHDPIAWARE
+-- next launch: start: process permonitor, thread permonitor, window -; dpi system 192 window 0; screen 3024x1964
+
+== hadron none, awareness set first: the window's own context
+permonitorv2: process permonitor-v2, thread permonitor-v2, window permonitor (win32u create_window turns v2 into v1: not implemented)

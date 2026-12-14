@@ -1,0 +1,188 @@
+From c4eee0c23cb1714e1ec29dd431520426e96bb5de Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 20:09:28 -0500
+Subject: [PATCH] winemac.drv: Leave a window at the top of the screen and hide
+ the menu bar instead.
+
+Windows leaves a window where its program puts it, the top of the screen
+included. Cocoa pushes a window that reaches into the menu bar below it, and
+the program sees a move it did not make: a window at y = 0 lands at 33 points
+on a MacBook, and a Direct3D 9 game sized for a mode before setting it moves
+again after the mode change and is given the monitor's new DPI, which Windows
+would not do.
+
+Do not let Cocoa constrain a window that reaches only into the menu bar (it
+still keeps windows from going above the screen); Cocoa asks with no screen
+for a window being ordered in, so use the one the frame is on. While such a
+window is showing, set the app's presentation to hide the menu bar, and the
+Dock with it as Cocoa requires, until the pointer reaches the top edge, as a
+full-screen app does; this applies only while the app is active.
+
+Decide that on where Wine put each window, not on its Cocoa frame, and leave
+out windows that show nothing. Hiding the menu bar makes Cocoa re-place
+windows for the new screen layout; WiX's hidden 0x0 message window went from
+the top row to y = 447, so the menu bar came back, Wine put the window back,
+and so on without end. Its thread then never reached a posted WM_CLOSE, and
+every WiX installer (the Visual C++ redistributables) waited out two 15 s
+timeouts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/cocoa_app.h    |  1 +
+ dlls/winemac.drv/cocoa_app.m    | 61 +++++++++++++++++++++++++++++++++
+ dlls/winemac.drv/cocoa_window.h |  2 ++
+ dlls/winemac.drv/cocoa_window.m | 22 +++++++++++-
+ 4 files changed, 85 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index 8e66af9ab7..db335d886f 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -136,6 +136,7 @@ - (WineWindow*) frontWineWindow;
+     - (BOOL) isAnyWineWindowVisible;
+     - (void) adjustWindowLevels;
+     - (void) updateFullscreenWindows;
++    - (void) updateMenuBarHiding;
+ 
+     - (BOOL) handleEvent:(NSEvent*)anEvent;
+     - (void) didSendEvent:(NSEvent*)anEvent;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 7e65cb905b..1bb51e9c54 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -548,9 +548,70 @@ - (WineWindow*) frontWineWindow
+         return nil;
+     }
+ 
++    /* The height of the menu bar on a screen, whether it is showing or hidden: the notch's on a
++       screen with one, which the menu bar fills, and the status bar's elsewhere. */
++    static CGFloat menu_bar_height(NSScreen* screen)
++    {
++        CGFloat height = [[NSStatusBar systemStatusBar] thickness];
++        if (@available(macOS 12.0, *))
++            height = MAX(height, screen.safeAreaInsets.top);
++        return height;
++    }
++
++    /* Windows lets a program put its window at the top of the screen, and leaves it there; Cocoa
++       would push it below the menu bar, which the program sees as a move it did not make (and, on
++       Windows, a move is when a window takes its monitor's new DPI). Such a window is left where
++       the program put it (see -[WineWindow constrainFrameRect:toScreen:]), and while one is
++       showing the menu bar hides itself, coming back when the pointer reaches the top edge, as in
++       a full-screen app. Cocoa allows that only with the Dock hiding itself too. Presentation
++       options only apply while the app is active, so nothing changes for other apps. */
++    - (void) updateMenuBarHiding
++    {
++        NSApplicationPresentationOptions options = [NSApp presentationOptions];
++        NSApplicationPresentationOptions autohide = NSApplicationPresentationAutoHideMenuBar |
++                                                    NSApplicationPresentationAutoHideDock;
++        BOOL underMenuBar = FALSE;
++
++        /* A window that shows nothing (an empty one, like the hidden message window of WiX's
++           installers) does not count, and the test is on where Wine put the window: hiding the menu
++           bar makes Cocoa re-place windows for the new screen layout, and a decision taken on that
++           place would bring the menu bar back, which re-places them again, without end. */
++        for (NSWindow* window in [NSApp windows])
++        {
++            WineWindow* wineWindow;
++
++            if (![window isKindOfClass:[WineWindow class]] || ![window isVisible] ||
++                [window isMiniaturized] || ![window isOnActiveSpace])
++                continue;
++            wineWindow = (WineWindow*)window;
++            if (wineWindow.fullscreen || ![wineWindow presentsVisibleContent]) continue;
++            for (NSScreen* screen in [NSScreen screens])
++            {
++                NSRect frame = [screen frame];
++                NSRect strip = NSMakeRect(NSMinX(frame), NSMaxY(frame) - menu_bar_height(screen),
++                                          NSWidth(frame), menu_bar_height(screen));
++                if (NSIntersectsRect(wineWindow.wineFrame, strip))
++                {
++                    underMenuBar = TRUE;
++                    break;
++                }
++            }
++            if (underMenuBar) break;
++        }
++
++        /* Leave options someone else set (full-screen presentation, a hidden menu bar) alone. */
++        if (options & ~autohide) return;
++        if (underMenuBar && options != autohide)
++            [NSApp setPresentationOptions:autohide];
++        else if (!underMenuBar && options == autohide)
++            [NSApp setPresentationOptions:NSApplicationPresentationDefault];
++    }
++
+     - (void) adjustWindowLevels:(BOOL)active
+     {
+         NSArray* windowNumbers;
++        [self updateMenuBarHiding];
++
+         NSMutableArray* wineWindows;
+         NSNumber* windowNumber;
+         NSUInteger nextFloatingIndex = 0;
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 6e5e7e81c6..22662332c5 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -91,6 +91,8 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ @property (readonly, getter=isFullscreen, nonatomic) BOOL fullscreen;
+ @property (readonly, getter=isFakingClose, nonatomic) BOOL fakingClose;
+ @property (readonly, nonatomic) NSRect wine_fractionalFrame;
++/* Where Wine last put the window, which Cocoa's own adjustments do not change. */
++@property (readonly, nonatomic) NSRect wineFrame;
+ 
+ /* Whether this window, when ordered in and not miniaturized, would appear to
+    the user on-screen. That means it has a non-zero size and is not empty-
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 6d7d063f9f..508a125e80 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -914,6 +914,7 @@ @implementation WineWindow
+     @synthesize drawnSinceShown;
+     @synthesize minimizeAwaitingStart;
+     @synthesize shapeChangedSinceLastDraw;
++    @synthesize wineFrame;
+     @synthesize usePerPixelAlpha;
+     @synthesize ime_update, commandDone;
+     @synthesize contentViewMaskLayers;
+@@ -1859,6 +1860,8 @@ - (void) updateFullscreen
+ 
+             [controller adjustWindowLevels];
+         }
++        else
++            [[WineApplicationController sharedController] updateMenuBarHiding];
+     }
+ 
+     - (void) setFrameAndWineFrame:(NSRect)frame
+@@ -2329,8 +2332,25 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
+         // it.
+         NSArray* screens = [NSScreen screens];
+         NSRect contentRect = [self contentRectForFrameRect:frameRect];
++        // Nor one that reaches only into the menu bar: Windows leaves a window at the top of the
++        // screen, and the menu bar hides itself instead (-[WineApplicationController
++        // updateMenuBarHiding]). Cocoa still keeps a window from going above the screen. A window
++        // being ordered in is asked about with no screen: use the one it is on.
++        NSScreen* onScreen = screen;
++        if (!onScreen)
++        {
++            for (NSScreen* candidate in screens)
++            {
++                if (NSIntersectsRect(frameRect, [candidate frame]))
++                {
++                    onScreen = candidate;
++                    break;
++                }
++            }
++        }
+         if (!screen_covered_by_rect(contentRect, screens) &&
+-            frame_intersects_screens(frameRect, screens))
++            frame_intersects_screens(frameRect, screens) &&
++            !(onScreen && NSMaxY(frameRect) <= NSMaxY([onScreen frame])))
+             frameRect = [super constrainFrameRect:frameRect toScreen:screen];
+         return frameRect;
+     }
+-- 
+2.54.0 (Apple Git-157)
+

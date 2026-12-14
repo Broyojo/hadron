@@ -1,0 +1,178 @@
+From 83214db4beeb82567df13d2fb67f077a3e510699 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 21:55:45 -0500
+Subject: [PATCH] d3d9: Leave the window at its fullscreen rect when a plain
+ device leaves fullscreen, as D3D9 does
+
+Leaving fullscreen, by a windowed Reset or the device's release, a plain
+device put the window back at the rect it had before fullscreen. Windows'
+D3D9 restores the window's style and leaves its position and size alone, as
+D3D8 and DirectDraw do: on Windows 11, a window fullscreen at 1920x1080 is
+still 1920x1080 at (0,0) after a windowed Reset with a 1920x1200 back buffer
+and after the release. Sizing the window for windowed play is the
+application's. wined3d does the same; only DXGI puts the rect back.
+
+A plain device now keeps the window as an extended device already did, at
+the rect read before the mode restore, and keeps its own rule for
+visibility.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ windows/core/src/fullscreen_log.rs       |  7 +--
+ windows/core/src/fullscreen_log/tests.rs |  4 --
+ windows/d3d9/src/fullscreen.rs           | 58 +++++++++++-------------
+ 3 files changed, 29 insertions(+), 40 deletions(-)
+
+diff --git a/windows/core/src/fullscreen_log.rs b/windows/core/src/fullscreen_log.rs
+index 7b54ee8..4af694a 100644
+--- a/windows/core/src/fullscreen_log.rs
++++ b/windows/core/src/fullscreen_log.rs
+@@ -80,9 +80,7 @@ pub enum WindowPlacement {
+     AppOwned,
+     /// The window no longer exists.
+     Gone,
+-    /// The pre-fullscreen rect was never read, so the window stayed where it is.
+-    Unmoved,
+-    /// An extended device's leave: the window stays at its fullscreen rect.
++    /// Leaving fullscreen: the window stays at its fullscreen rect.
+     ///
+     /// `shown` is the visibility it was given back, the one it had before
+     /// fullscreen showed it. `put_back` names where the mode restore had
+@@ -91,7 +89,7 @@ pub enum WindowPlacement {
+         shown: bool,
+         put_back: Option<RectLabel>,
+     },
+-    /// An extended device's leave after the application moved its window during the mode restore.
++    /// Leaving fullscreen after the application moved its window during the mode restore.
+     ///
+     /// The window stays where the application put it; `shown` is as for
+     /// [`Self::KeptFullscreen`].
+@@ -105,7 +103,6 @@ impl fmt::Display for WindowPlacement {
+             Self::NoMonitor => f.write_str("window not moved, the monitor rect is unreadable"),
+             Self::AppOwned => f.write_str("window left to the app (D3DCREATE_NOWINDOWCHANGES)"),
+             Self::Gone => f.write_str("window already destroyed"),
+-            Self::Unmoved => f.write_str("window not moved, its windowed rect was never read"),
+             Self::KeptFullscreen { shown, put_back } => {
+                 f.write_str("window kept at its fullscreen rect")?;
+                 if let Some(moved) = put_back {
+diff --git a/windows/core/src/fullscreen_log/tests.rs b/windows/core/src/fullscreen_log/tests.rs
+index 36301cc..809dff8 100644
+--- a/windows/core/src/fullscreen_log/tests.rs
++++ b/windows/core/src/fullscreen_log/tests.rs
+@@ -49,10 +49,6 @@ fn every_window_placement_says_where_the_window_went() {
+         WindowPlacement::Gone.to_string(),
+         "window already destroyed"
+     );
+-    assert_eq!(
+-        WindowPlacement::Unmoved.to_string(),
+-        "window not moved, its windowed rect was never read"
+-    );
+ }
+ 
+ #[test]
+diff --git a/windows/d3d9/src/fullscreen.rs b/windows/d3d9/src/fullscreen.rs
+index 10968ed..185af84 100644
+--- a/windows/d3d9/src/fullscreen.rs
++++ b/windows/d3d9/src/fullscreen.rs
+@@ -1300,9 +1300,17 @@ fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlac
+ /// How leaving fullscreen puts the window back, which the kind of device decides.
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub enum LeaveKind {
+-    /// A plain device: the pre-fullscreen rect, with the visibility the window has now.
++    /// A plain device: the window stays where fullscreen put it, with the visibility it has now.
++    ///
++    /// D3D9, like D3D8 and DirectDraw, restores the window's style when it
++    /// leaves fullscreen and leaves its position and size alone: measured on
++    /// Windows 11 (`tests/win/reference/win11-26300-permonitor200-d3d9-reset.txt`
++    /// in Hadron), a window fullscreen at 1920x1080 is still 1920x1080 after a
++    /// windowed `Reset` and after the release. Sizing it for windowed play is
++    /// the application's job. wined3d does the same; only DXGI puts the
++    /// window's rect back.
+     Plain,
+-    /// An extended device: the window stays where fullscreen put it and gets its saved visibility.
++    /// An extended device: as a plain one, but the window gets its saved visibility.
+     ///
+     /// `D3D9Ex` restores the window's style when it leaves fullscreen,
+     /// visibility included, and leaves its position and size alone.
+@@ -1386,9 +1394,8 @@ pub fn leave(saved: &SavedWindow, kind: LeaveKind, reason: &LeaveReason) {
+     // restore, then window restore), so the saved rect lands in the space it
+     // was captured in. No-op when the mode is already the desktop's.
+     //
+-    // An extended device keeps the window where it is, which is where it
+-    // stands before the mode restore. D3D9Ex leaves its position and size
+-    // alone; this passes the rect read here to the final `SetWindowPos`
++    // The window is kept where it is, which is where it stands before the
++    // mode restore. D3D9 and D3D9Ex leave its position and size alone; this passes the rect read here to the final `SetWindowPos`
+     // instead, which on Windows is the same rect. Under Wine on macOS the
+     // restore can move the window: AppKit keeps a window it still shows
+     // below the menu bar when the screen changes, and Wine applies that move
+@@ -1401,11 +1408,10 @@ pub fn leave(saved: &SavedWindow, kind: LeaveKind, reason: &LeaveReason) {
+     // undone with the driver's, which on Windows would stay;
+     // `CONFORMANCE.md` keeps that as a divergence. A child window's rect is
+     // in its parent's space, not the screen's, so it is left alone.
+-    let kept = match kind {
+-        LeaveKind::Extended if window_long(saved.hwnd, GWL_STYLE) & WS_CHILD == 0 => {
+-            window_rect(saved.hwnd)
+-        }
+-        LeaveKind::Extended | LeaveKind::Plain => None,
++    let kept = if window_long(saved.hwnd, GWL_STYLE) & WS_CHILD == 0 {
++        window_rect(saved.hwnd)
++    } else {
++        None
+     };
+     let watch = kept.map(|_| LeaveWatchGuard::new(saved.hwnd));
+     let restore = restore_registry_mode();
+@@ -1483,22 +1489,16 @@ fn restore_window(saved: &SavedWindow, kind: LeaveKind, kept: &KeptRect) -> Wind
+         (LeaveKind::Extended, false) => SWP_HIDEWINDOW,
+         (LeaveKind::Plain, false) => 0,
+     };
+-    // An extended device leaves the window where fullscreen put it, at the
+-    // rect read before the mode restore. A window whose rect we never managed
+-    // to read stays where it is too, rather than being teleported to a zero
+-    // rect at the desktop origin.
+-    let unknown_rect = saved.rect.width() == 0 || saved.rect.height() == 0;
+-    let (rect, geometry) = match (kind, kept) {
+-        (LeaveKind::Extended, KeptRect::Read(kept)) => (*kept, 0),
+-        (LeaveKind::Extended, KeptRect::AppMoved | KeptRect::Unread) => {
+-            (saved.rect, SWP_NOMOVE | SWP_NOSIZE)
+-        }
+-        (LeaveKind::Plain, _) if unknown_rect => (saved.rect, SWP_NOMOVE | SWP_NOSIZE),
+-        (LeaveKind::Plain, _) => (saved.rect, 0),
++    // The window stays where fullscreen put it, at the rect read before the
++    // mode restore. A window whose rect could not be read, or that the
++    // application moved during the restore, stays where it is.
++    let (rect, geometry) = match kept {
++        KeptRect::Read(kept) => (*kept, 0),
++        KeptRect::AppMoved | KeptRect::Unread => (saved.rect, SWP_NOMOVE | SWP_NOSIZE),
+     };
+     // Where the restore left the window, named when the leave puts it back.
+-    let put_back = match (kind, kept) {
+-        (LeaveKind::Extended, KeptRect::Read(kept)) => window_rect(hwnd)
++    let put_back = match kept {
++        KeptRect::Read(kept) => window_rect(hwnd)
+             .filter(|now| !now.same_as(kept))
+             .map(|now| now.label()),
+         _ => None,
+@@ -1509,15 +1509,11 @@ fn restore_window(saved: &SavedWindow, kind: LeaveKind, kept: &KeptRect) -> Wind
+         rect,
+         SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | show | geometry,
+     );
+-    match (kind, kept) {
+-        (LeaveKind::Extended, KeptRect::AppMoved) => {
+-            WindowPlacement::KeptAppMove { shown: visible }
+-        }
+-        (LeaveKind::Extended, _) => WindowPlacement::KeptFullscreen {
++    match kept {
++        KeptRect::AppMoved => WindowPlacement::KeptAppMove { shown: visible },
++        _ => WindowPlacement::KeptFullscreen {
+             shown: visible,
+             put_back,
+         },
+-        (LeaveKind::Plain, _) if unknown_rect => WindowPlacement::Unmoved,
+-        (LeaveKind::Plain, _) => WindowPlacement::Placed(saved.rect.label()),
+     }
+ }
+-- 
+2.54.0 (Apple Git-157)
+
