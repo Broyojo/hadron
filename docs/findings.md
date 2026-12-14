@@ -3712,12 +3712,16 @@ shaders now compile, against 47 before, and so do the select and no-mask control
 The DXMT shader cache's version gains a Hadron revision (`AIRCONV_VERSION * 100 + 1`), so a cache
 holding the crashing shader is not read back.
 
-Open:
+In the game the menu draws. The test ran on the mini, from Steam in flat mode, on a copy of the
+combined test runtime test-0.4.2-ca8b849 with only `winemetal.so` replaced. That library was built
+from the main checkout's DXMT objects plus the two changed airconv files, and `lsof` showed the
+game loading it. The DXMT shader cache was empty. The EULA showed about a minute after Play, and
+the menu, fully drawn, 15 seconds after accepting it, against 2.5 minutes of black and then an
+empty menu before. The session log had no `Failed to create PSO`, and MTLCompilerService left no
+crash report.
 
-- Whether the menu now draws is not known. The game needs 11.5 GB and the mini had 11 GB free
-  while another build ran, so it wasn't installed. The pass was checked on the cached shaders
-  (the IR tool runs it, then the pipeline probe builds them). A patched `winemetal.so` was
-  built but never run in a game.
-- In the menu shader every path discards: both arms of the branch call `air.discard_fragment`,
-  one writing mask 0 and the other 15. It is valid, but check it against the game's DXBC to make
-  sure DXMT translated the two `discard`s' conditions correctly.
+Open: in the menu shader every path discards. Both arms of the branch call
+`air.discard_fragment`, one writing mask 0 and the other 15. That is valid, but check it against
+the game's DXBC to make sure DXMT translated the two `discard`s' conditions correctly. The DXBC
+wasn't found: of the 20,144 `DXBC` headers in the game's pak, none hashes to any of the 102
+shaders in DXMT's cache, so the game's shader library is probably stored compressed.
