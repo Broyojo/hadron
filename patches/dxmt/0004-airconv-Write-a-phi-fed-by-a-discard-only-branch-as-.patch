@@ -1,0 +1,206 @@
+From c91f0cbbbd7680aebe3a7eaa22cc8d08a8131204 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 14 Dec 2026 12:26:49 -0500
+Subject: [PATCH] airconv: Write a phi fed by a discard-only branch as a select
+
+Metal's compiler on macOS 27.2.1 crashes (SIGSEGV in
+PHINode::removeIncomingValue under the AGX visibility pass) on a
+fragment function whose sample mask comes from a phi with an incoming
+edge from a block that calls discard_fragment, when a later branch does
+device loads indexed by a flat input. The pipeline then fails with
+XPC_ERROR_CONNECTION_INTERRUPTED; MSL of the same shape crashes it too.
+Five Nights at Freddy's: Help Wanted 2 hits it and shows a blank menu.
+
+The new pass rewrites such a phi as a select on the branch condition.
+Its arms hold nothing but the discard, so the program means the same.
+The shader cache version gains a Hadron revision so that shaders
+compiled before the change are compiled again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/airconv/airconv_context.cpp               |  2 +
+ src/airconv/meson.build                       |  1 +
+ .../transforms/discard_phi_to_select.cpp      | 92 +++++++++++++++++++
+ .../transforms/discard_phi_to_select.hpp      | 21 +++++
+ src/dxmt/dxmt_shader_cache.hpp                |  5 +-
+ 5 files changed, 120 insertions(+), 1 deletion(-)
+ create mode 100644 src/airconv/transforms/discard_phi_to_select.cpp
+ create mode 100644 src/airconv/transforms/discard_phi_to_select.hpp
+
+diff --git a/src/airconv/airconv_context.cpp b/src/airconv/airconv_context.cpp
+index ffa2596..1b51ea3 100644
+--- a/src/airconv/airconv_context.cpp
++++ b/src/airconv/airconv_context.cpp
+@@ -32,6 +32,7 @@
+ 
+ #include "transforms/lower_16bit_texread.hpp"
+ #include "transforms/simdgroup_implicit_membarrier.hpp"
++#include "transforms/discard_phi_to_select.hpp"
+ 
+ using namespace llvm;
+ 
+@@ -145,6 +146,7 @@ runOptimizationPasses(llvm::Module &M) {
+ 
+     GlobalCleanupPM.addPass(air::Lower16BitTexReadPass());
+     GlobalCleanupPM.addPass(air::SimdgroupImplicitMemBarrierPass());
++    GlobalCleanupPM.addPass(air::DiscardPhiToSelectPass());
+ 
+     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
+   }
+diff --git a/src/airconv/meson.build b/src/airconv/meson.build
+index 6133d85..f9b2e57 100644
+--- a/src/airconv/meson.build
++++ b/src/airconv/meson.build
+@@ -22,6 +22,7 @@ airconv_src = files([
+  'nt/dxil_converter_base.cpp',
+  'transforms/lower_16bit_texread.cpp',
+  'transforms/simdgroup_implicit_membarrier.cpp',
++ 'transforms/discard_phi_to_select.cpp',
+ ])
+ 
+ airconv_cli_src = files(['airconv_cli.cpp'])
+diff --git a/src/airconv/transforms/discard_phi_to_select.cpp b/src/airconv/transforms/discard_phi_to_select.cpp
+new file mode 100644
+index 0000000..3a46bd6
+--- /dev/null
++++ b/src/airconv/transforms/discard_phi_to_select.cpp
+@@ -0,0 +1,92 @@
++#include "discard_phi_to_select.hpp"
++#include "llvm/IR/BasicBlock.h"
++#include "llvm/IR/Function.h"
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/Instructions.h"
++
++namespace llvm::air {
++
++// A block that only calls air.discard_fragment and branches to Join, reached from one block.
++static bool
++isDiscardOnlyBlock(BasicBlock *BB, BasicBlock *Join) {
++  if (!BB->getSinglePredecessor() || BB->getSingleSuccessor() != Join)
++    return false;
++  bool HasDiscard = false;
++  for (auto &I : *BB) {
++    if (I.isTerminator())
++      break;
++    auto *Call = dyn_cast<CallInst>(&I);
++    if (!Call || !Call->getCalledFunction() || Call->getCalledFunction()->getName() != "air.discard_fragment")
++      return false;
++    HasDiscard = true;
++  }
++  return HasDiscard;
++}
++
++// The value the phi takes when control leaves Branch through successor Succ.
++static Value *
++incomingFor(PHINode *Phi, BranchInst *Branch, BasicBlock *Succ, BasicBlock *Join) {
++  BasicBlock *From = Succ == Join ? Branch->getParent() : Succ;
++  if (Succ != Join && Succ->getSingleSuccessor() != Join)
++    return nullptr;
++  if (Succ != Join && Succ->getSinglePredecessor() != Branch->getParent())
++    return nullptr;
++  int Index = Phi->getBasicBlockIndex(From);
++  return Index < 0 ? nullptr : Phi->getIncomingValue(Index);
++}
++
++PreservedAnalyses
++DiscardPhiToSelectPass::run(Function &F, FunctionAnalysisManager &AM) {
++  bool Changed = false;
++
++  for (auto &Join : F) {
++    if (Join.phis().empty() || !Join.hasNPredecessors(2))
++      continue;
++
++    // Both incoming edges must come from one conditional branch: an if-then or an
++    // if-then-else whose arms are empty, and at least one arm only discards.
++    BasicBlock *Head = nullptr;
++    bool HasDiscardArm = false, SameHead = true;
++    for (BasicBlock *Pred : predecessors(&Join)) {
++      BasicBlock *H = Pred;
++      if (isDiscardOnlyBlock(Pred, &Join)) {
++        HasDiscardArm = true;
++        H = Pred->getSinglePredecessor();
++      } else if (Pred->size() == 1 && Pred->getSinglePredecessor() && Pred->getSingleSuccessor() == &Join) {
++        H = Pred->getSinglePredecessor();
++      }
++      if (Head && Head != H)
++        SameHead = false;
++      Head = H;
++    }
++    if (!SameHead || Head == &Join)
++      continue;
++    if (!Head || !HasDiscardArm)
++      continue;
++    auto *Branch = dyn_cast<BranchInst>(Head->getTerminator());
++    if (!Branch || !Branch->isConditional())
++      continue;
++
++    SmallVector<PHINode *, 4> Phis;
++    for (auto &Phi : Join.phis())
++      Phis.push_back(&Phi);
++
++    for (PHINode *Phi : Phis) {
++      Value *TrueValue = incomingFor(Phi, Branch, Branch->getSuccessor(0), &Join);
++      Value *FalseValue = incomingFor(Phi, Branch, Branch->getSuccessor(1), &Join);
++      if (!TrueValue || !FalseValue)
++        continue;
++      // Both values are defined outside the arms (the arms hold only discards), so they are
++      // available in Join, which the head dominates.
++      IRBuilder<> Builder(&*Join.getFirstInsertionPt());
++      Value *Select = Builder.CreateSelect(Branch->getCondition(), TrueValue, FalseValue, Phi->getName());
++      Phi->replaceAllUsesWith(Select);
++      Phi->eraseFromParent();
++      Changed = true;
++    }
++  }
++
++  return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
++}
++
++} // namespace llvm::air
+diff --git a/src/airconv/transforms/discard_phi_to_select.hpp b/src/airconv/transforms/discard_phi_to_select.hpp
+new file mode 100644
+index 0000000..0768a40
+--- /dev/null
++++ b/src/airconv/transforms/discard_phi_to_select.hpp
+@@ -0,0 +1,21 @@
++#pragma once
++#include "llvm/IR/PassManager.h"
++#include "llvm/Pass.h"
++
++/**
++ * Rewrites a two-way phi as a select when one of its incoming blocks does nothing but call
++ * air.discard_fragment and fall through to the phi's block.
++ *
++ * The program means the same either way. It exists because the AGX compiler on macOS 27.2
++ * crashes (SIGSEGV in PHINode::removeIncomingValue under its fragment visibility pass) on a
++ * fragment function whose sample mask comes from such a phi when a later branch does device
++ * loads. Plain MSL with the same shape crashes it too. A select keeps the value out of the
++ * branch the compiler mishandles.
++ */
++
++namespace llvm::air {
++class DiscardPhiToSelectPass : public PassInfoMixin<DiscardPhiToSelectPass> {
++public:
++  PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
++};
++} // namespace llvm::air
+diff --git a/src/dxmt/dxmt_shader_cache.hpp b/src/dxmt/dxmt_shader_cache.hpp
+index c65fbd3..e6819a1 100644
+--- a/src/dxmt/dxmt_shader_cache.hpp
++++ b/src/dxmt/dxmt_shader_cache.hpp
+@@ -5,7 +5,10 @@
+ 
+ namespace dxmt {
+ 
+-constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION;
++// Hadron's changes to the shader compiler count in the low two digits, so that a cache written
++// by an earlier build is not read back with the shaders it compiled differently.
++constexpr int kHadronAirconvRevision = 1;
++constexpr int kDXMTShaderCacheVersion = AIRCONV_VERSION * 100 + kHadronAirconvRevision;
+ 
+ class ShaderCache {
+ public:
+-- 
+2.54.0 (Apple Git-157)
+
