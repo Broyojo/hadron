@@ -3664,3 +3664,52 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## mtld3d lacked three fixed-function texture operations, and Pathologic refused to start (fixed, #120)
+
+Pathologic Classic HD (384110, D3D9, 32-bit) quit at start with "Device doesn't support texture
+operations. Code: 0xFEFFFF" in its `engine.log`. 0xFEFFFF is mtld3d's `TextureOpCaps`: every
+`D3DTOP_*` but `D3DTOP_PREMODULATE` (17), `D3DTOP_MULTIPLYADD` (25) and `D3DTOP_LERP` (26), which its
+fixed-function pixel emitter had no arm for. mtld3d reported them missing, correctly; the game
+requires them. Windows' D3D9 drivers report all 26.
+
+mtld3d patch 0004 implements the three and advertises them (`TextureOpCaps` 0x3FFFFFF):
+
+- `D3DTOP_MULTIPLYADD` is `saturate(arg1 * arg2 + arg0)` and `D3DTOP_LERP` is `arg0 * arg1 + (1 -
+  arg0) * arg2` per channel, as in wined3d and DXVK. Their third argument, `D3DTSS_COLORARG0` /
+  `D3DTSS_ALPHAARG0` (default `D3DTA_CURRENT`), takes the same modifiers and unbound-texture rule
+  as the other two. It joins the pixel-shader key only under these two operations, so every other
+  key keeps its hash and the shader caches stay valid (no schema change).
+- `D3DTOP_PREMODULATE` gives its first argument, and the next stage's `D3DTA_CURRENT` reads it
+  multiplied by that stage's texture, colour and alpha each by their own operation. On the last
+  stage, or before a stage without a texture, it is its first argument alone.
+
+`tests/win/d3d9-texop.c` draws a quad per case into a 64×64 render target and reads its centre
+back. The MODULATE, MULTIPLYADD and LERP colour rows are Wine's `texop_test` (d3d9 `visual.c`),
+whose values come from Windows; the alpha, complemented-arg-0 and PREMODULATE rows follow the
+operations' definitions. On the mac-mini, through `scripts/program-run` in the GUI session, 2026-12-14:
+
+| Case | test-0.4.2 runtime (mtld3d 0.15.5 + 0001–0007) | the same with this patch |
+|---|---|---|
+| `TextureOpCaps` | 0xFEFFFF | 0x3FFFFFF |
+| MULTIPLYADD, Wine row | 0x00ff00 (arg 1), FAIL | 0xff3300 |
+| LERP, Wine row | 0x00ff00, FAIL | 0x003333 |
+| MULTIPLYADD / LERP alpha | 0x99 / 0xdd, FAIL | 0xda / 0xa7 |
+| LERP, complemented arg 0 | 0x00ff00, FAIL | 0x33ff00 |
+| PREMODULATE colour and alpha / colour only | 0x55ff0000 both, FAIL | 0x2b400000 / 0x55400000 |
+| PREMODULATE last, and before an untextured stage | 0x55ff0000 | 0x55ff0000 |
+
+mtld3d's host unit tests (2,253) and clippy pass. The new tests check each operation's expression,
+arg 0's modifiers and texture rule, premodulation per channel, the unread-local sweep, that every
+advertised operation renders differently from `D3DTOP_SELECTARG1`, that the key builder keys arg 0
+only where it is read, and that the emitted Metal compiles.
+
+With the patch, through a copy of the test-0.4.2 runtime, Pathologic logs "Renderer: All caps are
+ok", plays its intro videos, reaches the main menu and starts a new game into the theatre prologue,
+which renders and animates. Portal (400) still reaches its menu.
+
+Open: Pathologic's `engine.log` has 14 "Pixel shader error(...): E5005: Entry point "main" is not
+defined" lines, for its post-processing shaders (`blur`, `dof`, `ssao`, `fxaa`, `skybloom`,
+`skymask`, `depthprep`, `debug`). The game compiles its HLSL at run time; E5005 is
+vkd3d-shader's HLSL compiler (Wine's d3dcompiler), not mtld3d. Those effects are probably missing.
+The next step is to see which compiler the game loads and what source it hands it.
