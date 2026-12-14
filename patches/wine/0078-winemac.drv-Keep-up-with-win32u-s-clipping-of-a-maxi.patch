@@ -1,8 +1,8 @@
-From 12ea824aa98db4dd4fce1f453470c6dfad72a0ac Mon Sep 17 00:00:00 2001
+From 86806f75c7aac8fd829897886403b63b6856d34f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Ond=C5=99ej=20=C5=A0imon?= <ondrej@dorhawk.software>
 Date: Tue, 17 Nov 2026 09:34:36 +0100
-Subject: [PATCH 57/57] winemac.drv: Keep up with win32u's clipping of a
- maximized window.
+Subject: [PATCH] winemac.drv: Keep up with win32u's clipping of a maximized
+ window.
 
 The driver took a window whose visible rect is its whole window rect
 for one that draws its own frame. A maximized window at the default
@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  dlls/winemac.drv/macdrv.h      |  3 ++
  dlls/winemac.drv/macdrv_main.c | 25 +++++++++++++++
  dlls/winemac.drv/window.c      | 58 ++++++++++++++++++++++++++++++----
- 3 files changed, 79 insertions(+), 7 deletions(-)
+ 3 files changed, 80 insertions(+), 6 deletions(-)
 
 diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
-index 18f27d99a6..6fa040b2ad 100644
+index ebb08fe0bf..2f7bdcf897 100644
 --- a/dlls/winemac.drv/macdrv.h
 +++ b/dlls/winemac.drv/macdrv.h
 @@ -81,6 +81,7 @@
@@ -48,19 +48,19 @@ index 18f27d99a6..6fa040b2ad 100644
  
  struct macdrv_client_surface
 diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
-index afb35ae699..59ede967b5 100644
+index 658f797b45..7fc62d1b2a 100644
 --- a/dlls/winemac.drv/macdrv_main.c
 +++ b/dlls/winemac.drv/macdrv_main.c
-@@ -58,6 +58,8 @@ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
- /* Games get the display's pixels, as on Windows; RetinaMode=n in the registry gives points. */
- bool retina_enabled = true;
+@@ -61,6 +61,8 @@ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+  * more pixels than points (see setup_options); RetinaMode in the registry decides otherwise. */
+ bool retina_enabled = false;
  bool enable_app_nap = false;
 +/* win32u's "Decorated" option: off, Wine draws no window's frame (see draws_own_frame) */
 +bool decorated_mode = true;
  
  pthread_key_t macdrv_thread_data_key = 0;
  UINT64 app_icon_callback = 0;
-@@ -385,6 +387,29 @@ static void setup_options(void)
+@@ -390,6 +392,29 @@ static void setup_options(void)
  
      if (appkey) NtClose(appkey);
      if (hkey) NtClose(hkey);
@@ -91,7 +91,7 @@ index afb35ae699..59ede967b5 100644
  
  
 diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
-index 265550394f..103cb65567 100644
+index 0a3972bac0..778cf0f6a3 100644
 --- a/dlls/winemac.drv/window.c
 +++ b/dlls/winemac.drv/window.c
 @@ -103,6 +103,28 @@ static BOOL region_covers_window(HWND hwnd)
@@ -140,26 +140,27 @@ index 265550394f..103cb65567 100644
  
      if (parent == NtUserGetDesktopWindow())
      {
-@@ -1514,10 +1537,15 @@ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
-     macdrv_get_cocoa_window_frame(data->cocoa_window, &frame);
-     *rect = rect_from_cgrect(frame);
-     /* A window restored from the Dock still has its minimized rects, which have no frame around
--     * the visible rect: convert with the ones it had before it was minimized. */
-+     * the visible rect: convert with the ones it had before it was minimized. And as in
-+     * macdrv_window_frame_changed, a new frame of a maximized window that draws its own frame is
-+     * the whole window: its hidden border doesn't come back past the frame. */
-     if (thread_data->current_event->type == WINDOW_DID_UNMINIMIZE)
--        *rect = window_rect_from_visible(&data->normal_rects, *rect);
--    else
+@@ -1527,10 +1550,17 @@ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
+             TRACE("frame %s unchanged, restoring to %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
+             goto done;
+         }
+-        *rect = window_rect_from_visible(&data->normal_rects, visible);
++        /* As in macdrv_window_frame_changed, a new frame of a maximized window that draws its
++         * own frame is the whole window: its hidden border doesn't come back past the frame. */
++        if (data->normal_own_frame) *rect = visible;
++        else *rect = window_rect_from_visible(&data->normal_rects, visible);
+     }
+     else
+-        *rect = window_rect_from_visible(&data->rects, rect_from_cgrect(frame));
 +    {
-+        if (!data->normal_own_frame || EqualRect(rect, &data->normal_rects.visible))
-+            *rect = window_rect_from_visible(&data->normal_rects, *rect);
++        *rect = rect_from_cgrect(frame);
++        if (!data->own_frame || EqualRect(rect, &data->rects.visible))
++            *rect = window_rect_from_visible(&data->rects, *rect);
 +    }
-+    else if (!data->own_frame || EqualRect(rect, &data->rects.visible))
-         *rect = window_rect_from_visible(&data->rects, *rect);
      TRACE("rect %s -> %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
      swp &= ~(SWP_NOMOVE | SWP_NOCLIENTMOVE | SWP_NOSIZE | SWP_NOCLIENTSIZE);
-@@ -1707,7 +1735,13 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+ 
+@@ -1719,7 +1749,13 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
  
      old_rects = data->rects;
      data->rects = *new_rects;
@@ -174,7 +175,7 @@ index 265550394f..103cb65567 100644
  
      TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
            debugstr_window_rects(new_rects), new_style, swp_flags, surface);
-@@ -1827,7 +1861,15 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
+@@ -1839,7 +1875,15 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
            event->window_frame_changed.skip_size_move_loop);
  
      rect = rect_from_cgrect(event->window_frame_changed.frame);
@@ -191,7 +192,7 @@ index 265550394f..103cb65567 100644
      width = rect.right - rect.left;
      height = rect.bottom - rect.top;
  
-@@ -2036,7 +2078,9 @@ void macdrv_window_restore_requested(HWND hwnd, const macdrv_event *event)
+@@ -2048,7 +2092,9 @@ void macdrv_window_restore_requested(HWND hwnd, const macdrv_event *event)
          if ((style & WS_MAXIMIZE) && (style & WS_VISIBLE) && (data = get_win_data(hwnd)))
          {
              RECT rect = rect_from_cgrect(event->window_restore_requested.frame);
@@ -203,5 +204,5 @@ index 265550394f..103cb65567 100644
  
              NtUserSetRawWindowPos(hwnd, rect, 0, TRUE);
 -- 
-2.56.1
+2.54.0 (Apple Git-157)
 
