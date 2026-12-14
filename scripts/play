@@ -224,8 +224,11 @@ if [ -n "${HADRON_PROGRAM:-}" ]; then
 else
     set -- "$wine" "$ROOT/dist/lib/wine/aarch64-windows/hadron-steam.exe" "$winexe" "$@"
 fi
-for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
+# VK_ settings are the Vulkan loader's (layers, its log), FOSSILIZE ones those of Fossilize's capture
+# layer; which driver the loader uses is play's to say.
+for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|FOSSILIZE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA|VK)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
     case "$var" in
+        VK_DRIVER_FILES|VK_ICD_FILENAMES|VK_ADD_DRIVER_FILES) continue ;;
         WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_BLOCKJITNAMING) continue ;;
         VKD3D_SHADER_CACHE_PATH) [ -n "${vkd3d_cache:-}" ] && continue ;;
         VKD3D_SWAPCHAIN_MIN_LATENCY_FRAMES) continue ;;

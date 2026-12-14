@@ -46,7 +46,8 @@ with an error such as "OS Error 260". Write only the `NAME=value` words.
 :::
 
 Hadron takes a word as a setting when its name starts with `HADRON_`, `WINE`, `DXMT_`, `MTLD3D_`,
-`MTL_`, `DXVK_`, `VKD3D_`, `MESA_` or `FEX_` (and a few prefixes the Compatibility page writes).
+`MTL_`, `DXVK_`, `VKD3D_`, `MESA_`, `FEX_`, `VK_` (the Vulkan loader's settings, such as
+`VK_LOADER_DEBUG=error`) or `FOSSILIZE` (and a few prefixes the Compatibility page writes).
 Every other word is passed on to the game as an argument, so game options such as `-novid` can sit
 next to settings:
 
