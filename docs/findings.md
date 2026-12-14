@@ -3664,3 +3664,44 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## FEX's 80-bit x87 made 32-bit programs' floating point up to 125 times slower (#119)
+
+Terraria (XNA on Wine Mono, a 32-bit .NET program) used 140% CPU at 60 fps on the mac-mini, took 66 s
+to make a small world and over a minute to reach its menu. 32-bit Mono does floating point with x87
+instructions, and FEX emulates x87's 80-bit registers in software unless `X87ReducedPrecision` is
+set, which computes them as doubles. FEX's own Steam tool sets it by default
+(`Source/Steam/ConfigTemplate.json`); Hadron did not.
+
+`tests/win/clrbench.cs` (built with Wine Mono's `mcs` for x86, x64 and AnyCPU) times small .NET loops
+on the mini, best of three (ms):
+
+| Loop | 64-bit | 32-bit, 80-bit x87 | 32-bit, double x87 |
+|---|---|---|---|
+| double arithmetic and `Math.Sqrt` | 1785 | 10960 | 87 |
+| `Vector2`-style float structs | 228 | 6954 | 368 |
+| `Math.Sin`/`Math.Cos` on floats | 1995 | 15751 | 1741 |
+| integer, arrays, virtual calls, `Dictionary`, `List` | same | same | same |
+
+Every loop's result was the same to the last digit in both modes. Terraria on the 0.4.2 test build
+(15f8f31), a fresh small world each run, as is, with `X87ReducedPrecision=1`, and as is again: 138-145%
+CPU, 62-65%, 138-145%; world generation 67 s, 30 s, 66 s; menu after 80 s and 37 s; 60 fps (vsync) in
+all three, and nothing visibly different in two minutes of play.
+
+Windows and Wine start a 32-bit thread with the x87 precision control at 53 bits (control word
+0x27f, `signal_arm64.c`), so its sums, products, quotients and square roots round as doubles do.
+`tests/win/x87-precision.c` checks that: at 53 bits both FEX modes give Windows' result in every
+case, FEX's 80-bit mode honouring the precision control, only at the cost of computing in software.
+They differ for a program running at 64 bits, after `_controlfp(_PC_64)` or as built with mingw-w64,
+whose startup code resets the FPU to 0x37f: there the double mode loses the extra 11 bits
+(`1 + 2^-60 - 1` gives 0, not 2^-60). The exponent range of intermediate results is also a double's.
+
+`scripts/play` now sets `FEX_X87REDUCEDPRECISION=1`, and `FEX_X87REDUCEDPRECISION=0` gives 80 bits
+again. Open: the exact fix is a double-precision fast path taken only while the precision control is
+at 53 bits (or 24), 80 bits otherwise; FEX decides the mode when it translates, not from the control
+word, so that is a change to its x87 translation.
+
+Seen on the way: with hardware TSO (`HADRON_HARDWARE_TSO=1`) the 32-bit array, `List` and
+`Dictionary` loops ran 1.7-3.6 times faster, and the float loops 10-15% slower (the 64-bit `Vector2`
+loop 2.4 times slower). Not followed up yet.
+
