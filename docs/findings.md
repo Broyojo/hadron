@@ -3664,3 +3664,44 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Supermarket Together's 10 GB of Metal memory is its own textures (measured, #125)
+
+On the 16 GB mini the Metal HUD showed Supermarket Together (Unity 2023.2, Direct3D 11 through
+DXMT) at 10.3 GB of Metal memory once a store had loaded, a 12 GB footprint, and memory pressure
+2. The main menu holds 0.7 GB; the jump comes in the eight seconds the store's scene loads, and
+then stays flat.
+
+What DXMT allocates was counted with a diagnostic build that adds up the size of every texture and
+buffer allocation (`heapTextureSizeAndAlign` for textures) when it is made and when it is freed,
+by kind. During the load it made 4,144 private (GPU-only) textures, 8.1 GB, and freed none:
+mostly 2048 x 2048 BC3 and BC1 with full mip chains, some 2048 x 2048 RGBA8 sRGB (21 MB each),
+a few 4096 x 4096. Shared-storage buffers (upload staging) reached 591 MB made but 31 MB live,
+so uploads are given back; no shared (IOSurface) textures, no heap memory. Each texture is one
+Metal texture of the size Direct3D gives it: no second copy, no renamed copies.
+
+The game's files say the same. The store's scene, `sharedassets1.assets`, lists 3,713 Texture2D
+assets with 7,247 MB of texture data (read with UnityPy): 590 at 2048 x 2048 DXT5, 751 at 2048 x
+2048 DXT1, and so on, none of them marked for mip streaming; its `sharedassets1.assets.resS` is
+7.2 GB. All three quality levels in `globalgamemanagers` have mipmap streaming off and a global
+mip limit of 0, so the textures depend neither on the quality setting nor on the 6,062 MB of
+video memory DXMT reports (`recommendedMaxWorkingSetSize / 2`; DXVK also reports an integrated
+GPU's memory as dedicated when there is no discrete GPU). Windows needs the same 7 to 8 GB for
+these textures, in VRAM or, past it, in system memory through WDDM; the store page asks for a
+GTX 960 at minimum, so most players' cards page them. Nothing in Hadron's layers to fix.
+
+Two things seen on the way, neither of them the memory:
+
+- Unity's Media Foundation video path logs "Got null handle from IDXGIResource::GetSharedHandle"
+  about 990 times while the store's TV videos play: the samples it gets are not created with
+  `D3D11_RESOURCE_MISC_SHARED`, so DXMT rightly returns no handle and Unity cannot open them on
+  its own device. Nothing is leaked by it (no shared textures were made at all); whether the
+  videos show is still to be checked.
+- DXMT registers every shared texture's Mach port with the bootstrap server under a random name
+  and never removes it: `launchctl print gui/501` still lists 6 to 18 `DXMT_shared_resource_*`
+  endpoints under `unmanaged.wine.<pid>` for game processes that ended hours before. Small here,
+  but it is state that outlives the process.
+
+Metal Resource Events (xctrace) is not a way to measure this: attached for one minute it wrote
+4.5 GB of trace and another 8.8 GB of temporary files in `$TMPDIR` (`instruments*.ktrace`,
+`xrgpu_aps_*`, left behind when the recording was stopped) and took the mini to 1.7 GB free.
