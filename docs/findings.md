@@ -3700,9 +3700,10 @@ FPATAN, F2XM1, FYL2X, FYL2XP1): on Windows they give a 64-bit result whatever th
 which rounds correctly to a double when stored. In the double mode FEX computes them as doubles, which
 can be one ulp off: `fsin(0.5)` stored as a double gave 0x3fdeaee8744b05ef (0.47942553860420295) where
 Windows gives 0x3fdeaee8744b05f0 (0.479425538604203); `tests/win/x87-after-exception.c` (#121) checks
-that value and fails under the default for this reason. Mono's `Math.Sin` and friends call the C
-runtime, which uses SSE, so .NET programs are not affected; native 32-bit code that uses x87
-transcendentals is.
+that value and fails under the default for this reason. 32-bit Mono's `Math.Sin` and `Math.Cos` do
+reach x87 (the benchmark's sin/cos loop got 9 times faster in the double mode), so their results can
+differ from Windows by an ulp; the benchmark's sums agreed to the digits it prints, which does not rule
+that out. 64-bit programs do their maths in SSE and are not affected.
 
 `scripts/play` now sets `FEX_X87REDUCEDPRECISION=1`, and `FEX_X87REDUCEDPRECISION=0` gives 80 bits
 again. Open: the exact fix is a double-precision fast path taken only while the precision control is
