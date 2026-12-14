@@ -4826,3 +4826,33 @@ the bundle's first process stayed, idle, until killed. In one upgrade the older 
 started by the 2022 one to remove it, spun in translated x86 code until killed. Neither happened in
 18 runs with the first 0061, whose 15 s waits change the timing, nor in 8 runs with `+process`. A
 race until shown otherwise; not caught live yet.
+## Steam's beta moved the tool name, and NotProton read it anyway (fixed, #115, issue #265)
+
+Steam 1796769581 crashed before sign-in for a reporter with Hadron set up; without Hadron it
+started. Upstream NotProton had the same report on beta 1795048523 (its issue #309, fixed in
+[`cfad0ba`](https://github.com/NotProtonNot/NotProton/commit/cfad0baaabd8cc447cc6362009c29e7013015e72)).
+That client grew the compatibility tool entry twice: the fields from the install path on moved by
+16, which the existing probe reads, and the fields from the gate flags to the display name moved
+by 8, which nothing read. NotProton read the tool name at the fixed 0x40, which on that client is
+another field, and `strcmp` on it in `np_compat_registered_tool` (reached from the
+`BIsCompatibilityToolEnabled` hook at client start) crashed Steam.
+
+The deeper fault was that a failed layout probe changed nothing: `hooks.c` ignored the probes'
+results, so the hooks installed on the baseline offsets and `np_compat_force_enable` wrote a byte at
+a guessed place in the manager on every compat query. Signatures resolving says only that the
+functions were found, not that the structures they touch kept their shape.
+
+NotProton patch 0010 ports `cfad0ba`: the head's shift comes from where `YldRegisterTool` loads the
+name, every head field goes through `np_compat_tool_off`, and a tool list is walked only after each
+name pointer reads (through `vm_read_overwrite`) as a short printable string. Patch 0011 installs
+the compat and webui hooks only when the tool layout, the name and the enabled flag all probe;
+otherwise the log says `hooks: Steam build N: the X probe failed ... Steam Play integration stays
+off`, and Steam runs as it would without Hadron. The log also names the running build (from the
+newest `package/steam_client_*.manifest`) next to the signature database it picked.
+
+On stable 1794536281 the probes, run against the installed `steamclient.dylib`, read a tail shift
+of +8, a head shift of 0 and the enabled flag at 0x810, so nothing changes there. The beta cases
+are upstream's instruction words from 1795048523 in `dylib/tests/compatcheck.c`; no beta client
+was run. `core/loader.c` still deletes Steam's `.crash` marker at every start (NotProton has done so
+since its first release, so that a leftover marker does not make Steam reinstall itself and drop
+the inserted library); it also hides a crash loop from Steam's own recovery.
