@@ -10,6 +10,10 @@
 # FEX keeps translated code in a disk cache in the prefix (FEX_DISKCACHE=1), up to
 # FEX_DISKCACHEMAXFILESIZE bytes per cache file: 4 GiB here, as FEX's own 1 GiB filled up for
 # large games and FEX never removes entries (#149).
+# FEX computes x87 floating point in double precision (FEX_X87REDUCEDPRECISION=1): 32-bit Windows
+# programs start with the x87 precision control at 53 bits, as Wine and Windows set it, and FEX's
+# 80-bit emulation was up to 125 times slower (docs/findings.md #119). FEX_X87REDUCEDPRECISION=0
+# gives 80 bits, for a program that sets the precision control to 64 bits itself.
 # FEX_BLOCKJITNAMING=1 (with FEX_DISKCACHE=0) makes FEX list its translated blocks in
 # /tmp/perf-<pid>.map, to map samples in JIT code back to x86 addresses.
 # The watchdog warns once at half of RAM footprint, 2–4 GB swap growth or elevated pressure.
@@ -236,7 +240,7 @@ fi
 for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|FOSSILIZE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA|VK)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
     case "$var" in
         VK_DRIVER_FILES|VK_ICD_FILENAMES|VK_ADD_DRIVER_FILES) continue ;;
-        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_BLOCKJITNAMING) continue ;;
+        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_X87REDUCEDPRECISION|FEX_BLOCKJITNAMING) continue ;;
         VKD3D_SHADER_CACHE_PATH) [ -n "${vkd3d_cache:-}" ] && continue ;;
         VKD3D_SWAPCHAIN_MIN_LATENCY_FRAMES) continue ;;
     esac
@@ -323,6 +327,7 @@ exec env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:
     DYLD_FALLBACK_LIBRARY_PATH="$libpath" \
     FEX_DISKCACHE="${FEX_DISKCACHE:-1}" \
     FEX_DISKCACHEMAXFILESIZE="${FEX_DISKCACHEMAXFILESIZE:-4294967296}" \
+    FEX_X87REDUCEDPRECISION="${FEX_X87REDUCEDPRECISION:-1}" \
     WINE_LARGE_ADDRESS_AWARE="${HADRON_LARGE_ADDRESS_AWARE:-1}" \
     MTLD3D_NO_CRASH_HANDLER=1 \
     MTLD3D_CONFIG="$mtld3d_config" \

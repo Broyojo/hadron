@@ -100,12 +100,13 @@ unguarded by mistake.
 
 ### The x86 translator (FEX)
 
-FEX reads its options from `FEX_` variables, and Hadron passes all of them on. Two that help when
+FEX reads its options from `FEX_` variables, and Hadron passes all of them on. Some that help when
 a game misbehaves:
 
 | Setting | What it does |
 |---|---|
 | `FEX_DISKCACHE=0` | Turns off FEX's cache of translated code. The cache is on by default and kept in the game's prefix, up to 4 GiB per cache file, so later starts translate less. Turning it off rules the cache out. |
+| `FEX_X87REDUCEDPRECISION=0` | Computes x87 floating point, which 32-bit programs use, at its full 80 bits. Hadron sets it to `1`, double precision, which is what a 32-bit program gets on Windows unless it asks for more, and many times faster. For a 32-bit game whose physics or numbers come out wrong. |
 | `FEX_SMCCHECKS=full` | Checks code for changes before every run, for programs that rewrite their own code. Slow. The default is `mtrack`. |
 
 ### Shader caches
