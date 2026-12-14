@@ -1,0 +1,2051 @@
+From 9d50883addb0b129d2a521dec2201f5d2a02020e Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 14 Dec 2026 02:44:10 -0500
+Subject: [PATCH] Implement the PREMODULATE, MULTIPLYADD and LERP texture
+ operations
+
+The fixed-function pixel emitter had no arm for D3DTOP_PREMODULATE,
+D3DTOP_MULTIPLYADD or D3DTOP_LERP. They were left out of TextureOpCaps and
+ran as SELECTARG1, so a game that requires them refused to start: Pathologic
+Classic HD logs "Device doesn't support texture operations. Code: 0xFEFFFF"
+and creates no renderer.
+
+MULTIPLYADD is saturate(arg1 * arg2 + arg0) and LERP is
+arg0 * arg1 + (1 - arg0) * arg2, per channel, the semantics wined3d and DXVK
+implement. Their third argument is D3DTSS_COLORARG0 / D3DTSS_ALPHAARG0, which
+FfStage now carries. The key builder keys it under these two operations only
+and keeps it zero otherwise, so a stray arg 0 forks no shader; it reads
+through the same narrowing, modifiers, unbound-texture rule and constant-row
+accounting as the other arguments.
+
+A PREMODULATE stage's result is its first argument, and the stage after it
+reads D3DTA_CURRENT multiplied by its own texture sample, colour and alpha
+separately, as DXVK does. That read is what samples the next stage's texture,
+which is bound whenever it is set. With no texture there the product is
+CURRENT, and a PREMODULATE on the last stage is SELECTARG1. Like SELECTARG1
+it reads its first argument alone.
+
+TextureOpCaps now advertises every operation, and the warning for an
+unimplemented operation, which no operation can reach any more, is gone with
+its latch. The caps test checks that every advertised operation renders
+differently from SELECTARG1, now through a second, textured stage where a
+premodulation shows. FfStage grows from seven to nine bytes, FfPsKey to 74
+and FixedPsSource to 80. Arg 0 joins a stage's hash only under the two
+operations that read it, so every existing key keeps its hash and the shader
+cache schema stays.
+
+New tests cover each operation's expression, arg 0's modifiers and texture
+rule, premodulation per channel, with and without a texture and on the last
+stage, the unread-local sweep under arg 0 and premodulation, a Metal compile
+of each, and the key builder's arg-0 canonicalisation. The synthetic corpus
+gains a cascade for each operation.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ docs/STATUS.md                                |  10 +-
+ windows/core/examples/emit_corpus.rs          |  43 ++-
+ windows/core/src/caps.rs                      |  64 +--
+ windows/core/src/caps/tests.rs                | 124 +++---
+ windows/core/src/dxso.rs                      |   2 +-
+ windows/core/src/dxso/emit/tests.rs           |  95 +++++
+ windows/core/src/dxso/ff.rs                   | 190 +++++++--
+ windows/core/src/dxso/ff/tests.rs             | 363 +++++++++++++++++-
+ .../core/src/encoder_draw/shader_record.rs    |  31 +-
+ windows/core/src/encoder_draw/tests.rs        |  15 +-
+ windows/core/src/ff_state.rs                  | 108 +-----
+ windows/core/src/ff_state/tests.rs            | 126 +++---
+ 12 files changed, 838 insertions(+), 333 deletions(-)
+
+diff --git a/docs/STATUS.md b/docs/STATUS.md
+index c82d9f39..aac8c79e 100644
+--- a/docs/STATUS.md
++++ b/docs/STATUS.md
+@@ -14,7 +14,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
+   texture-stage cascade (CURRENT/TEMP registers, per-stage constants,
+   DOTPRODUCT3 color and alpha, MODULATEALPHA_ADDCOLOR,
+   MODULATECOLOR_ADDALPHA, MODULATEINVALPHA_ADDCOLOR,
+-  MODULATEINVCOLOR_ADDALPHA, premultiplied texture-alpha blending, and
++  MODULATEINVCOLOR_ADDALPHA, premultiplied texture-alpha blending,
++  PREMODULATE, the three-argument MULTIPLYADD and LERP over
++  `D3DTSS_COLORARG0` and `D3DTSS_ALPHAARG0`, and
+   BUMPENVMAP and BUMPENVMAPLUMINANCE bump-environment mapping, for which
+   `D3DUSAGE_QUERY_LEGACYBUMPMAP` accepts V8U8, V16U16 and Q8W8V8U8 2D
+   textures), vertex blending and range-based
+@@ -204,12 +206,6 @@ unless its entry says otherwise.
+   NONE, where the fixed-function pixel stage reads its fog factor.
+ - Timestamp, timestamp frequency, timestamp disjoint and other niche query
+   types: capability probes and creation report `D3DERR_NOTAVAILABLE`.
+-- The fixed-function texture operations `D3DTOP_PREMODULATE`,
+-  `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP`: absent from `TextureOpCaps`, and a
+-  stage that names one is warned once and runs as `D3DTOP_SELECTARG1`.
+-  `D3DTSS_COLORARG0` and `D3DTSS_ALPHAARG0`, which only the last two read,
+-  are stored and reported back, and warned once when written away from
+-  their default.
+ - DEFAULT offscreen cross-format `StretchRect` outside the narrow normalized
+   codecs and A16B16G16R16/A32B32G32R32F into A8R8G8B8 returns
+   `D3DERR_INVALIDCALL`. Wide-to-wide conversion and offscreen scaling remain
+diff --git a/windows/core/examples/emit_corpus.rs b/windows/core/examples/emit_corpus.rs
+index e67d3257..d79d39f1 100644
+--- a/windows/core/examples/emit_corpus.rs
++++ b/windows/core/examples/emit_corpus.rs
+@@ -4,7 +4,7 @@
+ //! `make bench-host` runs with the production profile.
+ //!
+ //! Two synthetic corpora always run: `synthetic_ff`, about sixty fixed-function
+-//! vertex keys and fifty pixel keys shaped like the ones a fixed-function game
++//! vertex keys and sixty pixel keys shaped like the ones a fixed-function game
+ //! prewarms, and `synthetic_sm`, a handful of hand-assembled SM1/SM2/SM3 token
+ //! streams with the variants a draw specializes them into. A synthetic shader
+ //! that fails to emit fails the run, since that input is this tree's own, and
+@@ -57,7 +57,7 @@ use std::{
+ use mtld3d_core::{
+     dxso::{
+         self, DxsoProgram, FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, VariantKey,
+-        VsSamplerKinds, tci_entry,
++        VsSamplerKinds, op_reads_arg0, tci_entry,
+     },
+     shader_cache::{
+         CACHE_FORMAT_VERSION, CacheEntry, SHADER_CACHE_SCHEMA_VERSION, SHADER_EMITTER_VERSION,
+@@ -69,9 +69,10 @@ use mtld3d_types::{
+     D3DCMP_GREATEREQUAL, D3DDECLUSAGE_BLENDINDICES, D3DDECLUSAGE_COLOR, D3DDECLUSAGE_FOG,
+     D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TEXCOORD, D3DFOG_LINEAR,
+     D3DMCS_COLOR1, D3DMCS_COLOR2, D3DMCS_MATERIAL, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_TEXTURE,
+-    D3DTOP_ADD, D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_MODULATE,
+-    D3DTOP_MODULATE2X, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_SELECTARG1, D3DTSS_ALPHAARG1,
+-    D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
++    D3DTOP_ADD, D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_LERP, D3DTOP_MODULATE,
++    D3DTOP_MODULATE2X, D3DTOP_MODULATEALPHA_ADDCOLOR, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE,
++    D3DTOP_SELECTARG1, D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP,
++    D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
+     texture_stage_state_defaults,
+ };
+ 
+@@ -740,7 +741,7 @@ fn fixed_names(mut shaders: Vec<Shader>) -> Vec<Shader> {
+     shaders
+ }
+ 
+-/// About sixty fixed-function vertex keys and fifty pixel keys.
++/// About sixty fixed-function vertex keys and sixty pixel keys.
+ ///
+ /// Lit world geometry with one or two texture sets under zero to four lights
+ /// (the last of several a point light) or lighting on with ambient alone,
+@@ -897,7 +898,11 @@ fn vs_key(shape: &VsShape) -> FfVsKey {
+ /// The texture cascades of the synthetic pixel keys, one colour op, args, alpha op, args per stage.
+ ///
+ /// An argument its operation does not read keeps the D3D9 default
+-/// (`D3DTA_TEXTURE` for arg 1, `D3DTA_CURRENT` for arg 2).
++/// (`D3DTA_TEXTURE` for arg 1, `D3DTA_CURRENT` for arg 2). Arg 0 of
++/// `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` is its default, `D3DTA_CURRENT`.
++/// The last three cascades are the three-argument operations and a
++/// `D3DTOP_PREMODULATE` stage modulating the next stage's CURRENT by its
++/// texture; they come last so the names of the ones before stay.
+ fn cascades() -> Vec<Vec<[u32; 6]>> {
+     let modulate = [
+         D3DTOP_MODULATE,
+@@ -956,6 +961,19 @@ fn cascades() -> Vec<Vec<[u32; 6]>> {
+             over_current(D3DTOP_BLENDTEXTUREALPHA),
+             over_current(D3DTOP_MODULATE),
+         ],
++        vec![modulate, over_current(D3DTOP_MULTIPLYADD)],
++        vec![modulate, over_current(D3DTOP_LERP)],
++        vec![
++            [
++                D3DTOP_PREMODULATE,
++                D3DTA_TEXTURE,
++                D3DTA_DIFFUSE,
++                D3DTOP_PREMODULATE,
++                D3DTA_TEXTURE,
++                D3DTA_DIFFUSE,
++            ],
++            over_current(D3DTOP_ADD),
++        ],
+     ]
+ }
+ 
+@@ -985,6 +1003,15 @@ fn ps_key(cascade: &[[u32; 6]], specular_add: bool) -> FfPsKey {
+         // A game binds a texture to the stages it samples and to no others.
+         let textured = index < cascade.len()
+             && [color_arg1, color_arg2, alpha_arg1, alpha_arg2].contains(&D3DTA_TEXTURE);
++        // Arg 0 keys at its default under the operations that read it, and
++        // as zero under the others, as the key builder keys it.
++        let arg0 = |op: u32, ty: u32| {
++            if op_reads_arg0(op) {
++                narrow(state(ty))
++            } else {
++                0
++            }
++        };
+         FfStage {
+             color_op: narrow(color_op),
+             color_arg1: narrow(color_arg1),
+@@ -997,6 +1024,8 @@ fn ps_key(cascade: &[[u32; 6]], specular_add: bool) -> FfPsKey {
+             } else {
+                 FfStageFlags::empty()
+             },
++            color_arg0: arg0(color_op, D3DTSS_COLORARG0),
++            alpha_arg0: arg0(alpha_op, D3DTSS_ALPHAARG0),
+         }
+     });
+     FfPsKey {
+diff --git a/windows/core/src/caps.rs b/windows/core/src/caps.rs
+index d4ed9418..3e5ef8f4 100644
+--- a/windows/core/src/caps.rs
++++ b/windows/core/src/caps.rs
+@@ -319,31 +319,11 @@ const STENCIL_DEFAULT: StencilCaps = StencilCaps::all();
+ 
+ /// Fixed-function texture blend operations the FF pixel-shader emitter implements.
+ ///
+-/// `unimplemented_texture_op` answers from this set, so a stage-state write
+-/// naming an operation outside it warns whatever the shader cache holds.
+-const TEXOP_DEFAULT: TexOpCaps = TexOpCaps::DISABLE
+-    .union(TexOpCaps::SELECTARG1)
+-    .union(TexOpCaps::SELECTARG2)
+-    .union(TexOpCaps::MODULATE)
+-    .union(TexOpCaps::MODULATE2X)
+-    .union(TexOpCaps::MODULATE4X)
+-    .union(TexOpCaps::MODULATEALPHA_ADDCOLOR)
+-    .union(TexOpCaps::MODULATECOLOR_ADDALPHA)
+-    .union(TexOpCaps::MODULATEINVALPHA_ADDCOLOR)
+-    .union(TexOpCaps::MODULATEINVCOLOR_ADDALPHA)
+-    .union(TexOpCaps::ADD)
+-    .union(TexOpCaps::ADDSIGNED)
+-    .union(TexOpCaps::ADDSIGNED2X)
+-    .union(TexOpCaps::SUBTRACT)
+-    .union(TexOpCaps::ADDSMOOTH)
+-    .union(TexOpCaps::BLENDDIFFUSEALPHA)
+-    .union(TexOpCaps::BLENDTEXTUREALPHA)
+-    .union(TexOpCaps::BLENDTEXTUREALPHAPM)
+-    .union(TexOpCaps::BLENDFACTORALPHA)
+-    .union(TexOpCaps::BLENDCURRENTALPHA)
+-    .union(TexOpCaps::BUMPENVMAP)
+-    .union(TexOpCaps::BUMPENVMAPLUMINANCE)
+-    .union(TexOpCaps::DOTPRODUCT3);
++/// Every `D3DTOP_*` operation, `D3DTOP_PREMODULATE`, `D3DTOP_MULTIPLYADD`
++/// and `D3DTOP_LERP` included. The unit tests check this set against the
++/// emitter's output for every operation value, so the caps and the emitter
++/// agree.
++const TEXOP_DEFAULT: TexOpCaps = TexOpCaps::all();
+ 
+ /// Line-drawing caps: textured, depth-tested, blended, alpha-tested, fogged lines.
+ ///
+@@ -481,40 +461,6 @@ pub fn build(caps_all: bool, sampler_border: bool) -> D3DCAPS9 {
+     caps
+ }
+ 
+-/// Whether `op` is a `D3DTOP_*` operation the fixed-function emitter lacks.
+-///
+-/// True exactly when [`unimplemented_texture_op`] names one, without the name
+-/// lookup, so the texture-stage setter can inline the test.
+-#[inline]
+-#[must_use]
+-pub const fn texture_op_unimplemented(op: u32) -> bool {
+-    if op == 0 || op > 32 {
+-        return false;
+-    }
+-    let bit = 1u32 << (op - 1);
+-    TexOpCaps::all().bits() & bit != 0 && TEXOP_DEFAULT.bits() & bit == 0
+-}
+-
+-/// The `TexOpCaps` name of a `D3DTOP_*` operation the fixed-function emitter lacks.
+-///
+-/// `None` for an operation in `TEXOP_DEFAULT` and for a value outside the
+-/// `D3DTOP_*` space. The emitter renders a stage naming one of these as
+-/// `D3DTOP_SELECTARG1`, and the unit tests check `TEXOP_DEFAULT` against its
+-/// output for every operation value, so the caps, this answer and the emitter
+-/// agree.
+-#[must_use]
+-pub fn unimplemented_texture_op(op: u32) -> Option<&'static str> {
+-    // `D3DTOP_*` value `n` is `TexOpCaps` bit `n - 1`.
+-    let bit = op
+-        .checked_sub(1)
+-        .and_then(|shift| 1u32.checked_shl(shift))
+-        .and_then(TexOpCaps::from_bits)?;
+-    if TEXOP_DEFAULT.contains(bit) {
+-        return None;
+-    }
+-    bit.iter_names().next().map(|(name, _)| name)
+-}
+-
+ const fn fill_default(caps: &mut D3DCAPS9) {
+     // SAFETY: `caps` is a valid `&mut D3DCAPS9`; zeroing all bytes is sound
+     // because every field is a primitive integer (no Drop, no padding invariants).
+diff --git a/windows/core/src/caps/tests.rs b/windows/core/src/caps/tests.rs
+index 0b5a7b4a..2d64f76e 100644
+--- a/windows/core/src/caps/tests.rs
++++ b/windows/core/src/caps/tests.rs
+@@ -6,22 +6,22 @@
+ //! code: clip planes to the vertex-shader uniform, active lights to the FF light slots. The
+ //! `debug.capsAll` fill is pinned as a superset that leaves shader versions and SM2.x caps alone.
+ //! The texture-operation caps are also checked against the fixed-function emitter's output for
+-//! every operation value, through the unimplemented-operation answer the stage-state setter warns
+-//! from. `build`, the value the `GetDeviceCaps` entry points copy out, is pinned to `fill`.
++//! every operation value. `build`, the value the `GetDeviceCaps` entry points copy out, is pinned to `fill`.
+ 
+ use mtld3d_types::{
+-    AddressCaps, BlendCaps, Caps3, CmpCaps, D3DCAPS9, D3DTA_CURRENT, D3DTA_DIFFUSE,
+-    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_LERP, D3DTOP_MULTIPLYADD,
+-    D3DTOP_PREMODULATE, D3DTOP_SELECTARG1, DeclTypeCaps, DevCaps, DevCaps2, FilterCaps, FvfCaps,
+-    LineCaps, PrimitiveMiscCaps, RasterCaps, ShadeCaps, StencilCaps, TexOpCaps, TextureCaps,
+-    VtxpCaps, d3dps_version, d3dvs_version,
++    AddressCaps, BlendCaps, Caps3, CmpCaps, D3DCAPS9, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_TEXTURE,
++    D3DTA_TFACTOR, D3DTOP_DISABLE, D3DTOP_LERP, D3DTOP_MODULATE, D3DTOP_SELECTARG1, DeclTypeCaps,
++    DevCaps, DevCaps2, FilterCaps, FvfCaps, LineCaps, PrimitiveMiscCaps, RasterCaps, ShadeCaps,
++    StencilCaps, TexOpCaps, TextureCaps, VtxpCaps, d3dps_version, d3dvs_version,
+ };
+ 
+ use super::{
+     FF_TEXTURE_STAGES, MAX_TEXTURE_DIM, apply_advertise_all, build, fill, fill_default,
+-    texture_extent_fits, texture_op_unimplemented, unimplemented_texture_op, volume_extent_fits,
++    texture_extent_fits, volume_extent_fits,
++};
++use crate::dxso::{
++    DEFAULT_PS_ENTRY, FfPsKey, FfStage, FfStageFlags, VariantKey, emit_ps_ff_named, op_reads_arg0,
+ };
+-use crate::dxso::{DEFAULT_PS_ENTRY, FfPsKey, FfStage, FfStageFlags, VariantKey, emit_ps_ff_named};
+ 
+ fn filled() -> D3DCAPS9 {
+     // Calls `fill_default` directly so the assertions describe the
+@@ -233,6 +233,7 @@ fn shade_caps_matches_implementation() {
+ 
+ #[test]
+ fn texture_op_caps_match_emitter() {
++    // Every `D3DTOP_*` operation, which the test below ties to the emitter.
+     let expected = TexOpCaps::DISABLE
+         | TexOpCaps::SELECTARG1
+         | TexOpCaps::SELECTARG2
+@@ -253,32 +254,57 @@ fn texture_op_caps_match_emitter() {
+         | TexOpCaps::BLENDTEXTUREALPHAPM
+         | TexOpCaps::BLENDFACTORALPHA
+         | TexOpCaps::BLENDCURRENTALPHA
++        | TexOpCaps::PREMODULATE
+         | TexOpCaps::BUMPENVMAP
+         | TexOpCaps::BUMPENVMAPLUMINANCE
+-        | TexOpCaps::DOTPRODUCT3;
++        | TexOpCaps::DOTPRODUCT3
++        | TexOpCaps::MULTIPLYADD
++        | TexOpCaps::LERP;
+     assert_eq!(filled().texture_op_caps, expected.bits());
+ }
+ 
+-/// Fragment source for a single active stage with the given colour and alpha operations.
++/// Fragment source for a cascade whose first stage runs the given colour and alpha operations.
+ ///
+-/// Both argument pairs are `D3DTA_DIFFUSE` and `D3DTA_CURRENT`, which declare
+-/// nothing and take no unbound-texture path, so the operation is the only
+-/// difference between two keys built here.
+-fn one_stage_ps(color_op: u32, alpha_op: u32) -> String {
++/// The first stage's arguments are `D3DTA_DIFFUSE` and `D3DTA_CURRENT`, with
++/// `D3DTA_TFACTOR` as arg 0 under the operations that read one, which declare
++/// no texture and take no unbound-texture path, so the operation is the only
++/// difference between two keys built here. A second, textured stage
++/// modulates its texture with CURRENT in colour and alpha, which is where a
++/// `D3DTOP_PREMODULATE` first stage shows.
++fn first_stage_ps(color_op: u32, alpha_op: u32) -> String {
+     let narrow = |v: u32| u8::try_from(v).expect("D3D9 fixed-function enum value fits u8");
++    let arg0 = |op: u32| {
++        if op_reads_arg0(op) {
++            narrow(D3DTA_TFACTOR)
++        } else {
++            0
++        }
++    };
+     let mut stages = [FfStage {
+         color_op: narrow(D3DTOP_DISABLE),
+         ..FfStage::default()
+     }; 8];
+     stages[0] = FfStage {
+         color_op: narrow(color_op),
++        color_arg0: arg0(color_op),
+         color_arg1: narrow(D3DTA_DIFFUSE),
+         color_arg2: narrow(D3DTA_CURRENT),
+         alpha_op: narrow(alpha_op),
++        alpha_arg0: arg0(alpha_op),
+         alpha_arg1: narrow(D3DTA_DIFFUSE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::empty(),
+     };
++    stages[1] = FfStage {
++        color_op: narrow(D3DTOP_MODULATE),
++        color_arg1: narrow(D3DTA_TEXTURE),
++        color_arg2: narrow(D3DTA_CURRENT),
++        alpha_op: narrow(D3DTOP_MODULATE),
++        alpha_arg1: narrow(D3DTA_TEXTURE),
++        alpha_arg2: narrow(D3DTA_CURRENT),
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
++    };
+     let key = FfPsKey {
+         stages,
+         specular_add: false,
+@@ -288,63 +314,33 @@ fn one_stage_ps(color_op: u32, alpha_op: u32) -> String {
+ }
+ 
+ #[test]
+-fn unimplemented_texture_ops_are_the_ones_the_emitter_renders_as_selectarg1() {
+-    // An operation the emitter has no arm for keeps its first argument, so
+-    // its stage compiles to exactly the source `D3DTOP_SELECTARG1` gives.
+-    // Every implemented operation reads the second argument, reads an alpha
+-    // or ends the cascade, so its source differs. The operations the setter
+-    // warns about (those `TEXOP_DEFAULT` leaves out) must be exactly the
+-    // in-space ones that come out identical. Values outside the space come
+-    // out identical too; the key builder reads them as the stage default.
+-    let in_space = D3DTOP_DISABLE..=D3DTOP_LERP;
+-    let reference = one_stage_ps(D3DTOP_SELECTARG1, D3DTOP_SELECTARG1);
++fn every_advertised_texture_op_renders_unlike_selectarg1() {
++    // An operation the emitter had no arm for would keep its first argument,
++    // so its stage would compile to exactly the source `D3DTOP_SELECTARG1`
++    // gives. Every operation the caps advertise reads its second argument,
++    // reads an alpha or arg 0, premodulates the next stage or ends the
++    // cascade, so its source differs. Values outside the `D3DTOP_*` space
++    // come out identical; the key builder reads them as the stage default.
++    let caps = TexOpCaps::from_bits_retain(filled().texture_op_caps);
++    let advertised = |op: u32| caps.contains(TexOpCaps::from_bits_retain(1 << (op - 1)));
++    let reference = first_stage_ps(D3DTOP_SELECTARG1, D3DTOP_SELECTARG1);
+     for op in 0..=D3DTOP_LERP + 1 {
+         let falls_back =
+-            op != D3DTOP_SELECTARG1 && one_stage_ps(op, D3DTOP_SELECTARG1) == reference;
+-        let expected = unimplemented_texture_op(op).is_some() || !in_space.contains(&op);
+-        assert_eq!(falls_back, expected, "D3DTSS_COLOROP = {op}");
++            op != D3DTOP_SELECTARG1 && first_stage_ps(op, D3DTOP_SELECTARG1) == reference;
++        let in_space = (D3DTOP_DISABLE..=D3DTOP_LERP).contains(&op);
++        assert_eq!(falls_back, !in_space, "D3DTSS_COLOROP = {op}");
++        if in_space {
++            assert!(advertised(op), "D3DTOP {op} is not advertised");
++        }
+     }
+     // The alpha operation runs through the same arms. `D3DTOP_DISABLE` is
+     // left out: it ends the cascade as a colour operation, and D3D9 leaves an
+     // alpha `D3DTOP_DISABLE` under an enabled colour operation undefined.
+     for op in (D3DTOP_DISABLE + 1)..=D3DTOP_LERP + 1 {
+         let falls_back =
+-            op != D3DTOP_SELECTARG1 && one_stage_ps(D3DTOP_SELECTARG1, op) == reference;
+-        let expected = unimplemented_texture_op(op).is_some() || !in_space.contains(&op);
+-        assert_eq!(falls_back, expected, "D3DTSS_ALPHAOP = {op}");
+-    }
+-}
+-
+-#[test]
+-fn unimplemented_texture_op_names_the_operation() {
+-    for (op, name) in [
+-        (D3DTOP_PREMODULATE, "PREMODULATE"),
+-        (D3DTOP_MULTIPLYADD, "MULTIPLYADD"),
+-        (D3DTOP_LERP, "LERP"),
+-    ] {
+-        assert_eq!(unimplemented_texture_op(op), Some(name), "D3DTOP {op}");
+-    }
+-    for op in [
+-        0,
+-        D3DTOP_BUMPENVMAP,
+-        D3DTOP_BUMPENVMAPLUMINANCE,
+-        D3DTOP_LERP + 1,
+-        33,
+-        u32::MAX,
+-    ] {
+-        assert_eq!(unimplemented_texture_op(op), None, "D3DTOP {op}");
+-    }
+-}
+-
+-/// The inline test the texture-stage setter runs agrees with the named lookup on every value.
+-#[test]
+-fn texture_op_unimplemented_agrees_with_the_named_lookup() {
+-    for op in (0..=64).chain([u32::MAX - 1, u32::MAX]) {
+-        assert_eq!(
+-            texture_op_unimplemented(op),
+-            unimplemented_texture_op(op).is_some(),
+-            "D3DTOP {op}"
+-        );
++            op != D3DTOP_SELECTARG1 && first_stage_ps(D3DTOP_SELECTARG1, op) == reference;
++        let in_space = op <= D3DTOP_LERP;
++        assert_eq!(falls_back, !in_space, "D3DTSS_ALPHAOP = {op}");
+     }
+ }
+ 
+diff --git a/windows/core/src/dxso.rs b/windows/core/src/dxso.rs
+index 11e87b6c..cf0748d1 100644
+--- a/windows/core/src/dxso.rs
++++ b/windows/core/src/dxso.rs
+@@ -30,7 +30,7 @@ pub use emit::{
+ pub use ff::{
+     FF_PASSTHROUGH_ATTR_BASE, FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage, FfStageFlags,
+     FfStageResult, FfVsFlags, FfVsKey, MAX_VERTEX_BLEND_MATRIX_INDEX, emit_ps_ff_named,
+-    emit_vs_ff_named, ff_attr_index_for_semantic, is_bump_env_op, tci_entry,
++    emit_vs_ff_named, ff_attr_index_for_semantic, is_bump_env_op, op_reads_arg0, tci_entry,
+ };
+ pub use ir::{
+     CmpFunc, DeclUsage, Declaration, DxsoError, DxsoProgram, RegKind, ShaderType, TextureType,
+diff --git a/windows/core/src/dxso/emit/tests.rs b/windows/core/src/dxso/emit/tests.rs
+index 047555ac..659930e3 100644
+--- a/windows/core/src/dxso/emit/tests.rs
++++ b/windows/core/src/dxso/emit/tests.rs
+@@ -5949,6 +5949,7 @@ fn ff_disabled_alpha_keeping_the_register_alpha_compiles() {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     stages[1] = stages[0];
+     stages[2] = FfStage {
+@@ -6210,3 +6211,97 @@ fn sm3_packed_input_lanes_follow_the_point_sprite_substitution() {
+     assert!(substituted < assembled, "{msl}");
+     metal_compile_or_fail(&msl);
+ }
++
++#[test]
++fn ff_three_argument_and_premodulate_ops_compile_under_metal() {
++    // `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` over every arg-0 source, in the
++    // colour and the alpha role, and `D3DTOP_PREMODULATE` ahead of a textured
++    // stage, of an untextured one and as the last stage, through a real
++    // Metal compile.
++    use mtld3d_types::{
++        D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_TEMP,
++        D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_LERP, D3DTOP_MODULATE, D3DTOP_MULTIPLYADD,
++        D3DTOP_PREMODULATE,
++    };
++
++    use crate::dxso::{FfPsKey, FfStage, FfStageFlags, emit_ps_ff_named};
++    let disabled = FfStage {
++        color_op: narrow(D3DTOP_DISABLE),
++        ..FfStage::default()
++    };
++    let compile = |stages: &[FfStage]| {
++        let mut key = FfPsKey {
++            stages: [disabled; 8],
++            specular_add: false,
++            tt_projected_mask: 0,
++        };
++        key.stages[..stages.len()].copy_from_slice(stages);
++        metal_compile_or_fail(&emit_ps_ff_named(
++            &key,
++            VariantKey::default(),
++            DEFAULT_PS_ENTRY,
++        ));
++    };
++    let textured = |stage: FfStage| FfStage {
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..stage
++    };
++    for op in [D3DTOP_MULTIPLYADD, D3DTOP_LERP] {
++        for arg0 in [
++            D3DTA_CURRENT,
++            D3DTA_DIFFUSE,
++            D3DTA_TEXTURE,
++            D3DTA_TFACTOR,
++            D3DTA_SPECULAR,
++            D3DTA_TEMP,
++            D3DTA_CONSTANT,
++            D3DTA_TEXTURE | D3DTA_ALPHAREPLICATE | D3DTA_COMPLEMENT,
++        ] {
++            let three = FfStage {
++                color_op: narrow(op),
++                color_arg0: narrow(arg0),
++                color_arg1: narrow(D3DTA_TEXTURE),
++                color_arg2: narrow(D3DTA_DIFFUSE),
++                alpha_op: narrow(op),
++                alpha_arg0: narrow(arg0),
++                alpha_arg1: narrow(D3DTA_DIFFUSE),
++                alpha_arg2: narrow(D3DTA_CURRENT),
++                ..FfStage::default()
++            };
++            compile(&[textured(three)]);
++            compile(&[three]);
++            compile(&[FfStage {
++                alpha_op: narrow(D3DTOP_SELECTARG1),
++                ..textured(three)
++            }]);
++        }
++    }
++    let premodulate = FfStage {
++        color_op: narrow(D3DTOP_PREMODULATE),
++        color_arg1: narrow(D3DTA_TEXTURE),
++        color_arg2: narrow(D3DTA_DIFFUSE),
++        alpha_op: narrow(D3DTOP_PREMODULATE),
++        alpha_arg1: narrow(D3DTA_TEXTURE),
++        alpha_arg2: narrow(D3DTA_DIFFUSE),
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
++    };
++    let next = FfStage {
++        color_op: narrow(D3DTOP_MODULATE),
++        color_arg1: narrow(D3DTA_DIFFUSE),
++        color_arg2: narrow(D3DTA_CURRENT),
++        alpha_op: narrow(D3DTOP_SELECTARG1),
++        alpha_arg1: narrow(D3DTA_CURRENT | D3DTA_COMPLEMENT),
++        ..FfStage::default()
++    };
++    compile(&[premodulate]);
++    compile(&[premodulate, next]);
++    compile(&[premodulate, textured(next)]);
++    compile(&[
++        FfStage {
++            alpha_op: narrow(D3DTOP_SELECTARG1),
++            ..premodulate
++        },
++        textured(next),
++    ]);
++}
+diff --git a/windows/core/src/dxso/ff.rs b/windows/core/src/dxso/ff.rs
+index 7abd8d0a..474a6a3f 100644
+--- a/windows/core/src/dxso/ff.rs
++++ b/windows/core/src/dxso/ff.rs
+@@ -40,10 +40,11 @@ use mtld3d_types::{
+     D3DTA_SPECULAR, D3DTA_TEMP, D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_ADD, D3DTOP_ADDSIGNED,
+     D3DTOP_ADDSIGNED2X, D3DTOP_ADDSMOOTH, D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDDIFFUSEALPHA,
+     D3DTOP_BLENDFACTORALPHA, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_BLENDTEXTUREALPHAPM,
+-    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3,
++    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_DISABLE, D3DTOP_DOTPRODUCT3, D3DTOP_LERP,
+     D3DTOP_MODULATE, D3DTOP_MODULATE2X, D3DTOP_MODULATE4X, D3DTOP_MODULATEALPHA_ADDCOLOR,
+     D3DTOP_MODULATECOLOR_ADDALPHA, D3DTOP_MODULATEINVALPHA_ADDCOLOR,
+-    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
++    D3DTOP_MODULATEINVCOLOR_ADDALPHA, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTOP_SELECTARG1,
++    D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
+ };
+ 
+ use super::{
+@@ -435,9 +436,19 @@ pub const fn is_bump_env_op(op: u32) -> bool {
+     matches!(op, D3DTOP_BUMPENVMAP | D3DTOP_BUMPENVMAPLUMINANCE)
+ }
+ 
++/// Whether `op` reads a third argument, `D3DTSS_COLORARG0` or `D3DTSS_ALPHAARG0`.
++///
++/// Only `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` do. The key builder keeps a
++/// stage's `color_arg0` / `alpha_arg0` at zero for every other operation, so
++/// an argument nothing reads forks no shader.
++#[must_use]
++pub const fn op_reads_arg0(op: u32) -> bool {
++    matches!(op, D3DTOP_MULTIPLYADD | D3DTOP_LERP)
++}
++
+ bitflags::bitflags! {
+     /// Texture presence and result destination share one byte in the stage key.
+-    // Copy keeps the existing seven-byte FfStage value semantics.
++    // Copy keeps the existing nine-byte FfStage value semantics.
+     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+     #[repr(transparent)]
+     pub struct FfStageFlags: u8 {
+@@ -462,7 +473,11 @@ pub enum FfStageResult {
+ /// stage) so the VS emits the correct coord for each stage into
+ /// `Varyings.texcoord[stage]`. The PS then samples stage `N` using
+ /// `Varyings.texcoord[N]` — no per-stage indirection needed here.
+-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
++///
++/// `color_arg0` and `alpha_arg0` are `D3DTSS_COLORARG0` / `D3DTSS_ALPHAARG0`,
++/// the third argument of `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP`; zero under
++/// any other operation ([`op_reads_arg0`]).
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ #[repr(C)]
+ pub struct FfStage {
+     pub color_op: u8,
+@@ -472,6 +487,29 @@ pub struct FfStage {
+     pub alpha_arg1: u8,
+     pub alpha_arg2: u8,
+     pub flags: FfStageFlags,
++    pub color_arg0: u8,
++    pub alpha_arg0: u8,
++}
++
++// Preserve the existing cache identity: arg 0 joins the hash only under the
++// operations that read it, so every key without one hashes as it did before
++// the field existed.
++impl core::hash::Hash for FfStage {
++    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
++        core::hash::Hash::hash(&self.color_op, state);
++        core::hash::Hash::hash(&self.color_arg1, state);
++        core::hash::Hash::hash(&self.color_arg2, state);
++        core::hash::Hash::hash(&self.alpha_op, state);
++        core::hash::Hash::hash(&self.alpha_arg1, state);
++        core::hash::Hash::hash(&self.alpha_arg2, state);
++        core::hash::Hash::hash(&self.flags, state);
++        if op_reads_arg0(u32::from(self.color_op)) {
++            core::hash::Hash::hash(&self.color_arg0, state);
++        }
++        if op_reads_arg0(u32::from(self.alpha_op)) {
++            core::hash::Hash::hash(&self.alpha_arg0, state);
++        }
++    }
+ }
+ 
+ impl FfStage {
+@@ -501,14 +539,22 @@ impl FfStage {
+         let color = if self.color_uses_unbound_fallback() {
+             selector == D3DTA_CURRENT
+         } else {
+-            op_reads_argument(self.color_op, self.color_arg1, self.color_arg2, selector)
++            op_reads_argument(
++                self.color_op,
++                [self.color_arg0, self.color_arg1, self.color_arg2],
++                selector,
++            )
+         };
+         color
+             || (!self.color_writes_alpha()
+                 && if self.alpha_uses_unbound_fallback() {
+                     selector == D3DTA_CURRENT
+                 } else {
+-                    op_reads_argument(self.alpha_op, self.alpha_arg1, self.alpha_arg2, selector)
++                    op_reads_argument(
++                        self.alpha_op,
++                        [self.alpha_arg0, self.alpha_arg1, self.alpha_arg2],
++                        selector,
++                    )
+                 })
+     }
+ 
+@@ -518,11 +564,19 @@ impl FfStage {
+     }
+ 
+     fn color_uses_unbound_fallback(self) -> bool {
+-        !self.has_texture() && op_reads_texture(self.color_op, self.color_arg1, self.color_arg2)
++        !self.has_texture()
++            && op_reads_texture(
++                self.color_op,
++                [self.color_arg0, self.color_arg1, self.color_arg2],
++            )
+     }
+ 
+     fn alpha_uses_unbound_fallback(self) -> bool {
+-        !self.has_texture() && op_reads_texture(self.alpha_op, self.alpha_arg1, self.alpha_arg2)
++        !self.has_texture()
++            && op_reads_texture(
++                self.alpha_op,
++                [self.alpha_arg0, self.alpha_arg1, self.alpha_arg2],
++            )
+     }
+ 
+     fn color_writes_alpha(self) -> bool {
+@@ -545,12 +599,16 @@ impl FfStage {
+ 
+     fn references_texture_factor(self) -> bool {
+         let selects_factor = |a: u8| u32::from(a) & D3DTA_SELECTMASK == D3DTA_TFACTOR;
++        // Arg 0 is zero, which selects `D3DTA_DIFFUSE`, unless the operation reads it.
+         u32::from(self.color_op) == D3DTOP_BLENDFACTORALPHA
+             || u32::from(self.alpha_op) == D3DTOP_BLENDFACTORALPHA
++            || selects_factor(self.color_arg0)
+             || selects_factor(self.color_arg1)
+             || selects_factor(self.color_arg2)
+             || (u32::from(self.alpha_op) != D3DTOP_DISABLE
+-                && (selects_factor(self.alpha_arg1) || selects_factor(self.alpha_arg2)))
++                && (selects_factor(self.alpha_arg0)
++                    || selects_factor(self.alpha_arg1)
++                    || selects_factor(self.alpha_arg2)))
+     }
+ }
+ 
+@@ -1765,7 +1823,9 @@ fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey, entry: &str) {
+     let exprs: Vec<Option<(String, StageAlpha)>> = active
+         .iter()
+         .enumerate()
+-        .map(|(i, stage)| (!stage.is_bump_env()).then(|| stage_expressions(*stage, i)))
++        .map(|(i, stage)| {
++            (!stage.is_bump_env()).then(|| stage_expressions(*stage, i, premodulation(active, i)))
++        })
+         .collect();
+     // The temporary register is a local of this fragment invocation, not a
+     // texture or a draw. Its readers are the cascade's own expressions, which
+@@ -2186,6 +2246,32 @@ impl StageAlpha {
+     }
+ }
+ 
++/// Whether stage `i` reads `D3DTA_CURRENT` premodulated, in its colour and its alpha.
++///
++/// A `D3DTOP_PREMODULATE` stage selects its first argument, and the stage
++/// after it reads CURRENT multiplied by that next stage's own texture sample,
++/// colour and alpha separately: the colour arguments when the colour
++/// operation before was `D3DTOP_PREMODULATE`, the alpha arguments when the
++/// alpha operation was. Only the immediately preceding stage counts, whatever
++/// register it wrote. A `D3DTOP_PREMODULATE` on the last active stage has no
++/// stage to modulate, and its result is its first argument.
++fn premodulation(active: &[FfStage], i: usize) -> Premodulation {
++    let Some(previous) = i.checked_sub(1).map(|n| active[n]) else {
++        return Premodulation::default();
++    };
++    Premodulation {
++        color: u32::from(previous.color_op) == D3DTOP_PREMODULATE,
++        alpha: u32::from(previous.alpha_op) == D3DTOP_PREMODULATE,
++    }
++}
++
++/// Which of a stage's argument sets read CURRENT premodulated ([`premodulation`]).
++#[derive(Clone, Copy, Default)]
++struct Premodulation {
++    color: bool,
++    alpha: bool,
++}
++
+ /// The colour and alpha expressions one texture stage's result is assembled from.
+ ///
+ /// Unbound-texture "invalid op" handling: a stage with NO bound texture whose
+@@ -2197,13 +2283,25 @@ impl StageAlpha {
+ /// A bump-environment alpha operation that reads no missing texture keeps the
+ /// alpha. A bump-environment colour operation has no expressions; the caller
+ /// emits that stage itself.
+-fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
++///
++/// `premodulate` says which argument sets read CURRENT times this stage's
++/// texture. Without a texture that product is CURRENT itself, as an unbound
++/// texture reads as 1 there; a stage taking the unbound-texture fallback has
++/// no texture, so its plain `current` is already the premodulated value.
++fn stage_expressions(stage: FfStage, i: usize, premodulate: Premodulation) -> (String, StageAlpha) {
++    let has_texture = stage.has_texture();
+     let color_expr = if stage.color_uses_unbound_fallback() {
+         "current".to_string()
+     } else {
+-        let c1 = resolve_arg(stage.color_arg1, i, stage.has_texture());
+-        let c2 = resolve_arg(stage.color_arg2, i, stage.has_texture());
+-        apply_op(stage.color_op, &c1, &c2, i, stage.has_texture())
++        let arg = |a: u8| resolve_arg(a, i, has_texture, premodulate.color);
++        let c0 = if op_reads_arg0(u32::from(stage.color_op)) {
++            arg(stage.color_arg0)
++        } else {
++            String::new()
++        };
++        let c1 = arg(stage.color_arg1);
++        let c2 = arg(stage.color_arg2);
++        apply_op(stage.color_op, [&c0, &c1, &c2], i, has_texture)
+     };
+     let alpha = if stage.color_writes_alpha() {
+         StageAlpha::FromColor
+@@ -2214,14 +2312,19 @@ fn stage_expressions(stage: FfStage, i: usize) -> (String, StageAlpha) {
+     } else if is_bump_env_op(u32::from(stage.alpha_op)) {
+         StageAlpha::Kept
+     } else {
+-        let a1 = resolve_arg(stage.alpha_arg1, i, stage.has_texture());
+-        let a2 = resolve_arg(stage.alpha_arg2, i, stage.has_texture());
++        let arg = |a: u8| resolve_arg(a, i, has_texture, premodulate.alpha);
++        let a0 = if op_reads_arg0(u32::from(stage.alpha_op)) {
++            arg(stage.alpha_arg0)
++        } else {
++            String::new()
++        };
++        let a1 = arg(stage.alpha_arg1);
++        let a2 = arg(stage.alpha_arg2);
+         StageAlpha::Op(apply_op_scalar(
+             stage.alpha_op,
+-            &a1,
+-            &a2,
++            [&a0, &a1, &a2],
+             i,
+-            stage.has_texture(),
++            has_texture,
+         ))
+     };
+     (color_expr, alpha)
+@@ -2254,28 +2357,43 @@ fn names_local(expr: &str, name: &str) -> bool {
+ /// ignores arg1) does not consume the unread one. Used to detect a texture
+ /// stage referencing an unbound texture so it can be rewritten to
+ /// SELECTARG1(CURRENT) — the D3D9 default for an unbound-texture stage.
+-fn op_reads_texture(op: u8, arg1: u8, arg2: u8) -> bool {
+-    op_reads_argument(op, arg1, arg2, D3DTA_TEXTURE)
++fn op_reads_texture(op: u8, args: [u8; 3]) -> bool {
++    op_reads_argument(op, args, D3DTA_TEXTURE)
+ }
+ 
+ /// Does `op` consume an argument naming `selector`?
+ ///
+-/// `D3DTOP_DISABLE` consumes none: a disabled colour operation ends the
+-/// cascade, and a disabled alpha operation keeps the register's alpha.
+-fn op_reads_argument(op: u8, arg1: u8, arg2: u8, selector: u32) -> bool {
++/// `args` is arg 0, arg 1 and arg 2; arg 0 counts only for an operation that
++/// reads it ([`op_reads_arg0`]), and `D3DTOP_PREMODULATE` reads arg 1 alone,
++/// as `D3DTOP_SELECTARG1` does. `D3DTOP_DISABLE` consumes none: a disabled
++/// colour operation ends the cascade, and a disabled alpha operation keeps
++/// the register's alpha.
++fn op_reads_argument(op: u8, [arg0, arg1, arg2]: [u8; 3], selector: u32) -> bool {
+     let op = u32::from(op);
+     let selected = |a: u8| u32::from(a) & D3DTA_SELECTMASK == selector;
+     op != D3DTOP_DISABLE
+         && ((selected(arg1) && op != D3DTOP_SELECTARG2)
+-            || (selected(arg2) && op != D3DTOP_SELECTARG1))
++            || (selected(arg2) && !matches!(op, D3DTOP_SELECTARG1 | D3DTOP_PREMODULATE))
++            || (selected(arg0) && op_reads_arg0(op)))
+ }
+ 
+-fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
++/// The expression of one stage argument.
++///
++/// `premodulate` makes `D3DTA_CURRENT` read CURRENT times this stage's
++/// texture, the stage after a `D3DTOP_PREMODULATE` ([`premodulation`]); a
++/// stage without a texture reads plain CURRENT, its missing texture being 1.
++fn resolve_arg(arg: u8, stage: usize, has_texture: bool, premodulate: bool) -> String {
+     let selector = u32::from(arg & 0x0f);
+     let arg32 = u32::from(arg);
+     let resolved = match selector {
+         D3DTA_DIFFUSE => "in.color0".to_string(),
+-        D3DTA_CURRENT => "current".to_string(),
++        D3DTA_CURRENT => {
++            if premodulate && has_texture {
++                format!("(current * t{stage})")
++            } else {
++                "current".to_string()
++            }
++        }
+         D3DTA_TEMP => "temp".to_string(),
+         D3DTA_SPECULAR => "in.color1".to_string(),
+         D3DTA_TEXTURE => {
+@@ -2312,9 +2430,15 @@ fn resolve_arg(arg: u8, stage: usize, has_texture: bool) -> String {
+     expr
+ }
+ 
+-fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String {
++/// The expression of operation `op` over its arguments.
++///
++/// `args` is arg 0, arg 1 and arg 2. Arg 0 is empty unless `op` reads it
++/// ([`op_reads_arg0`]), and only those operations' arms name it.
++fn apply_op(op: u8, [z, a, b]: [&str; 3], stage: usize, has_texture: bool) -> String {
+     match u32::from(op) {
+-        D3DTOP_SELECTARG1 => a.to_string(),
++        // A PREMODULATE stage's own result is its first argument; the next
++        // stage reads CURRENT premodulated by its texture (`resolve_arg`).
++        D3DTOP_SELECTARG1 | D3DTOP_PREMODULATE => a.to_string(),
+         D3DTOP_SELECTARG2 => b.to_string(),
+         D3DTOP_MODULATE => format!("({a} * {b})"),
+         D3DTOP_MODULATE2X => format!("saturate(2.0 * {a} * {b})"),
+@@ -2357,6 +2481,10 @@ fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String
+         D3DTOP_DOTPRODUCT3 => {
+             format!("float4(saturate(4.0 * dot(({a}).rgb - 0.5, ({b}).rgb - 0.5)))")
+         }
++        // arg1 * arg2 + arg0, clamped as the other additive operations are.
++        D3DTOP_MULTIPLYADD => format!("saturate({a} * {b} + {z})"),
++        // arg0 * arg1 + (1 - arg0) * arg2, per channel: arg 0 weights arg 1.
++        D3DTOP_LERP => format!("mix({b}, {a}, {z})"),
+         other => {
+             mtld3d_shared::log_once_warn!(target: super::LOG_TARGET, "ff-fallback texture-op unhandled={other} → SELECTARG1");
+             a.to_string()
+@@ -2364,9 +2492,9 @@ fn apply_op(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String
+     }
+ }
+ 
+-fn apply_op_scalar(op: u8, a: &str, b: &str, stage: usize, has_texture: bool) -> String {
++fn apply_op_scalar(op: u8, args: [&str; 3], stage: usize, has_texture: bool) -> String {
+     // Same algebra — MSL handles float4 and scalar uniformly; we take .a below.
+-    apply_op(op, a, b, stage, has_texture)
++    apply_op(op, args, stage, has_texture)
+ }
+ 
+ #[cfg(test)]
+diff --git a/windows/core/src/dxso/ff/tests.rs b/windows/core/src/dxso/ff/tests.rs
+index dcc2d940..c4d7f1c2 100644
+--- a/windows/core/src/dxso/ff/tests.rs
++++ b/windows/core/src/dxso/ff/tests.rs
+@@ -85,6 +85,7 @@ fn premultiplied_blend_reads_unmodified_texture_alpha_for_both_channels() {
+         alpha_arg1: narrow(D3DTA_DIFFUSE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     assert_eq!(ps.sampled_stage_mask(), 1);
+     assert_eq!(
+@@ -143,6 +144,7 @@ fn implicit_texture_alpha_blend_without_a_texture_selects_arg2() {
+         alpha_arg1: narrow(D3DTA_DIFFUSE),
+         alpha_arg2: narrow(D3DTA_TFACTOR),
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     assert_eq!(ps.sampled_stage_mask(), 0);
+     let missing = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
+@@ -1096,6 +1098,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                             alpha_arg1: narrow(D3DTA_DIFFUSE),
+                             alpha_arg2: narrow(D3DTA_CURRENT),
+                             flags,
++                            ..FfStage::default()
+                         };
+                         check(&ps, VariantKey::default());
+                         ps.stages[0] = FfStage {
+@@ -1106,6 +1109,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                             alpha_arg1: arg1,
+                             alpha_arg2: arg2,
+                             flags,
++                            ..FfStage::default()
+                         };
+                         check(&ps, VariantKey::default());
+                     }
+@@ -1133,6 +1137,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                                 alpha_arg1: narrow(D3DTA_TEXTURE),
+                                 alpha_arg2: narrow(D3DTA_CURRENT),
+                                 flags: stage_flags(texture, writer_temp),
++                                ..FfStage::default()
+                             };
+                             ps.stages[1] = FfStage {
+                                 color_op: op,
+@@ -1142,6 +1147,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                                 alpha_arg1: narrow(D3DTA_TEMP),
+                                 alpha_arg2: arg,
+                                 flags: stage_flags(texture, reader_temp),
++                                ..FfStage::default()
+                             };
+                             if trailing {
+                                 ps.stages[3] = FfStage {
+@@ -1152,6 +1158,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                                     alpha_arg1: narrow(D3DTA_TEMP),
+                                     alpha_arg2: narrow(D3DTA_TEXTURE),
+                                     flags: stage_flags(true, false),
++                                    ..FfStage::default()
+                                 };
+                             }
+                             check(&ps, VariantKey::default());
+@@ -1178,6 +1185,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                         alpha_arg1: narrow(D3DTA_TEXTURE),
+                         alpha_arg2: narrow(D3DTA_CURRENT),
+                         flags: stage_flags(true, temp_result),
++                        ..FfStage::default()
+                     };
+                 }
+                 if last_reads_temp {
+@@ -1208,6 +1216,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+             alpha_arg1: narrow(D3DTA_TEXTURE),
+             alpha_arg2: narrow(D3DTA_CURRENT),
+             flags: stage_flags(true, temp_result),
++            ..FfStage::default()
+         };
+         bases.push(ps);
+     }
+@@ -1317,6 +1326,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+         alpha_arg1: narrow(D3DTA_TEMP),
+         alpha_arg2: narrow(D3DTA_TEXTURE),
+         flags: stage_flags(true, false),
++        ..FfStage::default()
+     };
+     let third_stages = [
+         stage_disable(),
+@@ -1329,6 +1339,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+             alpha_arg1: narrow(D3DTA_TEXTURE),
+             alpha_arg2: narrow(D3DTA_CURRENT),
+             flags: stage_flags(true, false),
++            ..FfStage::default()
+         },
+     ];
+     let sample_kinds = [
+@@ -1372,6 +1383,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                                     alpha_arg1: narrow(D3DTA_TEMP),
+                                     alpha_arg2: narrow(D3DTA_CURRENT),
+                                     flags: stage_flags(bump_texture, false),
++                                    ..FfStage::default()
+                                 };
+                                 ps.stages[1] = FfStage {
+                                     color_op: op,
+@@ -1381,6 +1393,7 @@ fn no_pixel_shader_local_is_declared_unread() {
+                                     alpha_arg1: narrow(D3DTA_TEXTURE),
+                                     alpha_arg2: narrow(D3DTA_TEMP),
+                                     flags: stage_flags(next_texture, next_temp),
++                                    ..FfStage::default()
+                                 };
+                                 ps.stages[2] = *third;
+                                 ps.stages[3] = reads_temp_and_texture;
+@@ -1563,6 +1576,7 @@ fn emits_texture_sample_and_modulate() {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(msl.contains("texture2d<float> s0 [[texture(0)]]"), "{msl}");
+@@ -1592,6 +1606,7 @@ fn depth_sampler_mask_emits_depth2d_and_sample_compare() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+ 
+     // Colour variant (mask 0): plain texture2d + sample.
+@@ -1653,6 +1668,7 @@ fn projected_depth_compare_divides_coordinate_and_reference_by_w() {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     ps.tt_projected_mask = 0b1;
+     let depth = VariantKey {
+@@ -1693,6 +1709,7 @@ fn volume_sampler_mask_emits_texture3d_and_xyz_sample() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+ 
+     let volume = emit_pair_for_tests(
+@@ -1751,6 +1768,7 @@ fn cube_sampler_mask_emits_texturecube_and_xyz_sample() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+ 
+     let cube = emit_pair_for_tests(
+@@ -1982,6 +2000,7 @@ fn multi_stage_modulate() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     ps.stages[1] = FfStage {
+         color_op: 4,   // MODULATE
+@@ -1991,6 +2010,7 @@ fn multi_stage_modulate() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(msl.contains("s0.sample(samp0, in.texcoord0.xy)"), "{msl}");
+@@ -2011,6 +2031,7 @@ fn stops_at_first_disabled_stage() {
+         alpha_arg1: 0,
+         alpha_arg2: 1,
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     ps.stages[1] = stage_disable();
+     ps.stages[2] = FfStage {
+@@ -2021,6 +2042,7 @@ fn stops_at_first_disabled_stage() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     // Stage 2 must not emit a texture sample because iteration stopped at stage 1.
+@@ -2045,6 +2067,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     ps.stages[1] = FfStage {
+         color_op: narrow(D3DTOP_MODULATE),
+@@ -2054,6 +2077,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
+         alpha_arg1: narrow(D3DTA_DIFFUSE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::RESULT_TEMP,
++        ..FfStage::default()
+     };
+     let dropped = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(!dropped.contains("float4 t0 ="), "{dropped}");
+@@ -2086,6 +2110,7 @@ fn a_texture_sample_and_a_temporary_nothing_reads_are_not_emitted() {
+         alpha_arg1: narrow(D3DTA_TEMP),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     let read = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(
+@@ -2135,6 +2160,7 @@ fn tci_passthru_honours_coord_index_override() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(
+@@ -2165,6 +2191,7 @@ fn tci_cameraspacereflection_emits_reflection_vector() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     // Eye-space normal + position must be declared although lighting is
+@@ -2320,6 +2347,7 @@ fn ttff_count2_emits_texture_matrix_mul() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     // First unbacked component (index n=2) padded to 1.0 before the matmul.
+@@ -2370,6 +2398,7 @@ fn active_stage_without_input_texcoords_does_not_reference_v4() {
+         alpha_arg1: 2,
+         alpha_arg2: 1,
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     };
+     let msl = emit_pair_for_tests(&vs, &ps, VariantKey::default());
+     assert!(
+@@ -3129,6 +3158,7 @@ fn premultiplied_alpha_follows_effective_dotproduct3_color() {
+             } else {
+                 FfStageFlags::empty()
+             },
++            ..FfStage::default()
+         };
+         let dot = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
+         ps.stages[0].alpha_op = narrow(D3DTOP_BLENDTEXTUREALPHAPM);
+@@ -3201,6 +3231,7 @@ fn unused_temp_operands_and_disabled_stages_emit_no_register() {
+         alpha_arg1: narrow(D3DTA_DIFFUSE),
+         alpha_arg2: narrow(D3DTA_TEMP),
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     stages[1].set_result(FfStageResult::Temp);
+     stages[2] = stages[0];
+@@ -3261,8 +3292,8 @@ fn packed_stage_preserves_legacy_current_hash_stream_and_key_sizes() {
+         value.hash(&mut h);
+         h.0
+     }
+-    assert_eq!(size_of::<FfStage>(), 7);
+-    assert_eq!(size_of::<FfPsKey>(), 58);
++    assert_eq!(size_of::<FfStage>(), 9);
++    assert_eq!(size_of::<FfPsKey>(), 74);
+     assert_eq!(align_of::<FfPsKey>(), 1);
+     for mask in 0u8..=u8::MAX {
+         let stages = std::array::from_fn(|i| FfStage {
+@@ -3277,6 +3308,7 @@ fn packed_stage_preserves_legacy_current_hash_stream_and_key_sizes() {
+             } else {
+                 FfStageFlags::empty()
+             },
++            ..FfStage::default()
+         });
+         let mut key = FfPsKey {
+             stages,
+@@ -3311,6 +3343,22 @@ fn packed_stage_preserves_legacy_current_hash_stream_and_key_sizes() {
+         );
+         assert_eq!(key.stages[0].has_texture(), mask & 1 != 0);
+     }
++    // Arg 0 joins the stream under the operations that read it, so two keys
++    // that differ there alone hash apart, colour and alpha.
++    for op in [mtld3d_types::D3DTOP_MULTIPLYADD, mtld3d_types::D3DTOP_LERP] {
++        let mut key = default_ps_key();
++        key.stages[0] = FfStage {
++            color_op: narrow(op),
++            alpha_op: narrow(op),
++            ..FfStage::default()
++        };
++        let base = writes(&key);
++        key.stages[0].color_arg0 = narrow(D3DTA_TEXTURE);
++        assert_ne!(writes(&key), base, "colour arg 0 under {op}");
++        let colour = writes(&key);
++        key.stages[0].alpha_arg0 = narrow(D3DTA_TEXTURE);
++        assert_ne!(writes(&key), colour, "alpha arg 0 under {op}");
++    }
+ }
+ 
+ #[test]
+@@ -3372,6 +3420,7 @@ fn per_stage_constant_extent_follows_effective_operands() {
+         alpha_arg1: narrow(D3DTA_CURRENT),
+         alpha_arg2: narrow(D3DTA_CONSTANT),
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     key.stages[0] = active;
+     key.stages[7] = FfStage {
+@@ -3439,6 +3488,7 @@ fn modulate_stage_with_alpha_disabled(flags: FfStageFlags) -> FfStage {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags,
++        ..FfStage::default()
+     }
+ }
+ 
+@@ -4118,6 +4168,7 @@ fn bump_stage(op: u32, texture: bool) -> FfStage {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags,
++        ..FfStage::default()
+     }
+ }
+ 
+@@ -4131,6 +4182,7 @@ fn select_texture_stage() -> FfStage {
+         alpha_arg1: narrow(D3DTA_TEXTURE),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
+     }
+ }
+ 
+@@ -4397,6 +4449,7 @@ fn a_bump_stage_writes_neither_current_nor_temp() {
+         alpha_arg1: narrow(D3DTA_TFACTOR),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::RESULT_TEMP,
++        ..FfStage::default()
+     };
+     ps.stages[1] = FfStage {
+         alpha_arg1: narrow(D3DTA_TEMP),
+@@ -4412,6 +4465,7 @@ fn a_bump_stage_writes_neither_current_nor_temp() {
+         alpha_arg1: narrow(D3DTA_TEMP),
+         alpha_arg2: narrow(D3DTA_CURRENT),
+         flags: FfStageFlags::empty(),
++        ..FfStage::default()
+     };
+     let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
+     assert_eq!(msl.matches("    temp = ").count(), 1, "{msl}");
+@@ -4496,3 +4550,308 @@ fn bump_env_is_declared_only_for_a_bump_colour_operation() {
+     ps.stages[3] = select_texture_stage();
+     assert!(!emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY).contains("bump_env"));
+ }
++
++/// One stage running `op` in colour and alpha over arg 0, arg 1 and arg 2.
++fn three_argument_stage(op: u32, [arg0, arg1, arg2]: [u32; 3], texture: bool) -> FfStage {
++    FfStage {
++        color_op: narrow(op),
++        color_arg0: narrow(arg0),
++        color_arg1: narrow(arg1),
++        color_arg2: narrow(arg2),
++        alpha_op: narrow(op),
++        alpha_arg0: narrow(arg0),
++        alpha_arg1: narrow(arg1),
++        alpha_arg2: narrow(arg2),
++        flags: if texture {
++            FfStageFlags::HAS_TEXTURE
++        } else {
++            FfStageFlags::empty()
++        },
++    }
++}
++
++#[test]
++fn multiply_add_adds_arg0_to_the_product_and_clamps() {
++    use mtld3d_types::{D3DTA_TFACTOR, D3DTOP_MULTIPLYADD};
++
++    let mut ps = default_ps_key();
++    ps.stages[0] = three_argument_stage(
++        D3DTOP_MULTIPLYADD,
++        [D3DTA_TFACTOR, D3DTA_TEXTURE, D3DTA_DIFFUSE],
++        true,
++    );
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains(
++            "current = float4((saturate(t0 * in.color0 + ps_c[0])).rgb, (saturate(t0 * in.color0 + ps_c[0])).a);"
++        ),
++        "{msl}"
++    );
++    // Arg 0 alone names the texture factor, which binds its row.
++    assert_eq!(ps.constant_rows(), 1);
++}
++
++#[test]
++fn lerp_weights_arg1_by_arg0_per_channel() {
++    use mtld3d_types::{D3DTA_COMPLEMENT, D3DTOP_LERP};
++
++    let mut ps = default_ps_key();
++    ps.stages[0] = three_argument_stage(
++        D3DTOP_LERP,
++        [D3DTA_SPECULAR, D3DTA_TEXTURE, D3DTA_DIFFUSE],
++        true,
++    );
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    // arg0 * arg1 + (1 - arg0) * arg2, as `mix(arg2, arg1, arg0)`.
++    assert!(msl.contains("(mix(in.color0, t0, in.color1)).rgb"), "{msl}");
++    assert!(msl.contains("(mix(in.color0, t0, in.color1)).a"), "{msl}");
++    // Arg 0 takes the argument modifiers like the other two.
++    ps.stages[0].color_arg0 = narrow(D3DTA_SPECULAR | D3DTA_ALPHAREPLICATE | D3DTA_COMPLEMENT);
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains("(mix(in.color0, t0, (1.0 - in.color1.aaaa))).rgb"),
++        "{msl}"
++    );
++}
++
++#[test]
++fn arg0_alone_reads_the_texture_and_takes_the_unbound_texture_rule() {
++    use mtld3d_types::{D3DTA_TFACTOR, D3DTOP_LERP, D3DTOP_MULTIPLYADD};
++
++    for op in [D3DTOP_MULTIPLYADD, D3DTOP_LERP] {
++        let mut ps = default_ps_key();
++        ps.stages[0] =
++            three_argument_stage(op, [D3DTA_TEXTURE, D3DTA_DIFFUSE, D3DTA_TFACTOR], true);
++        assert!(ps.stages[0].reads_argument(D3DTA_TEXTURE), "op {op}");
++        let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++        assert!(msl.contains("float4 t0 = s0.sample("), "op {op}:\n{msl}");
++        // Without a texture the stage selects CURRENT, as every operation
++        // that names a missing texture does.
++        ps.stages[0].flags = FfStageFlags::empty();
++        let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++        assert!(
++            msl.contains("current = float4((current).rgb, (current).a);"),
++            "op {op}:\n{msl}"
++        );
++    }
++    // Any other operation ignores arg 0, whatever it names.
++    let mut ps = default_ps_key();
++    ps.stages[0] = three_argument_stage(
++        D3DTOP_MODULATE,
++        [D3DTA_TEXTURE, D3DTA_DIFFUSE, D3DTA_TFACTOR],
++        false,
++    );
++    assert!(!ps.stages[0].reads_argument(D3DTA_TEXTURE));
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(msl.contains("(in.color0 * ps_c[0])"), "{msl}");
++}
++
++#[test]
++fn premodulate_selects_arg1_and_modulates_the_next_stages_current_by_its_texture() {
++    use mtld3d_types::{D3DTOP_ADD, D3DTOP_PREMODULATE};
++
++    let mut ps = default_ps_key();
++    ps.stages[0] = FfStage {
++        color_op: narrow(D3DTOP_PREMODULATE),
++        color_arg1: narrow(D3DTA_DIFFUSE),
++        color_arg2: narrow(D3DTA_CURRENT),
++        alpha_op: narrow(D3DTOP_PREMODULATE),
++        alpha_arg1: narrow(D3DTA_DIFFUSE),
++        alpha_arg2: narrow(D3DTA_CURRENT),
++        flags: FfStageFlags::empty(),
++        ..FfStage::default()
++    };
++    // The next stage reads CURRENT and not its texture: the premodulation
++    // alone samples it.
++    ps.stages[1] = FfStage {
++        color_op: narrow(D3DTOP_SELECTARG1),
++        color_arg1: narrow(D3DTA_CURRENT),
++        color_arg2: narrow(D3DTA_DIFFUSE),
++        alpha_op: narrow(D3DTOP_ADD),
++        alpha_arg1: narrow(D3DTA_CURRENT),
++        alpha_arg2: narrow(D3DTA_DIFFUSE),
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
++    };
++    assert_eq!(ps.sampled_stage_mask(), 0b10);
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains("current = float4((in.color0).rgb, (in.color0).a);"),
++        "the PREMODULATE stage selects arg 1:\n{msl}"
++    );
++    assert!(
++        msl.contains("float4 t1 = s1.sample(samp1, in.texcoord1.xy);"),
++        "{msl}"
++    );
++    assert!(
++        msl.contains(
++            "current = float4(((current * t1)).rgb, (saturate((current * t1) + in.color0)).a);"
++        ),
++        "{msl}"
++    );
++
++    // Colour and alpha premodulate separately.
++    ps.stages[0].alpha_op = narrow(D3DTOP_SELECTARG1);
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains("current = float4(((current * t1)).rgb, (saturate(current + in.color0)).a);"),
++        "{msl}"
++    );
++    ps.stages[0].alpha_op = narrow(D3DTOP_PREMODULATE);
++    ps.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains("current = float4((current).rgb, (saturate((current * t1) + in.color0)).a);"),
++        "{msl}"
++    );
++
++    // A next stage without a texture reads a texture of 1, so plain CURRENT.
++    ps.stages[0].color_op = narrow(D3DTOP_PREMODULATE);
++    ps.stages[1].flags = FfStageFlags::empty();
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(!msl.contains("t1"), "{msl}");
++    assert!(
++        msl.contains("current = float4((current).rgb, (saturate(current + in.color0)).a);"),
++        "{msl}"
++    );
++
++    // Only the stage right after premodulates.
++    ps.stages[1] = select_texture_stage();
++    ps.stages[2] = FfStage {
++        color_op: narrow(D3DTOP_SELECTARG1),
++        color_arg1: narrow(D3DTA_CURRENT),
++        alpha_op: narrow(D3DTOP_SELECTARG1),
++        alpha_arg1: narrow(D3DTA_CURRENT),
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
++    };
++    let msl = emit_ps_ff_named(&ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(!msl.contains("(current * t2)"), "{msl}");
++}
++
++#[test]
++fn premodulate_on_the_last_stage_is_its_first_argument() {
++    use mtld3d_types::D3DTOP_PREMODULATE;
++
++    let stage = |op: u32| FfStage {
++        color_op: narrow(op),
++        color_arg1: narrow(D3DTA_TEXTURE),
++        color_arg2: narrow(D3DTA_DIFFUSE),
++        alpha_op: narrow(op),
++        alpha_arg1: narrow(D3DTA_TEXTURE),
++        alpha_arg2: narrow(D3DTA_DIFFUSE),
++        flags: FfStageFlags::HAS_TEXTURE,
++        ..FfStage::default()
++    };
++    let mut premodulate = default_ps_key();
++    premodulate.stages[0] = stage(D3DTOP_PREMODULATE);
++    let mut select = default_ps_key();
++    select.stages[0] = stage(D3DTOP_SELECTARG1);
++    assert_eq!(
++        emit_ps_ff_named(&premodulate, VariantKey::default(), DEFAULT_PS_ENTRY),
++        emit_ps_ff_named(&select, VariantKey::default(), DEFAULT_PS_ENTRY)
++    );
++    // It reads arg 1 alone, as SELECTARG1 does: a missing texture named only
++    // by arg 2 takes no unbound-texture fallback.
++    premodulate.stages[0] = FfStage {
++        color_arg1: narrow(D3DTA_DIFFUSE),
++        color_arg2: narrow(D3DTA_TEXTURE),
++        alpha_arg1: narrow(D3DTA_DIFFUSE),
++        alpha_arg2: narrow(D3DTA_TEXTURE),
++        flags: FfStageFlags::empty(),
++        ..stage(D3DTOP_PREMODULATE)
++    };
++    assert!(!premodulate.stages[0].reads_argument(D3DTA_TEXTURE));
++    let msl = emit_ps_ff_named(&premodulate, VariantKey::default(), DEFAULT_PS_ENTRY);
++    assert!(
++        msl.contains("current = float4((in.color0).rgb, (in.color0).a);"),
++        "{msl}"
++    );
++}
++
++#[test]
++fn no_pixel_shader_local_is_declared_unread_under_arg0_or_premodulate() {
++    // The arg-0 and premodulation twin of the sweep above: arg 0 can name
++    // the texture or the temporary on its own, and a premodulated CURRENT
++    // names the next stage's texture.
++    use mtld3d_types::{
++        D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_TEMP, D3DTA_TFACTOR, D3DTOP_LERP,
++        D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE,
++    };
++
++    let args = [
++        D3DTA_DIFFUSE,
++        D3DTA_CURRENT,
++        D3DTA_TEXTURE,
++        D3DTA_TFACTOR,
++        D3DTA_SPECULAR,
++        D3DTA_TEMP,
++        D3DTA_CONSTANT,
++        D3DTA_TEXTURE | D3DTA_ALPHAREPLICATE,
++        D3DTA_TEMP | D3DTA_COMPLEMENT,
++    ];
++    let check = |ps: &FfPsKey| {
++        let msl = emit_ps_ff_named(ps, VariantKey::default(), DEFAULT_PS_ENTRY);
++        for name in ["temp", "t0", "t1"] {
++            assert!(
++                !reads_identifier(&msl, name) || msl.contains(&format!("float4 {name} = ")),
++                "`{name}` is read and never declared for {ps:?}:\n{msl}"
++            );
++        }
++        assert_eq!(unread_locals(&msl), Vec::<String>::new(), "{ps:?}:\n{msl}");
++    };
++    for op in [D3DTOP_MULTIPLYADD, D3DTOP_LERP] {
++        for arg0 in args {
++            for texture in [false, true] {
++                for temp_result in [false, true] {
++                    let mut ps = default_ps_key();
++                    let mut stage =
++                        three_argument_stage(op, [arg0, D3DTA_DIFFUSE, D3DTA_CURRENT], texture);
++                    stage.flags.set(FfStageFlags::RESULT_TEMP, temp_result);
++                    ps.stages[0] = stage;
++                    check(&ps);
++                    // A reader of the temporary behind it.
++                    ps.stages[1] = FfStage {
++                        color_op: narrow(D3DTOP_MODULATE),
++                        color_arg1: narrow(D3DTA_TEMP),
++                        color_arg2: narrow(D3DTA_CURRENT),
++                        alpha_op: narrow(D3DTOP_SELECTARG1),
++                        alpha_arg1: narrow(D3DTA_TEMP),
++                        alpha_arg2: narrow(D3DTA_CURRENT),
++                        ..FfStage::default()
++                    };
++                    check(&ps);
++                }
++            }
++        }
++    }
++    for color_premodulates in [false, true] {
++        for alpha_premodulates in [false, true] {
++            for arg in args {
++                for texture in [false, true] {
++                    let op = |premodulates: bool| {
++                        narrow(if premodulates {
++                            D3DTOP_PREMODULATE
++                        } else {
++                            D3DTOP_SELECTARG1
++                        })
++                    };
++                    let mut ps = default_ps_key();
++                    ps.stages[0] = FfStage {
++                        color_op: op(color_premodulates),
++                        color_arg1: narrow(D3DTA_DIFFUSE),
++                        alpha_op: op(alpha_premodulates),
++                        alpha_arg1: narrow(D3DTA_DIFFUSE),
++                        ..FfStage::default()
++                    };
++                    ps.stages[1] = three_argument_stage(
++                        D3DTOP_LERP,
++                        [D3DTA_CURRENT, arg, D3DTA_CURRENT],
++                        texture,
++                    );
++                    check(&ps);
++                }
++            }
++        }
++    }
++}
+diff --git a/windows/core/src/encoder_draw/shader_record.rs b/windows/core/src/encoder_draw/shader_record.rs
+index 3a0ac5e1..b5a947fd 100644
+--- a/windows/core/src/encoder_draw/shader_record.rs
++++ b/windows/core/src/encoder_draw/shader_record.rs
+@@ -152,13 +152,13 @@ pub(super) fn read_vs(reader: &mut SnapshotReader<'_>) -> Result<VsSourcePtr, Wi
+ 
+ pub(super) fn read_ps(reader: &mut SnapshotReader<'_>) -> Result<PsSourcePtr, WireError> {
+     let source = if matches!(read_header(reader)?, SourceKind::FixedFunction) {
+-        let bytes = super::read_aligned_bytes(reader, 64, 8)?;
++        let bytes = super::read_aligned_bytes(reader, 80, 8)?;
+         #[cfg(debug_assertions)]
+-        if bytes[56] > 1
+-            || bytes[61] > 1
+-            || bytes[62..].iter().any(|&b| b != 0)
++        if bytes[72] > 1
++            || bytes[77] > 1
++            || bytes[78..].iter().any(|&b| b != 0)
+             || (0..8)
+-                .any(|stage| crate::dxso::FfStageFlags::from_bits(bytes[stage * 7 + 6]).is_none())
++                .any(|stage| crate::dxso::FfStageFlags::from_bits(bytes[stage * 9 + 6]).is_none())
+         {
+             return Err(WireError::InvalidValue);
+         }
+@@ -197,8 +197,9 @@ packed_fields!(crate::dxso::FfVsKey;
+     tex_coord_dims:8, tt_flags:8, vertex_blend_count:1, declared_weights_count:1,
+     clip_plane_count:1, reserved:1);
+ packed_fields!(crate::dxso::FfStage;
+-    color_op:1, color_arg1:1, color_arg2:1, alpha_op:1, alpha_arg1:1, alpha_arg2:1, flags:1);
+-packed_fields!(crate::dxso::FfPsKey; stages:56, specular_add:1, tt_projected_mask:1);
++    color_op:1, color_arg1:1, color_arg2:1, alpha_op:1, alpha_arg1:1, alpha_arg2:1, flags:1,
++    color_arg0:1, alpha_arg0:1);
++packed_fields!(crate::dxso::FfPsKey; stages:72, specular_add:1, tt_projected_mask:1);
+ packed_fields!(crate::dxso::VsSamplerKinds; volume_mask:1, cube_mask:1, lod_table:1);
+ packed_fields!(crate::dxso::VariantKey;
+     alpha_func:1, fog_mode:1, fog_table_mode:1, linked_input_mask:1, depth_sampler_mask:2,
+@@ -214,9 +215,9 @@ const _: () = {
+     assert!(size_of::<VsSamplerKinds>() == 3);
+     assert!(size_of::<FfVsKey>() == 48);
+     assert!(offset_of!(FfVsKey, reserved) == 47);
+-    assert!(size_of::<FfStage>() == 7);
+-    assert!(size_of::<FfPsKey>() == 58);
+-    assert!(offset_of!(FfPsKey, specular_add) == 56);
++    assert!(size_of::<FfStage>() == 9);
++    assert!(size_of::<FfPsKey>() == 74);
++    assert!(offset_of!(FfPsKey, specular_add) == 72);
+     assert!(size_of::<ProgrammableVsSource>() == 24);
+     assert!(align_of::<ProgrammableVsSource>() == 8);
+     assert!(offset_of!(ProgrammableVsSource, vs_id) == 0);
+@@ -238,11 +239,11 @@ const _: () = {
+     assert!(offset_of!(FixedVsSource, key) == 0);
+     assert!(offset_of!(FixedVsSource, max_row_count) == 48);
+     assert!(offset_of!(FixedVsSource, reserved) == 50);
+-    assert!(size_of::<FixedPsSource>() == 64);
++    assert!(size_of::<FixedPsSource>() == 80);
+     assert!(align_of::<FixedPsSource>() == 8);
+     assert!(offset_of!(FixedPsSource, key) == 0);
+-    assert!(offset_of!(FixedPsSource, sampled_stage_mask) == 58);
+-    assert!(offset_of!(FixedPsSource, constant_rows) == 60);
+-    assert!(offset_of!(FixedPsSource, bump_env) == 61);
+-    assert!(offset_of!(FixedPsSource, reserved) == 62);
++    assert!(offset_of!(FixedPsSource, sampled_stage_mask) == 74);
++    assert!(offset_of!(FixedPsSource, constant_rows) == 76);
++    assert!(offset_of!(FixedPsSource, bump_env) == 77);
++    assert!(offset_of!(FixedPsSource, reserved) == 78);
+ };
+diff --git a/windows/core/src/encoder_draw/tests.rs b/windows/core/src/encoder_draw/tests.rs
+index 4c50b3ca..ebf2f9db 100644
+--- a/windows/core/src/encoder_draw/tests.rs
++++ b/windows/core/src/encoder_draw/tests.rs
+@@ -661,7 +661,7 @@ fn packed_stage_and_attribute_arrays_decode_empty_and_publish_only_when_complete
+ #[cfg(debug_assertions)]
+ fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {
+     #[repr(align(16))]
+-    struct AlignedPayload([u8; 80]);
++    struct AlignedPayload([u8; 96]);
+     let source = crate::draw_data::PsSource::FixedFunction(crate::draw_data::FixedPsSource {
+         key: crate::dxso::FfPsKey {
+             stages: [crate::dxso::FfStage::default(); 8],
+@@ -681,16 +681,17 @@ fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {
+             ..SnapshotDelta::default()
+         },
+     );
+-    assert_eq!(payload.len(), 80);
++    assert_eq!(payload.len(), 96);
+     for (offset, invalid) in [
+         (8, 2),
+-        (16 + 56, 2),
++        (16 + 72, 2),
+         (16 + 6, 128),
+-        (16 + 61, 2),
+-        (16 + 62, 1),
+-        (16 + 63, 1),
++        (16 + 9 + 6, 128),
++        (16 + 77, 2),
++        (16 + 78, 1),
++        (16 + 79, 1),
+     ] {
+-        let mut copied = AlignedPayload([0; 80]);
++        let mut copied = AlignedPayload([0; 96]);
+         copied.0.copy_from_slice(payload);
+         copied.0[offset] = invalid;
+         let mut reader = WireReader::new(&copied.0);
+diff --git a/windows/core/src/ff_state.rs b/windows/core/src/ff_state.rs
+index bfa3eda4..05315066 100644
+--- a/windows/core/src/ff_state.rs
++++ b/windows/core/src/ff_state.rs
+@@ -26,21 +26,22 @@ use mtld3d_types::{
+     D3DRS_POINTSPRITEENABLE, D3DRS_RANGEFOGENABLE, D3DRS_SPECULARENABLE,
+     D3DRS_SPECULARMATERIALSOURCE, D3DRS_TEXTUREFACTOR, D3DRS_VERTEXBLEND, D3DTA_ALPHAREPLICATE,
+     D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_TEMP, D3DTOP_DISABLE, D3DTOP_LERP,
+-    D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET,
++    D3DTSS_ALPHAARG0, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET,
+     D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10,
+-    D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP, D3DTSS_CONSTANT,
+-    D3DTSS_RESULTARG, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_PROJECTED,
+-    RENDER_STATE_COUNT, StateBlockType, TEXTURE_STAGE_STATE_COUNT, texture_stage_state_defaults,
++    D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP,
++    D3DTSS_CONSTANT, D3DTSS_RESULTARG, D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS,
++    D3DTTFF_PROJECTED, RENDER_STATE_COUNT, StateBlockType, TEXTURE_STAGE_STATE_COUNT,
++    texture_stage_state_defaults,
+ };
+ 
+ use crate::{
+     LOG_TARGET,
+-    caps::{FF_TEXTURE_STAGES, texture_op_unimplemented, unimplemented_texture_op},
++    caps::FF_TEXTURE_STAGES,
+     convert::FfVsLayout,
+     dxso::{
+         FF_VS_PALETTE_BASE_ROW, FfPsKey, FfStage, FfStageFlags, FfStageResult, FfVsFlags, FfVsKey,
+         MAX_LINKED_INPUTS, MAX_VERTEX_BLEND_MATRIX_INDEX, VariantFlags, VariantKey, is_bump_env_op,
+-        tci_entry,
++        op_reads_arg0, tci_entry,
+     },
+     scratch::ScratchArena,
+ };
+@@ -229,13 +230,6 @@ pub struct FfState {
+     /// for that pair. `TEXTURE_STAGE_STATE_COUNT == 33`, so a single
+     /// `u64` per stage covers every legal `ty` index with bits to spare.
+     tss_warn_fired: [u64; 8],
+-    /// Once-warn latch for a `D3DTOP_*` operation the fixed-function emitter lacks.
+-    ///
+-    /// Bit `op` is `D3DTSS_COLOROP` and bit `32 + op` is `D3DTSS_ALPHAOP`, so
+-    /// each unimplemented operation warns once per slot whichever stage names
+-    /// it. Every such operation is at most `D3DTOP_LERP` (26), so both halves
+-    /// fit one `u64`.
+-    texture_op_warn_fired: u64,
+     /// Per-section dirty bits for the FF VS const buffer.
+     ///
+     /// Set by setters (and by `SetRenderState` for the RS-driven sections)
+@@ -284,7 +278,6 @@ impl FfState {
+             tt_active_mask: 0,
+             bump_stage_mask: 0,
+             tss_warn_fired: [0; 8],
+-            texture_op_warn_fired: 0,
+             // Cold-start: encoder mirror is zero-init, so every section
+             // must be uploaded before the first FF draw reads.
+             ff_vs_dirty: FfVsDirty::all(),
+@@ -920,17 +913,6 @@ impl FfState {
+         self.tss_warn_fired[stage] |= 1u64 << ty;
+     }
+ 
+-    /// Whether the unimplemented-operation warning has fired for `op` on `slot`.
+-    ///
+-    /// `slot` is `D3DTSS_COLOROP` or `D3DTSS_ALPHAOP`. Stays false for an
+-    /// operation the emitter implements, which never warns.
+-    const fn texture_op_warn_fired(&self, slot: usize, op: u32) -> bool {
+-        match texture_op_warn_bit(slot, op) {
+-            Some(bit) => self.texture_op_warn_fired & bit != 0,
+-            None => false,
+-        }
+-    }
+-
+     /// Returns whether the stored value actually changed.
+     ///
+     /// Callers gate snapshot dirty-marking on this: a same-value write (very
+@@ -939,9 +921,6 @@ impl FfState {
+     #[inline]
+     pub fn set_texture_stage_state(&mut self, stage: usize, ty: usize, value: u32) -> bool {
+         self.warn_tss_non_default_once(stage, ty, value);
+-        if ty == D3DTSS_COLOROP as usize || ty == D3DTSS_ALPHAOP as usize {
+-            self.warn_unimplemented_texture_op_once(stage, ty, value);
+-        }
+         let changed = self.texture_stage_states[stage][ty] != value;
+         self.texture_stage_states[stage][ty] = value;
+         if ty == D3DTSS_COLOROP as usize {
+@@ -972,44 +951,6 @@ impl FfState {
+         changed
+     }
+ 
+-    /// Warn once per slot when a stage names a `D3DTOP_*` operation the emitter lacks.
+-    ///
+-    /// The emitter renders such a stage as `D3DTOP_SELECTARG1`, and it runs
+-    /// only for a shader the on-disk cache does not already hold, so its own
+-    /// warning is absent from a warm run. This one fires at the write,
+-    /// whatever the cache holds. `slot` is `D3DTSS_COLOROP` or
+-    /// `D3DTSS_ALPHAOP`. A value outside the `D3DTOP_*` space is left to
+-    /// `stage_enum_value`, which reads it as the stage default.
+-    #[inline]
+-    fn warn_unimplemented_texture_op_once(&mut self, stage: usize, slot: usize, op: u32) {
+-        if !texture_op_unimplemented(op) || self.texture_op_warn_fired(slot, op) {
+-            return;
+-        }
+-        self.log_unimplemented_texture_op_once(stage, slot, op);
+-    }
+-
+-    /// Mark the latch of an unimplemented operation not yet reported, then warn.
+-    #[cold]
+-    #[inline(never)]
+-    fn log_unimplemented_texture_op_once(&mut self, stage: usize, slot: usize, op: u32) {
+-        let Some(name) = unimplemented_texture_op(op) else {
+-            return;
+-        };
+-        let Some(bit) = texture_op_warn_bit(slot, op) else {
+-            return;
+-        };
+-        self.texture_op_warn_fired |= bit;
+-        let slot_name = if slot == D3DTSS_COLOROP as usize {
+-            "D3DTSS_COLOROP"
+-        } else {
+-            "D3DTSS_ALPHAOP"
+-        };
+-        log::warn!(
+-            target: LOG_TARGET,
+-            "D3DTOP_{name} ({op}) set on {slot_name} (stage {stage}) is not implemented; the stage renders as SELECTARG1"
+-        );
+-    }
+-
+     /// The silent-write audit of one texture-stage-state write.
+     ///
+     /// The tests stay inline, so the setter can inline this; the latch mark
+@@ -1479,6 +1420,13 @@ impl FfState {
+             stage.alpha_op = to_u8(D3DTSS_ALPHAOP);
+             stage.alpha_arg1 = to_u8(D3DTSS_ALPHAARG1);
+             stage.alpha_arg2 = to_u8(D3DTSS_ALPHAARG2);
++            // Arg 0 keys only under the two operations that read it.
++            if op_reads_arg0(u32::from(stage.color_op)) {
++                stage.color_arg0 = to_u8(D3DTSS_COLORARG0);
++            }
++            if op_reads_arg0(u32::from(stage.alpha_op)) {
++                stage.alpha_arg0 = to_u8(D3DTSS_ALPHAARG0);
++            }
+             // `D3DTSS_TEXCOORDINDEX` is now consumed VS-side via
+             // `FfVsKey::tci` (one entry per stage). The PS samples
+             // `Varyings.texcoord[stage]` 1:1.
+@@ -2219,8 +2167,7 @@ fn stage_has_coordinate(mode: u8, set: u8, layout: FfVsLayout) -> bool {
+ /// `SetTextureStageState` stores whatever DWORD the game passed, so these are
+ /// game input: an operation outside the `D3DTOP_*` space, or an argument whose
+ /// selector names no source, reads as that stage's D3D9 default and surfaces
+-/// once. The emitter's own arms still handle the codes that are in the space
+-/// but unimplemented.
++/// once.
+ #[inline]
+ fn stage_enum_value(stage_states: &[u32; TEXTURE_STAGE_STATE_COUNT], stage: u8, ty: u32) -> u8 {
+     let value = stage_states[ty as usize];
+@@ -2239,7 +2186,8 @@ const fn stage_value_in_space(ty: u32, value: u32) -> Option<bool> {
+         D3DTSS_COLOROP | D3DTSS_ALPHAOP => {
+             Some(fits && D3DTOP_DISABLE <= value && value <= D3DTOP_LERP)
+         }
+-        D3DTSS_COLORARG1 | D3DTSS_COLORARG2 | D3DTSS_ALPHAARG1 | D3DTSS_ALPHAARG2 => {
++        D3DTSS_COLORARG0 | D3DTSS_COLORARG1 | D3DTSS_COLORARG2 | D3DTSS_ALPHAARG0
++        | D3DTSS_ALPHAARG1 | D3DTSS_ALPHAARG2 => {
+             Some(fits && value & !(D3DTA_COMPLEMENT | D3DTA_ALPHAREPLICATE) <= D3DTA_CONSTANT)
+         }
+         _ => None,
+@@ -2648,15 +2596,17 @@ enum TssClass {
+ 
+ const fn tss_classify(ty: u32) -> TssClass {
+     match ty {
+-        // Consumed by mtld3d. The first ten feed the FF VS + PS keys; the
++        // Consumed by mtld3d. The first twelve feed the FF VS + PS keys; the
+         // bump-environment matrix and luminance slots feed the PS uniform
+         // (`build_bump_env_bytes`) that the SM1 `texbem`/`texbeml`/`bem`
+         // instructions and the FF bump-environment stages read, not the FF
+         // keys.
+         D3DTSS_COLOROP
++        | D3DTSS_COLORARG0
+         | D3DTSS_COLORARG1
+         | D3DTSS_COLORARG2
+         | D3DTSS_ALPHAOP
++        | D3DTSS_ALPHAARG0
+         | D3DTSS_ALPHAARG1
+         | D3DTSS_ALPHAARG2
+         | D3DTSS_CONSTANT
+@@ -2675,24 +2625,6 @@ const fn tss_classify(ty: u32) -> TssClass {
+     }
+ }
+ 
+-/// The `FfState::texture_op_warn_fired` bit for `op` written to `slot`.
+-///
+-/// `None` unless `op` is below 32 and `slot` is `D3DTSS_COLOROP` or
+-/// `D3DTSS_ALPHAOP`; every `D3DTOP_*` value is.
+-const fn texture_op_warn_bit(slot: usize, op: u32) -> Option<u64> {
+-    if op >= 32 {
+-        return None;
+-    }
+-    let base = if slot == D3DTSS_COLOROP as usize {
+-        0
+-    } else if slot == D3DTSS_ALPHAOP as usize {
+-        32
+-    } else {
+-        return None;
+-    };
+-    Some(1u64 << (base + op))
+-}
+-
+ /// Warn once per type that a light of a type outside POINT, SPOT and DIRECTIONAL lights nothing.
+ #[cold]
+ #[inline(never)]
+diff --git a/windows/core/src/ff_state/tests.rs b/windows/core/src/ff_state/tests.rs
+index 0b60cc3f..0fb0a401 100644
+--- a/windows/core/src/ff_state/tests.rs
++++ b/windows/core/src/ff_state/tests.rs
+@@ -6,9 +6,9 @@
+ //! compacting into dense eye-space shader slots, the const-row extent checked against the
+ //! `vs_c` rows the emitter reads, `inverse` round-tripping affine matrices while rejecting
+ //! singular ones, and the texture-stage-state warn latch firing per stage for unconsumed slots
+-//! and never for the bump-environment slots, which route to the bump uniform alone, and the
+-//! unimplemented texture-operation warning firing at the write, once per slot, while a value
+-//! outside the `D3DTOP_*` space reads as the stage default instead, the draw-time narrowing of
++//! and never for the bump-environment slots, which route to the bump uniform alone, nor for the
++//! arg 0 slots, which key a stage only under the operations that read them, a texture operation
++//! outside the `D3DTOP_*` space reading as the stage default, the draw-time narrowing of
+ //! stage arguments and result registers reading the stage default with one warning per stage
+ //! and state, the world-matrix palette sized from the blend mode with every unset matrix
+ //! carried as identity, the FF VS source fingerprint moving on every light enable and light
+@@ -21,11 +21,12 @@ use std::sync::Mutex;
+ use mtld3d_types::{
+     D3DFOG_EXP, D3DFOG_LINEAR, D3DMATRIX, D3DRS_DEPTHBIAS, D3DRS_FOGCOLOR, D3DRS_FOGDENSITY,
+     D3DRS_FOGENABLE, D3DRS_FOGEND, D3DRS_FOGSTART, D3DRS_FOGTABLEMODE, D3DRS_FOGVERTEXMODE,
+-    D3DRS_TEXTUREFACTOR, D3DTA_TEXTURE, D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_LERP,
+-    D3DTOP_MODULATE, D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTSS_ALPHAOP, D3DTSS_BUMPENVLOFFSET,
+-    D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01, D3DTSS_BUMPENVMAT10,
+-    D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLOROP, D3DTSS_CONSTANT, D3DTSS_TEXCOORDINDEX,
+-    D3DTSS_TEXTURETRANSFORMFLAGS, RENDER_STATE_COUNT, render_state_defaults,
++    D3DRS_TEXTUREFACTOR, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTA_TEXTURE, D3DTA_TFACTOR,
++    D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE, D3DTOP_LERP, D3DTOP_MODULATE,
++    D3DTOP_MULTIPLYADD, D3DTOP_PREMODULATE, D3DTSS_ALPHAARG0, D3DTSS_ALPHAOP,
++    D3DTSS_BUMPENVLOFFSET, D3DTSS_BUMPENVLSCALE, D3DTSS_BUMPENVMAT00, D3DTSS_BUMPENVMAT01,
++    D3DTSS_BUMPENVMAT10, D3DTSS_BUMPENVMAT11, D3DTSS_COLORARG0, D3DTSS_COLOROP, D3DTSS_CONSTANT,
++    D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS, RENDER_STATE_COUNT, render_state_defaults,
+ };
+ 
+ use super::{
+@@ -488,17 +489,63 @@ fn fog_color_bytes_two_rows_when_fog_on() {
+ 
+ #[test]
+ fn tss_warn_latch_is_per_stage() {
+-    // COLORARG0 is NotImplemented (not in the Consumed list), so a
+-    // non-default write fires warn_tss_non_default_once. Default for
+-    // COLORARG0 is D3DTA_CURRENT; write D3DTA_TEXTURE to stages 0 and 1.
+-    // A latch keyed only on `ty` would set tss_warn_fired[ty] on stage 0
+-    // and silently swallow stage 1, so the per-stage latch must fire for
+-    // both.
++    // Slot 12 names no Direct3D 9 stage state (D3D8's ADDRESSU, a sampler
++    // state since), so nothing consumes it and a non-default write fires
++    // warn_tss_non_default_once. Its default is zero; write 1 to stages 0
++    // and 1. A latch keyed only on `ty` would set tss_warn_fired[ty] on
++    // stage 0 and silently swallow stage 1, so the per-stage latch must
++    // fire for both.
++    let unused = 12;
+     let mut state = FfState::new();
+-    state.set_texture_stage_state(0, D3DTSS_COLORARG0 as usize, D3DTA_TEXTURE);
+-    state.set_texture_stage_state(1, D3DTSS_COLORARG0 as usize, D3DTA_TEXTURE);
+-    assert!(state.tss_warn_fired(0, D3DTSS_COLORARG0 as usize));
+-    assert!(state.tss_warn_fired(1, D3DTSS_COLORARG0 as usize));
++    state.set_texture_stage_state(0, unused, 1);
++    state.set_texture_stage_state(1, unused, 1);
++    assert!(state.tss_warn_fired(0, unused));
++    assert!(state.tss_warn_fired(1, unused));
++}
++
++#[test]
++fn arg0_keys_only_under_the_operations_that_read_it() {
++    // `D3DTSS_COLORARG0` / `D3DTSS_ALPHAARG0` are consumed: a write away
++    // from the `D3DTA_CURRENT` default does not warn. They reach the key
++    // under `D3DTOP_MULTIPLYADD` and `D3DTOP_LERP` and stay zero under any
++    // other operation, so a stray arg 0 forks no shader.
++    let mut state = FfState::new();
++    for stage in 0..2 {
++        for ty in [D3DTSS_COLORARG0, D3DTSS_ALPHAARG0] {
++            state.set_texture_stage_state(stage, ty as usize, D3DTA_TFACTOR | D3DTA_COMPLEMENT);
++            assert!(!state.tss_warn_fired(stage, ty as usize));
++        }
++    }
++    let plain = state.build_ps_key(&rs(), 0b1);
++    assert_eq!(plain, FfState::new().build_ps_key(&rs(), 0b1));
++    assert_eq!(
++        (plain.stages[0].color_arg0, plain.stages[0].alpha_arg0),
++        (0, 0)
++    );
++
++    let complement_factor = u8::try_from(D3DTA_TFACTOR | D3DTA_COMPLEMENT).unwrap();
++    state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, D3DTOP_MULTIPLYADD);
++    let key = state.build_ps_key(&rs(), 0b1);
++    assert_eq!(key.stages[0].color_arg0, complement_factor);
++    assert_eq!(
++        key.stages[0].alpha_arg0, 0,
++        "SELECTARG1 alpha reads no arg 0"
++    );
++    state.set_texture_stage_state(0, D3DTSS_ALPHAOP as usize, D3DTOP_LERP);
++    let key = state.build_ps_key(&rs(), 0b1);
++    assert_eq!(key.stages[0].alpha_arg0, complement_factor);
++    // A factor read through arg 0 alone binds the factor row.
++    assert_eq!(key.constant_rows(), 1);
++
++    // The default arg 0 is CURRENT, and an argument outside the selector
++    // space reads as that default.
++    let mut state = FfState::new();
++    state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, D3DTOP_LERP);
++    let key = state.build_ps_key(&rs(), 0b1);
++    assert_eq!(u32::from(key.stages[0].color_arg0), D3DTA_CURRENT);
++    state.set_texture_stage_state(0, D3DTSS_COLORARG0 as usize, 0x0f);
++    let key = state.build_ps_key(&rs(), 0b1);
++    assert_eq!(u32::from(key.stages[0].color_arg0), D3DTA_CURRENT);
+ }
+ 
+ #[test]
+@@ -527,45 +574,20 @@ fn bump_env_tss_writes_do_not_warn() {
+     }
+ }
+ 
+-#[test]
+-fn unimplemented_texture_op_write_warns_once_per_slot() {
+-    // The warning fires at the write, so a warm shader cache that never runs
+-    // the emitter still reports the operation. An implemented operation never
+-    // warns, and neither does the not-consumed latch, since both op slots are
+-    // consumed.
+-    let color = D3DTSS_COLOROP as usize;
+-    let alpha = D3DTSS_ALPHAOP as usize;
+-    let mut state = FfState::new();
+-    state.set_texture_stage_state(0, color, D3DTOP_MODULATE);
+-    assert!(!state.texture_op_warn_fired(color, D3DTOP_MODULATE));
+-    state.set_texture_stage_state(1, color, D3DTOP_PREMODULATE);
+-    assert!(state.texture_op_warn_fired(color, D3DTOP_PREMODULATE));
+-    assert!(!state.texture_op_warn_fired(alpha, D3DTOP_PREMODULATE));
+-    assert!(!state.texture_op_warn_fired(color, D3DTOP_MULTIPLYADD));
+-    // The bump-environment operations are implemented in both slots.
+-    for op in [D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE] {
+-        state.set_texture_stage_state(3, color, op);
+-        state.set_texture_stage_state(3, alpha, op);
+-        assert!(!state.texture_op_warn_fired(color, op));
+-        assert!(!state.texture_op_warn_fired(alpha, op));
+-    }
+-    state.set_texture_stage_state(2, alpha, D3DTOP_MULTIPLYADD);
+-    assert!(state.texture_op_warn_fired(alpha, D3DTOP_MULTIPLYADD));
+-    assert!(!state.texture_op_warn_fired(color, D3DTOP_MULTIPLYADD));
+-    assert!(!state.tss_warn_fired(1, color));
+-    assert!(!state.tss_warn_fired(2, alpha));
+-}
+-
+ #[test]
+ fn texture_op_outside_the_space_reads_the_stage_default() {
+-    // The emitter renders a value outside the `D3DTOP_*` space as it renders
+-    // an unimplemented operation, so the key builder reads the stage default
+-    // instead, and that read carries the warning. The write does not also
+-    // warn as an unimplemented operation.
++    // The emitter has no arm for a value outside the `D3DTOP_*` space, so the
++    // key builder reads the stage default instead, and that read carries the
++    // warning. Every operation inside it keys as itself.
++    for op in [D3DTOP_PREMODULATE, D3DTOP_MULTIPLYADD, D3DTOP_LERP] {
++        let mut state = FfState::new();
++        state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, op);
++        let key = state.build_ps_key(&rs(), 0);
++        assert_eq!(u32::from(key.stages[0].color_op), op);
++    }
+     for op in [0, D3DTOP_LERP + 1] {
+         let mut state = FfState::new();
+         state.set_texture_stage_state(0, D3DTSS_COLOROP as usize, op);
+-        assert!(!state.texture_op_warn_fired(D3DTSS_COLOROP as usize, op));
+         let key = state.build_ps_key(&rs(), 0);
+         assert_eq!(u32::from(key.stages[0].color_op), D3DTOP_MODULATE);
+     }
+-- 
+2.54.0 (Apple Git-157)
+
