@@ -5429,7 +5429,7 @@ operations. Code: 0xFEFFFF" in its `engine.log`. 0xFEFFFF is mtld3d's `TextureOp
 fixed-function pixel emitter had no arm for. mtld3d reported them missing, correctly; the game
 requires them. Windows' D3D9 drivers report all 26.
 
-mtld3d patch 0004 implements the three and advertises them (`TextureOpCaps` 0x3FFFFFF):
+mtld3d patch 0004 (0008 in the test build) implements the three and advertises them (`TextureOpCaps` 0x3FFFFFF):
 
 - `D3DTOP_MULTIPLYADD` is `saturate(arg1 * arg2 + arg0)` and `D3DTOP_LERP` is `arg0 * arg1 + (1 -
   arg0) * arg2` per channel, as in wined3d and DXVK. Their third argument, `D3DTSS_COLORARG0` /
@@ -5510,7 +5510,7 @@ is the one FEX resumes from (`dispatch_emulation()`; FEX loads `FltSave.ControlW
 Mono does for a null reference: the control word comes back as 0 and FSQRT(2) as
 1.4142135381698608. The 32-bit (WoW64) build keeps it. Upstream Wine has the same code.
 
-Wine 0055 sets the control word to 0x27f there, the value Windows starts a thread with and the one
+Wine 0055 (0080 in the test build) sets the control word to 0x27f there, the value Windows starts a thread with and the one
 `capture_context()` already gives `RtlCaptureContext()`. A program that set a different control word
 and then takes an exception gets 0x27f back; that needs the emulator to carry the word, as below.
 With 0055 (built from the 0.4.2 test build's Wine, `ntdll.dll` swapped into a copy of that runtime):
@@ -5570,7 +5570,7 @@ Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on t
 | overloads for `sampler2D` and `sampler3D`, given a `sampler` | X3067, ambiguous | error | error (ambiguous) |
 | empty source | X3501 | E5005 | E5005 |
 
-Wine patch 0056 changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
+Wine patch 0056 (0081 in the test build) changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
 links): a sampler without a dimension converts implicitly to one with a dimension, other than a
 comparison sampler, and is passed without a cast, so the parameter refers to the sampler itself
 and how it's sampled gives its dimension in the constant table, as for a direct `tex2D(s, ...)`.
@@ -5581,7 +5581,7 @@ uniform, and it crashed (`copy_propagation_transform_object_load`). Upstream vkd
 code and no test for sampler arguments, so the change matters upstream too.
 
 With the patch (wined3d and the d3dx9 and d3dcompiler DLLs built from the 0.4.2 Wine tree, put in a
-copy of the test-0.4.2 runtime that also had mtld3d's patch 0004 (#120), which the game needs to
+copy of the test-0.4.2 runtime that also had mtld3d's patch 0004 (#120, 0008 in the test build), which the game needs to
 start), Pathologic's `engine.log` keeps the 13 lines for empty sources and adds a 14th, for
 `motionblur.hlsl`'s file: the game now gets that far. It then logs "PostFX initialization ok". A new
 game's theatre prologue renders with the effects on; no comparison with Windows was made of how
