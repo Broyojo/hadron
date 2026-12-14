@@ -1,0 +1,58 @@
+From 01c955efa7d4232c79de26fed9bb12d9a8c8689b Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 01:31:41 -0500
+Subject: [PATCH] winemac.drv: Restore a window from the Dock to its restore
+ rect unless AppKit moved it.
+
+A window restored from the Dock took the Cocoa frame as its new rect.
+AppKit restores a window to the frame it had, so that frame says nothing
+new, and it can be out of date: a fullscreen game puts the desktop's mode
+back when it loses the focus, before it is minimized, and the frame was
+set for the game's mode. Five Nights at Freddy's, 1280x720 in a
+1280x720 mode, came back as 3840x2160: its last WM_SIZE was the desktop's
+size, and it drew its frame off its back buffer.
+
+Keep win32u's restore rect when the frame is where Wine last put the
+window; convert the frame only when AppKit moved it.
+---
+ dlls/winemac.drv/window.c | 22 +++++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 214cec42b8..aca03dd73a 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1512,13 +1512,25 @@ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
+         goto done;
+ 
+     macdrv_get_cocoa_window_frame(data->cocoa_window, &frame);
+-    *rect = rect_from_cgrect(frame);
+-    /* A window restored from the Dock still has its minimized rects, which have no frame around
+-     * the visible rect: convert with the ones it had before it was minimized. */
+     if (thread_data->current_event->type == WINDOW_DID_UNMINIMIZE)
+-        *rect = window_rect_from_visible(&data->normal_rects, *rect);
++    {
++        RECT visible = rect_from_cgrect(frame);
++
++        /* AppKit restores a window from the Dock to the frame it had, and then the rect win32u
++         * restores it to is the right one, as on Windows. The frame can be out of date: it was
++         * set for the display mode of the time, and a fullscreen game puts the desktop's mode
++         * back when it loses the focus, before it is minimized. Only a frame AppKit moved says
++         * something new. A window restored from the Dock still has its minimized rects, which
++         * have no frame around the visible rect: convert with the ones it had before. */
++        if (EqualRect(&visible, &data->normal_rects.visible))
++        {
++            TRACE("frame %s unchanged, restoring to %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
++            goto done;
++        }
++        *rect = window_rect_from_visible(&data->normal_rects, visible);
++    }
+     else
+-        *rect = window_rect_from_visible(&data->rects, *rect);
++        *rect = window_rect_from_visible(&data->rects, rect_from_cgrect(frame));
+     TRACE("rect %s -> %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
+     swp &= ~(SWP_NOMOVE | SWP_NOCLIENTMOVE | SWP_NOSIZE | SWP_NOCLIENTSIZE);
+ 
+-- 
+2.54.0 (Apple Git-157)
+
