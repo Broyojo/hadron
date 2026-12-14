@@ -18,7 +18,8 @@ run for others.
 
 ## Retina mode
 
-Games see a Retina display at its real pixels, as Windows shows a high-density display: the
+On a Mac whose main display is a Retina display (see [External displays](#external-displays) for
+other displays), games see it at its real pixels, as Windows shows a high-density display: the
 built-in panel of a MacBook Pro is 3024×1964 to a game, not 1512×982. Since Hadron 0.4.2 it is
 also at the scaling Windows gives such a panel, **200% (192 DPI)**, so programs come out at the
 size they would on a Windows laptop:
@@ -64,8 +65,10 @@ without high DPI support again, until its next exclusive fullscreen.
 ### Turning Retina mode off
 
 Retina mode is Wine's `RetinaMode` setting, a string value under
-`HKEY_CURRENT_USER\Software\Wine\Mac Driver` in a prefix's registry. `RetinaMode` set to `n`
-gives that prefix's programs the display in points again, at 96 DPI. It is for comparing, when
+`HKEY_CURRENT_USER\Software\Wine\Mac Driver` in a prefix's registry. Without it, Retina mode
+is on when the main display is a Retina display. `RetinaMode` set to `n`
+gives that prefix's programs the display in points again, at 96 DPI, and `y` turns it on whatever
+the display. It is for comparing, when
 looking into a problem, not for everyday use. Every process in a prefix has to agree on it, which
 is why it is a setting of the prefix (one per Steam game, in `steamapps/compatdata/<app id>/pfx`,
 and one for all [programs outside Steam](./windows-programs#the-shared-programs-prefix)) and not a
@@ -88,12 +91,16 @@ scaled to fit with black bars, as on Windows.
 With an external display, games open on the main display (the one with the menu bar), and moving a
 running game to another display is unreliable. Other displays stay on while a game is fullscreen.
 
-Retina mode treats every display as one with two pixels to a point, as a MacBook's panel and most
-4K and 5K monitors are at their default size. A monitor macOS shows at one pixel per point, such
-as a 1080p or 1440p one, is offered to games at twice its pixels and at 200%, and macOS scales the
-picture down; a 4K monitor at a scaled size such as "looks like 2560×1440" is offered at the size
-macOS draws it at (5120×2880) rather than its panel's. Giving each display its own pixels and
-scaling, as Windows does, is planned.
+Retina mode is on when the main display is a Retina one, with two pixels to a point, as a
+MacBook's panel and most 4K and 5K monitors are at their default size; a main display macOS shows at
+one pixel per point, such as a 1080p or 1440p monitor, is offered at its own pixels and at 100%
+(96 DPI). Retina mode then applies to every display alike: with a MacBook as the main display, a
+1080p monitor beside it is offered at twice its pixels and macOS scales the picture down, and with
+the 1080p monitor as the main display, the MacBook's panel is offered in points. A 4K monitor at a
+scaled size such as "looks like 2560×1440" is offered at the size macOS draws it at (5120×2880)
+rather than its panel's. Giving each display its own pixels and scaling, as Windows does, is
+planned. Before 0.4.2, Retina mode was on whatever the main display was, and a game on a 1080p
+main display drew four times its pixels.
 
 ## MetalFX upscaling
 

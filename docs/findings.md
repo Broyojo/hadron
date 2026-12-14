@@ -4708,3 +4708,30 @@ on Windows: about 1,700 in Subnautica's start, not measured as time.
 
 **Open.** Point 2 of #232 (the GPU process presenting into another process's window) and point 3
 (Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate.
+## Retina mode doubled a 1x display: games drew four times its pixels (fixed, #118)
+
+The library round on the mac-mini (2026-12-13), whose display is 1920×1080 at one pixel per point,
+found Unity games GPU-bound at a 3840×2160 drawable (Metal HUD): Subnautica: Below Zero 34-37 fps
+at 34-39 ms of GPU time, Colony Survival 30-34 fps, TerraTech 27 fps at 64 ms for a grass field,
+Besiege, Species. TerraTech's own launcher chose "3840 x 2160", and Universe Sandbox's Player.log
+says "Applying resolution: 3840 × 2160". Set to a 1920×1080 window, Universe Sandbox covered about
+960×540 points of the screen and its GPU time fell from 78-94 ms to 21 ms.
+
+Wine's Retina mode counts two pixels to a point everywhere: it doubles the size of a display's
+original mode (`create_mode_dict`, `find_best_display_mode`) and sets every layer's
+`contentsScale` to 2. It was written for Retina displays, and upstream leaves it off; Wine patch
+0031 (#45) turned it on by default, on any display. The guide listed the case of a 1x external
+monitor as a limit; on a Mac whose main display is 1x (a Mac mini or Studio with a 1080p or 1440p
+monitor) every game that takes the desktop's size drew four times the display's pixels, and
+win32u's 192 DPI (#85) followed.
+
+Wine patch 0062 turns Retina mode on by default only when the main display has more pixels than
+points. Every process of a prefix has to agree on it, so both winemac and win32u (for its default
+DPI) read the main display's mode recorded for the Wine session (`Initial Display Mode`, written by
+winemac before it changes a mode), or its current mode when none is recorded yet. `RetinaMode` in
+the registry still decides when set. Checked: the test of the mode (`CGDisplayModeGetPixelWidth`
+greater than `CGDisplayModeGetWidth`) gives 3024 > 1512 on a MacBook Pro's panel and 1920 = 1920 on
+the mini's display. Open: Retina mode is still one setting for all displays (a 1x monitor beside a
+MacBook, or a MacBook's panel beside a 1x main display); a scale per display, as Windows has, is
+the general fix.
+
