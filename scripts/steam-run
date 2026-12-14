@@ -101,6 +101,11 @@ apply_profile "$ROOT/config/games.conf"
 
 log="$STEAM_COMPAT_DATA_PATH/hadron-run.log"
 mkdir -p "$STEAM_COMPAT_DATA_PATH"
+# How long each stage took, so that a slow launch says where its time went (#238).
+started=$(date +%s)
+log_time() {
+    echo "$1 at $(date +%H:%M:%S), $(( $(date +%s) - started )) s into this run" >> "$log"
+}
 {
     echo "=== hadron steam-run $(date) ==="
     echo "verb=$verb args=$*"
@@ -169,6 +174,7 @@ if [ ! -f "$ready" ] && { [ ! -f "$WINEPREFIX/system.reg" ] || [ -f "$WINEPREFIX
        WINEDEBUG=-all "$wineserver" -w 7>&- &&
        "$ROOT/scripts/mtld3d-prefix" enable "$WINEPREFIX" >> "$log" 2>&1 7>&-; then
         rm -f "$WINEPREFIX/.hadron-prefix-creating"
+        log_time "prefix created"
     else
         echo "steam-run: creating the prefix failed; see $log" | tee -a "$log" >&2
         "$wineserver" -k 2>/dev/null 7>&-
@@ -190,6 +196,7 @@ if [ "$stamp" != disable ] && [ "$stamp" != "$(stat -f %m "$ROOT/dist/share/wine
         "$wineserver" -k 2>/dev/null 7>&-
         exit 1
     fi
+    log_time "prefix updated"
 fi
 
 # The profile Steam Cloud expects, as Proton lays it out: users/steamuser, its Documents, Desktop and
@@ -279,7 +286,18 @@ case "$program" in
         # isn't left with signals blocked either (scripts/openssl-armcap.sh).
         . "$ROOT/scripts/openssl-armcap.sh"
         export OPENSSL_armcap
-        exec "$wine" "$@" >> "$log" 2>&1 ;;
+        # Not exec'd, so that its end can be logged; Steam's signals go on to it. Started in the
+        # background so that the traps run while it does, with stdin kept (sh gives a background
+        # job /dev/null otherwise).
+        "$wine" "$@" >> "$log" 2>&1 <&0 &
+        helper=$!
+        trap 'kill "$helper" 2>/dev/null' TERM INT HUP
+        while :; do
+            wait "$helper"; status=$?
+            kill -0 "$helper" 2>/dev/null || break   # a trap interrupted the wait: wait again
+        done
+        log_time "helper exited with status $status"
+        exit "$status" ;;
 esac
 
 # Only this branch starts the per-game bundle. Let the active Steam frontend
@@ -292,6 +310,7 @@ if [ -z "${HADRON_PROGRAM:-}" ] && [ -x "$activation" ]; then
 fi
 
 shift
+log_time "starting the game"
 echo "game: $program $*" >> "$log"
 # The game's name as Steam shows it, for the Dock and the menu bar (see scripts/play).
 if [ -z "${HADRON_APP_NAME:-}" ]; then
