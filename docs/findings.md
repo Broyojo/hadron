@@ -3664,3 +3664,28 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Steam 1797451042 moved the head of the tool entry: Steam crashed after sign-in (fixed, #85, PR #280)
+
+Steam client 1797451042 (built Dec 14 2026) moved the compatibility tool entry's name, display
+name and the fields around them. The pinned NotProton read the name at `0x40`, so
+`np_compat_registered_tool` handed garbage to `strcmp` (`hook_FindToolForTargetApp` calls it) and
+Steam crashed with SIGSEGV right after sign-in. Each restart came back to the sign-in screen, so it
+looked like a login loop; issue #265 may be the same crash.
+
+NotProton patch 0010 backports upstream's `np_compat_probe_head_shift`. It reads the offset of the
+name load in `CCompatManager::YldRegisterTool`, takes its distance from `0x40` as the shift of the
+entry's head, and refuses a shift that is negative, not a multiple of 8, or larger than the shift
+of the entry's tail (`g_tool_shift`). Every field from `0x24` up to install (gate flags, flags,
+priority, name, display name) is read through `np_compat_tool_off`. Rebasing the queue onto
+current NotProton instead was not possible: none of patches 0001 to 0009 apply there.
+
+Tested on an M5 Max, macOS 27.2.1, Steam 1797451042, Hadron 0.4.1: with the 0.4.1 library Steam
+crashed in `np_compat_registered_tool` after each sign-in; with the patched one sign-in reaches
+`Success`, the library loads, Steam registers the tool ("Hadron" in `compat_log.txt`), offers it
+for a Windows-only game, installs Microsoft Flight Simulator (1250410) through it and starts it
+with Hadron's `run` prefix.
+
+Open: no game has been played through Steam on this build. Microsoft Flight Simulator exits about
+30 seconds after launch, which looks like a separate problem in the game's own start-up. Older
+Steam builds, where the probe should find a shift of 0, were not tested.
