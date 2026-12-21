@@ -1,0 +1,204 @@
+From e79030d1df73797b932ecfc1a3c491449d6ce48c Mon Sep 17 00:00:00 2001
+From: Merul Dhiman <me@merul.org>
+Date: Tue, 22 Dec 2026 00:03:07 +0800
+Subject: [PATCH] compat: Probe the moved head of the tool entry
+
+Steam 1797451042 moved the tool entry's name, display name and the
+fields around them, so reading the name at 0x40 hands garbage to strcmp
+in np_compat_registered_tool and Steam crashes right after sign-in.
+
+Backport upstream NotProton's np_compat_probe_head_shift, which reads
+the name's offset from CCompatManager::YldRegisterTool, and read every
+field from 0x24 up to install through np_compat_tool_off.
+---
+ dylib/feats/compat.c    | 69 ++++++++++++++++++++++++++++++++++++++---
+ dylib/feats/compat.h    |  5 ++-
+ dylib/feats/compatsvc.c | 10 +++---
+ dylib/hooks/hooks.c     |  1 +
+ 4 files changed, 74 insertions(+), 11 deletions(-)
+
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index d2e59a4..85930fc 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -71,6 +71,7 @@ static int ensure_dir(const char *path) {
+ }
+ 
+ static int32_t g_tool_shift;
++static int32_t g_head_shift;
+ 
+ // LDR Wt,[X0,#imm]. Writes the byte offset and destination register.
+ static int ldr32_from_x0(uint32_t w, uint32_t *off, uint32_t *rt) {
+@@ -264,10 +265,68 @@ uint32_t np_compat_enabled_off(void) {
+ }
+ 
+ uint32_t np_compat_tool_off(uint32_t reference_off) {
+-    if (reference_off < COMPAT_TOOL_INSTALL_OFF) return reference_off;
++    if (reference_off < COMPAT_TOOL_HEAD_OFF) return reference_off;
++    if (reference_off < COMPAT_TOOL_INSTALL_OFF)
++        return (uint32_t)((int32_t)reference_off + g_head_shift);
+     return (uint32_t)((int32_t)reference_off + g_tool_shift);
+ }
+ 
++// LDR Xt,[Xn,#imm] or LDR Xt,[Xn,#imm]!. Writes the base register and the offset.
++static int ldr64_any(uint32_t w, uint32_t *base, int32_t *off) {
++    if ((w & 0xFFC00000u) == 0xF9400000u) {
++        *base = (w >> 5) & 0x1Fu;
++        *off = (int32_t)(((w >> 10) & 0xFFFu) * 8u);
++        return 1;
++    }
++    if ((w & 0xFFE00C00u) == 0xF8400C00u) {
++        int32_t imm = (int32_t)((w >> 12) & 0x1FFu);
++        *base = (w >> 5) & 0x1Fu;
++        *off = imm & 0x100 ? imm - 0x200 : imm;
++        return 1;
++    }
++    return 0;
++}
++
++int np_compat_probe_head_shift(uintptr_t yld_register_tool) {
++    if (!yld_register_tool) return 0;
++
++    const uint32_t *code = (const uint32_t *)yld_register_tool;
++    uint32_t holds = 1u << 1;
++    for (int i = 0; i < 64; i++) {
++        uint32_t w = code[i], base;
++        int32_t off;
++        if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {
++            uint32_t rd = w & 0x1Fu, rm = (w >> 16) & 0x1Fu;
++            holds = (holds & ~(1u << rd)) | ((holds >> rm & 1u) << rd);
++            continue;
++        }
++        if ((w & 0xFC000000u) == 0x94000000u || (w & 0xFFFFFC1Fu) == 0xD63F0000u) {
++            holds &= ~0x7FFFFu;
++            continue;
++        }
++        if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u) {
++            holds &= ~(1u << (w & 0x1Fu));
++            continue;
++        }
++        if (!ldr64_any(w, &base, &off) || !(holds >> base & 1u)) continue;
++
++        int32_t shift = off - COMPAT_TOOL_NAME_OFF;
++        if (shift < 0 || shift % 8 || shift > g_tool_shift) {
++            NP_ERR("np_compat_probe_head_shift: the name loads from +0x%x, which leaves the "
++                   "head %+d against a tail of %+d", (unsigned)off, shift, g_tool_shift);
++            return 0;
++        }
++        g_head_shift = shift;
++        if (shift)
++            NP_LOG("np_compat_probe_head_shift: tool fields from +0x%x to install are %+d "
++                   "from the baseline (name 0x%x)", COMPAT_TOOL_HEAD_OFF, shift, (unsigned)off);
++        return 1;
++    }
++    NP_WARN("np_compat_probe_head_shift: no name load from the tool in 0x%lx",
++            (unsigned long)yld_register_tool);
++    return 0;
++}
++
+ size_t np_compat_tool_stride(void) {
+     return (size_t)((int32_t)COMPAT_TOOL_STRIDE + g_tool_shift);
+ }
+@@ -526,9 +585,9 @@ void np_compat_register_crossover(void *compat_mgr) {
+     static const char from_oslist[] = "windows";
+     static const char to_oslist[]   = "macos";
+ 
+-    *(uint32_t *)(tool + COMPAT_TOOL_FLAGS_OFF)      = COMPAT_TOOL_FLAG_NO_APP;
+-    *(const char **)(tool + COMPAT_TOOL_NAME_OFF)    = name;
+-    *(const char **)(tool + COMPAT_TOOL_DISPLAY_OFF) = display;
++    *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF))      = COMPAT_TOOL_FLAG_NO_APP;
++    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF))    = name;
++    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = display;
+     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) =
+         np_compat_tool_dir();
+     *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) = 0;
+@@ -560,7 +619,7 @@ void *np_compat_registered_tool(void *compat_mgr) {
+ 
+     for (uint32_t i = 0; i < count; i++) {
+         uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
+-        const char *name = *(const char **)(entry + COMPAT_TOOL_NAME_OFF);
++        const char *name = *(const char **)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+         if (name && strcmp(name, TOOL_DIR_NAME) == 0)
+             return entry;
+     }
+diff --git a/dylib/feats/compat.h b/dylib/feats/compat.h
+index d49b131..2b38806 100644
+--- a/dylib/feats/compat.h
++++ b/dylib/feats/compat.h
+@@ -20,7 +20,8 @@
+ #define COMPAT_PLATFORM_WINDOWS  0x1
+ #define COMPAT_PLATFORM_MACOS    0x2
+ 
+-// Tool entry fields ahead of the insertion point. These never move.
++// Fields from HEAD_OFF up to install move by the probed head shift (Steam 1797451042+).
++#define COMPAT_TOOL_HEAD_OFF        0x24
+ #define COMPAT_TOOL_GATE_FLAGS_OFF  0x24
+ #define COMPAT_TOOL_GATE_HIDDEN     0x1
+ #define COMPAT_TOOL_PRIORITY_OFF    0x38
+@@ -37,6 +38,8 @@
+ // and corroborates the result at the far end.
+ int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate);
+ 
++int np_compat_probe_head_shift(uintptr_t yld_register_tool);
++
+ // Reads the enabled-flag offset from BIsCompatibilityToolEnabled. Returns 0
+ // when the flag cannot be located, leaving the baseline in place.
+ int np_compat_probe_enabled_off(uintptr_t bis_enabled);
+diff --git a/dylib/feats/compatsvc.c b/dylib/feats/compatsvc.c
+index 954ba18..4cb96e6 100644
+--- a/dylib/feats/compatsvc.c
++++ b/dylib/feats/compatsvc.c
+@@ -127,7 +127,7 @@ static void pb_tool(np_pb_t *w, uint32_t resp_field,
+ static int offered(const uint8_t *tool, uint32_t platforms, int bypass) {
+     uint32_t converts_from =
+         *(const uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_PLATFORM_OFF));
+-    uint32_t gate = *(const uint32_t *)(tool + COMPAT_TOOL_GATE_FLAGS_OFF);
++    uint32_t gate = *(const uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF));
+ 
+     if (!(platforms & converts_from)) return 0;
+     if ((gate & COMPAT_TOOL_GATE_HIDDEN) && !bypass) return 0;
+@@ -136,7 +136,7 @@ static int offered(const uint8_t *tool, uint32_t platforms, int bypass) {
+ 
+ static const char *tool_name(const void *tool) {
+     if (!tool) return NULL;
+-    return *(const char *const *)((const uint8_t *)tool + COMPAT_TOOL_NAME_OFF);
++    return *(const char *const *)((const uint8_t *)tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+ }
+ 
+ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+@@ -191,7 +191,7 @@ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+     int32_t best = 0;
+     for (uint32_t i = 0; i < count; i++) {
+         int32_t prio = *(const int32_t *)(array + (size_t)i * np_compat_tool_stride()
+-                                          + COMPAT_TOOL_PRIORITY_OFF);
++                                          + np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF));
+         if (prio > best) best = prio;
+     }
+ 
+@@ -206,9 +206,9 @@ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+         const char *name = tool_name(tool);
+         if (!name) continue;
+ 
+-        int32_t prio = *(const int32_t *)(tool + COMPAT_TOOL_PRIORITY_OFF);
++        int32_t prio = *(const int32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF));
+         pb_tool(&w, RESP_TOOLS, name,
+-                *(const char *const *)(tool + COMPAT_TOOL_DISPLAY_OFF),
++                *(const char *const *)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)),
+                 active && strcmp(active, name) == 0,
+                 best != 0 && prio != best && prio > 0);
+         if (!w.ok) {
+diff --git a/dylib/hooks/hooks.c b/dylib/hooks/hooks.c
+index af2df36..6dbf382 100644
+--- a/dylib/hooks/hooks.c
++++ b/dylib/hooks/hooks.c
+@@ -132,6 +132,7 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
+     np_compat_probe_tool_layout(
+         np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
+         np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate"));
++    np_compat_probe_head_shift(np_lookup_address(resolved, "CCompatManager::YldRegisterTool"));
+     np_compat_probe_enabled_off(
+         np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled"));
+ 
+-- 
+2.56.0
+
