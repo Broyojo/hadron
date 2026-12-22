@@ -324,6 +324,16 @@ if [ -z "$MESA_SHADER_CACHE_DIR" ]; then
     set -- "MESA_SHADER_CACHE_DIR=$PREFIX/shadercache" "$@"
 fi
 [ -z "$MESA_SHADER_CACHE_MAX_SIZE" ] && set -- "MESA_SHADER_CACHE_MAX_SIZE=8G" "$@"
+# FEX leaves out memory ordering for x86 code it translates while the thread runs with hardware TSO
+# (HADRON_HARDWARE_TSO=1), but its disk cache key does not say which mode a block was built for:
+# a run without hardware TSO would load such blocks and run x86 code without the ordering it relies
+# on, and a run with it would load ordered blocks and lose the speed (issue #270, docs/findings.md
+# #128). The two modes get a cache each. The path is the prefix's LOCALAPPDATA, which is under the
+# Windows user named by USER (wineboot), and lies outside FEX's own DiskCache folder, whose other
+# subfolders FEX deletes when it starts.
+if [ "${HADRON_HARDWARE_TSO:-}" = 1 ] && [ -z "${FEX_DISKCACHEPATH:-}" ]; then
+    set -- "FEX_DISKCACHEPATH=C:\\users\\$USER\\AppData\\Local\\fex-emu\\DiskCache-HardwareTSO\\" "$@"
+fi
 # A D3D12 game that waits for each frame to be shown before it starts the next (a swapchain with a
 # latency handle, at its default latency of 1) gets to run one frame ahead. Here a frame takes two
 # to four refresh cycles to be reported as shown, and the GPU, idle while the game waits and
