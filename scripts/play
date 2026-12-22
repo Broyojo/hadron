@@ -24,6 +24,8 @@
 # D3D12 runs through vkd3d-proton on KosmicKrisp (docs/findings.md #22); HADRON_D3D12=wine uses
 # Wine's own d3d12 instead, for comparisons.
 # OpenGL runs on Zink, Mesa's OpenGL on Vulkan, on KosmicKrisp.
+# HADRON_GPU_TRIPWIRE=1, for test runs: the game does not start while scripts/gpu-tripwire has
+# tripped or after a GPU restart in the last 10 minutes, and the first GPU restart stops it.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 [ $# -ge 2 ] || { echo "usage: $0 <appid> <game.exe> [args...]" >&2; exit 1; }
 appid="$1"; exe="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2
@@ -34,6 +36,9 @@ appid="$1"; exe="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2
 # Reject invalid watchdog settings before any prefix changes or Wine startup.
 if [ "${HADRON_WATCHDOG:-1}" != 0 ]; then
     "$ROOT/scripts/watchdog" --check || exit 1
+fi
+if [ "${HADRON_GPU_TRIPWIRE:-0}" = 1 ]; then
+    "$ROOT/scripts/gpu-tripwire" check || exit 1
 fi
 
 MAC_STEAM="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
@@ -149,6 +154,14 @@ if [ "${HADRON_WATCHDOG:-1}" != 0 ]; then
     echo "watchdog: memory log in $memlog" >&2
     # Steam keeps its outer session alive through launcher exits; a manual run uses this PID.
     nohup "$ROOT/scripts/watchdog" "$memlog" "${HADRON_SESSION_PID:-$$}" >/dev/null 2>&1 &
+fi
+# The GPU tripwire watches the same session. It stops the game's prefix, as Steam's Stop does: the
+# game has no process group of its own (from Steam it shares Steam's).
+if [ "${HADRON_GPU_TRIPWIRE:-0}" = 1 ]; then
+    gpulog="$HADRON_LOGS/$appid-$(date +%Y%m%d-%H%M%S).gpu.log"
+    echo "gpu-tripwire: log in $gpulog" >&2
+    nohup "$ROOT/scripts/gpu-tripwire" guard "${HADRON_SESSION_PID:-$$}" "$gpulog" \
+        --wineprefix "$PREFIX" --wineserver "$ROOT/dist/bin/wineserver" >/dev/null 2>&1 &
 fi
 if [ -n "$HADRON_LOG" ]; then
     log="$HADRON_LOGS/$appid-$(date +%Y%m%d-%H%M%S).log"

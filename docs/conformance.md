@@ -30,6 +30,23 @@ scripts/cts.sh gles3            # one suite; results in build/cts-results/<name>
 `results.csv` has one line per test, `failures.csv` everything that did not pass or skip, and each
 failing test leaves its log next to them.
 
+A list can hang the GPU, and a GPU that keeps restarting takes the whole Mac down: on 2026-12-14
+the memory model list restarted it 840 times in 13 minutes, until macOS panicked
+([findings](findings.md) #126). So every run is guarded by `scripts/gpu-tripwire`:
+
+- A run does not start while the tripwire has tripped, or after a GPU restart or hang in the last
+  10 minutes (`scripts/gpu-tripwire check` says which).
+- The first GPU restart or hang during a run stops it: deqp-runner and its test processes, and
+  with `vk-full` every list after it. The run exits with status 75, its `gpu-tripwire.log` says
+  what was seen, and the tripwire stays tripped until a person has read why and run
+  `scripts/gpu-tripwire clear` at a terminal. An agent never clears it.
+- The lists in `scripts/cts-skip.txt` hung the GPU and are left out (`vk-default/memory-model.txt`
+  for now). `--include-skipped` runs one anyway, to test its fix, with the owner of the Mac told
+  first.
+- The memory model list runs with one test process, whatever `--jobs` says.
+- Vulkan lists run without `MESA_DEBUG=silent`, which would hide the driver's reason for a lost
+  device.
+
 Rules that keep the results worth something:
 
 - The suite source is never edited. `scripts/build-cts.sh` refuses a modified checkout.
