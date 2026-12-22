@@ -3664,3 +3664,54 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## FEX's disk cache mixed code built with and without hardware TSO (fixed, #128, issue #270)
+
+With `HADRON_HARDWARE_TSO=1` a thread runs in Apple silicon's x86 memory ordering mode, and FEX
+then translates x86 loads and stores without the ordering it otherwise emulates
+(`TSOHandlerConfig` calls `SetHardwareTSOSupport(true)` once the Mach call succeeds). FEX's disk
+cache does not know this. `DiskCache::Init` computes the cache's key in the Context's constructor,
+from the host features and the serialized configuration, before the TSO handler is made, so both
+modes read and write the same `RWCacheDB_*` file in the prefix's
+`AppData/Local/fex-emu/DiskCache`. Reported in issue #270 with the code paths, at FEX's pin and
+on FEX main of 2026-12-13.
+
+That has two effects. A run with hardware TSO loads blocks a software run built, with their
+ordered accesses, and loses the speed: White Knuckle ran at about 30 fps so in the report, at 80
+with the cache off. And a run without hardware TSO loads blocks built for it, and runs x86 code
+with no ordering at all. `tests/win/mp-litmus.c` shows that one: a writer thread stores
+`data = i` then `flag = i`, a reader loads `flag` then `data`, and x86 never lets the reader see
+`data < flag`.
+Mac mini M4, macOS 27.2.1, a copy of the `test-0.4.2` runtime, x86-64 build, one fresh prefix:
+
+| Run, in order | Reorderings |
+|---|---|
+| `HADRON_HARDWARE_TSO=1`, empty cache | 0 of 10.3 M reads |
+| software TSO, the cache the run above wrote | **9.56 M of 36.8 M** |
+| `HADRON_HARDWARE_TSO=1` again | 0 of 10.1 M |
+| cache deleted; software TSO, twice | 0 of 19.3 M, 0 of 14.7 M |
+| `HADRON_HARDWARE_TSO=1` on that software cache | 0 of 17.6 M |
+| `FEX_DISKCACHE=0`, software and hardware TSO | 0 of 22.3 M, 0 of 10.3 M |
+
+`scripts/play` now gives hardware TSO a cache of its own: with `HADRON_HARDWARE_TSO=1` it sets
+FEX's `DISKCACHEPATH` to `C:\users\<USER>\AppData\Local\fex-emu\DiskCache-HardwareTSO\`, next to
+FEX's own `DiskCache`, which keeps its software-TSO code. It cannot be a folder inside
+`DiskCache`: `PruneStaleEntries` deletes every folder there that is not the current machine
+hash. Wine names the profile after `USER` (`set_home_dir`, then wineboot's shell folders), which
+is `steamuser` for every launch through `steam-run`. A `FEX_DISKCACHEPATH` the user sets is kept.
+The FEX side, putting the TSO mode into the key (`ProcessFeaturesHash` has spare bits), is FEX's to
+fix; it was not changed here.
+
+With the change, alternating the two modes three times on a fresh prefix, x86-64 and i386: 0
+reorderings in all 12 runs, and each mode's files are in its own folder. A run with
+`USER=steamuser` writes under `users/steamuser`.
+
+A prefix that already ran with `HADRON_HARDWARE_TSO=1` can still have unordered blocks in its
+`DiskCache`. Deleting `drive_c/users/steamuser/AppData/Local/fex-emu/DiskCache` is safe: it holds
+only translated code, rebuilt on the next start.
+
+Findings #11 made hardware TSO opt-in after Portal became "unplayably slow" with it, put down to
+TSO applying to native code such as the graphics drivers. That was measured the evening the disk
+cache was turned on (fc52eb2, 2522ab3, dd44555), so those runs likely loaded software-TSO blocks;
+the native-code explanation was not measured. It needs a new measurement now that the caches are
+apart.
