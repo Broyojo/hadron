@@ -3701,6 +3701,17 @@ One mechanism in the driver is certain and is fixed separately (branch `kk-atomi
 lock's spin limit bounds a lane, not a dispatch, so once the lock is stuck, every other lane of
 the dispatch and every dispatch queued after it spins to the limit too.
 
+The spin limit itself should come down, once 0080 is in. 2^25 tries took about 8 s on the
+memory model tests (0071), 15 ms per 2^16. With 0080 a stuck lock costs about one limit period
+per device instead of one per dispatch, so the limit is what one dispatch can cost, and it should
+stay well under a second. 0071 raised it from 2^22 (about 1 s) because, with six test processes
+on the GPU, a lane holding the lock was paused for longer than that and others gave up on a lock
+that was not stuck. Those pauses come from processes sharing the GPU; the memory model list now
+runs with one. Proposed: 2^20, about 250 ms, four times under a second and 32 times under today.
+A holder paused longer than that loses the device (a game sharing the GPU with another heavy
+one could see it), which is better than a GPU restart. Not changed yet: it wants a GPU test (one
+64-bit read-modify-write compute test, one job, under the tripwire), with the user's OK.
+
 What protects the Mac does not depend on the cause. Killing a test process does not free a GPU
 queue that is already hung (the exiting deqp-vk processes sat in kernel waits); what took the Mac
 down was 13 minutes of new submissions from new processes, and WindowServer survived the first ten.
