@@ -1,0 +1,82 @@
+From ac8423b3aa6f95b247815dce82bc802ac54238a4 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 11:37:37 -0500
+Subject: [PATCH] kk: Give up waiting for a 64-bit atomic lock once another
+ lane has
+
+The spin limit of the lock behind the emulated 64-bit atomics bounds one
+lane. When a lock is stuck, every other lane of the dispatch, and every
+dispatch queued after it, spins to the limit as well, although the first
+lane that gave up has already lost the device. A command buffer of fifty
+such dispatches can keep the GPU busy for minutes.
+
+A waiting lane now reads the timeout flag every 1024 tries and gives up
+once it is set. The flag is never cleared, so this only happens in work
+whose device is reported lost when it completes; without a timeout the
+lock behaves as before.
+
+Generated-by: LLM
+---
+ .../vulkan/kk_nir_lower_atomic64.c            | 27 +++++++++++++++++--
+ src/kosmickrisp/vulkan/kk_shader.h            |  3 +++
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_nir_lower_atomic64.c b/src/kosmickrisp/vulkan/kk_nir_lower_atomic64.c
+index 5406499fb67..a94b11574f3 100644
+--- a/src/kosmickrisp/vulkan/kk_nir_lower_atomic64.c
++++ b/src/kosmickrisp/vulkan/kk_nir_lower_atomic64.c
+@@ -224,12 +224,35 @@ locked(nir_builder *b, const struct target *t, nir_atomic_op op, nir_def *data,
+       {
+          nir_def *spun = nir_load_var(b, spins);
+          nir_def *enter = try_lock(b, lock);
+-         nir_def *timeout = nir_iand(b, nir_inot(b, enter),
++         nir_def *waiting = nir_inot(b, enter);
++         nir_def *timeout = nir_iand(b, waiting,
+                                      nir_uge_imm(b, spun, KK_ATOMIC64_SPIN_LIMIT));
++
++         /* The spin limit bounds one lane. Once any lane has given up, the
++          * device is lost (kk_queue.c) and every other wait, in this dispatch
++          * or in those queued after it, would spin to the limit for nothing.
++          * So every KK_ATOMIC64_ABANDON_CHECK tries a waiting lane reads the
++          * timeout flag, and gives up as well once it is set. The flag is
++          * never cleared, so a lane that gives up this way only ever does so
++          * in work whose device is reported lost when it completes.
++          */
++         nir_def *check = nir_iand(
++            b, waiting,
++            nir_ieq_imm(b, nir_iand_imm(b, spun, KK_ATOMIC64_ABANDON_CHECK - 1u),
++                        KK_ATOMIC64_ABANDON_CHECK - 1u));
++         /* Made before the if: a phi must come first in its block. */
++         nir_def *not_flagged = nir_imm_false(b);
++         nir_push_if(b, check);
++         nir_def *flagged =
++            nir_ine_imm(b, load_locked_flag(b, KK_ATOMIC64_TIMEOUT), 0);
++         nir_pop_if(b, NULL);
++         nir_def *abandon = nir_if_phi(b, flagged, not_flagged);
++
+          nir_store_var(b, spins, nir_iadd_imm(b, spun, 1), 1);
+          nir_store_var(b, state,
+                        nir_bcsel(b, enter, nir_imm_int(b, 1),
+-                                 nir_bcsel(b, timeout, nir_imm_int(b, 2),
++                                 nir_bcsel(b, nir_ior(b, timeout, abandon),
++                                           nir_imm_int(b, 2),
+                                            nir_imm_int(b, 0))),
+                        1);
+          nir_push_if(b, timeout);
+diff --git a/src/kosmickrisp/vulkan/kk_shader.h b/src/kosmickrisp/vulkan/kk_shader.h
+index a355f797b3a..bc26b3a41a9 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.h
++++ b/src/kosmickrisp/vulkan/kk_shader.h
+@@ -274,6 +274,9 @@ bool kk_nir_lower_compute_lod_queries(nir_shader *nir);
+ #define KK_ATOMIC64_LOCK_COUNT  4096u
+ #define KK_ATOMIC64_LOCK_OFFSET 64u
+ #define KK_ATOMIC64_SPIN_LIMIT  (1u << 25)
++/* How often, in tries, a lane waiting for a lock checks whether another gave
++ * up; a power of two */
++#define KK_ATOMIC64_ABANDON_CHECK 1024u
+ #define KK_ATOMIC64_ARENA_SIZE  \
+    (KK_ATOMIC64_LOCK_OFFSET + 4u * KK_ATOMIC64_LOCK_COUNT)
+ 
+-- 
+2.54.0 (Apple Git-157)
+

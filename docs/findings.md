@@ -5778,7 +5778,7 @@ At the menu after a normal start (`PreloadShaders 2`, 345 programs) the queue ha
 memory stayed with the process: 1.1 GB live, 1.8 GB free and 62% fragmented in malloc's small
 regions, which macOS's allocator does not give back.
 
-**Fix (Mesa 0080).** Zink counts the shaders queued for or running `zink_shader_init()`; once there
+**Fix (Mesa 0100 in the 0.4.2 queue; 0080 on its own branch).** Zink counts the shaders queued for or running `zink_shader_init()`; once there
 are as many as the queue has threads, the thread creating the next shader initializes it itself,
 as `ZINK_DEBUG=nobgc` does for all of them. The waiting NIR is then bounded by the queue's thread
 count, and the work spreads over the application's threads as well.
@@ -5854,8 +5854,8 @@ One mechanism in the driver is certain and is fixed separately (branch `kk-atomi
 lock's spin limit bounds a lane, not a dispatch, so once the lock is stuck, every other lane of
 the dispatch and every dispatch queued after it spins to the limit too.
 
-The spin limit itself should come down, once 0080 is in. 2^25 tries took about 8 s on the
-memory model tests (0071), 15 ms per 2^16. With 0080 a stuck lock costs about one limit period
+The spin limit itself should come down, once Mesa 0101 (0080 on its own branch) is in. 2^25 tries took about 8 s on the
+memory model tests (0071), 15 ms per 2^16. With 0101 a stuck lock costs about one limit period
 per device instead of one per dispatch, so the limit is what one dispatch can cost, and it should
 stay well under a second. 0071 raised it from 2^22 (about 1 s) because, with six test processes
 on the GPU, a lane holding the lock was paused for longer than that and others gave up on a lock
