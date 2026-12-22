@@ -55,6 +55,29 @@ fi
 
 . "$ROOT/scripts/paths.sh"
 PREFIX="${WINEPREFIX:-$HADRON_PREFIX}"
+# A prefix that does not exist yet is made now, before Hadron's DLLs go into it below. Left to the
+# program's own start, Wine made it only after those steps had found no system directories, and
+# the first run got Wine's own d3d9, on wined3d, and Wine's d3d12 (docs/findings.md #127).
+# scripts/steam-run makes a game's prefix itself before it gets here. One launch at a time makes
+# it: a second waits on the lock, then finds it made.
+if [ ! -f "$PREFIX/system.reg" ]; then
+    mkdir -p "$PREFIX" || exit 1
+    exec 9>"$PREFIX/.hadron-play-lock"
+    lockf -s -t 600 9 || { echo "another launch has been making $PREFIX for ten minutes" >&2; exit 1; }
+    if [ ! -f "$PREFIX/system.reg" ]; then
+        echo "creating prefix $PREFIX" >&2
+        # mshtml off, as below: otherwise wineboot waits on the Gecko install dialog.
+        if ! env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+                TMPDIR="${TMPDIR:-/tmp}" WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml=" \
+                DYLD_FALLBACK_LIBRARY_PATH="$HADRON_LIBPATH" \
+                sh -c '"$1/dist/bin/wine" wineboot --init && "$1/dist/bin/wineserver" -w' sh "$ROOT" >&2 9>&- ||
+           [ ! -f "$PREFIX/system.reg" ]; then
+            echo "creating the prefix $PREFIX failed" >&2
+            exit 1
+        fi
+    fi
+    exec 9>&-
+fi
 # The program's Windows path: a program installed in the prefix is on C:, as its installer saw it.
 drive_c="$(/bin/realpath "$PREFIX" 2>/dev/null)/drive_c/"
 case "$exe" in
