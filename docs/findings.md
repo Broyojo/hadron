@@ -3664,3 +3664,31 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## A program's first run in a new prefix got Wine's d3d9, on wined3d (fixed, #127)
+
+`scripts/play` started with a `WINEPREFIX` that did not exist yet ran the program's first
+Direct3D 9 on Wine's own d3d9, over wined3d, and every later run on mtld3d. mtld3d's `d3d9.dll` is
+a native DLL that `play` copies into the prefix's `system32` and `syswow64` on every launch, but
+only when `syswow64` exists. With no prefix there was nothing to copy into: Wine made the prefix
+when the program started, after that step, and with the `d3d9=n,b` override it found only its own
+builtin. The same check skipped DXVK's DXGI (`dxgi_dxvk.dll`), so that run would also have used
+Wine's d3d12 in place of vkd3d-proton. DXMT (d3d11, d3d10core, dxgi) was right from the first run:
+its DLLs are builtins in the runtime, which Wine's prefix creation copies like its own, and
+`winemetal.dll` with them.
+
+Steam games and Hadron.app's programs were not affected: `scripts/steam-run` makes a prefix itself
+(`wineboot --init`, then `scripts/mtld3d-prefix enable`) before it runs `play`, as Proton's
+`setup_prefix` makes and fills a prefix before the game starts. Only `play` run by hand or by a
+test with a new prefix was. Now `play` makes a missing prefix the same way first (`wineboot
+--init`, with mshtml off, and `wineserver -w`), under a lock in the prefix so that two first
+launches make it once, and puts the DLLs in afterwards.
+
+`tests/win/d3d-modules.c` loads `d3d9.dll`, `d3d11.dll`, `d3d10core.dll` and `dxgi.dll` and says,
+for each, whether it is a Wine builtin, and whether `mtld3d.dll`, `winemetal.dll` and `wined3d.dll`
+came with them; no device, no window. `tests/mac/test-prefix-first-run.sh` runs it, 64- and 32-bit,
+in new prefixes: first run, second run, and two first runs at once. On the mini, with the
+0.4.2 test runtime (`test-0.4.2-np-race`): its own `play` failed the four first runs (`d3d9.dll`
+builtin, `wined3d.dll` loaded, no `mtld3d.dll`) and passed the second runs; the same runtime with
+this change, and this branch's scripts on that runtime's `dist`, passed all six. A first launch
+through `steam-run` (`HADRON_PROGRAM=1`, a new compat folder) had mtld3d before and after.
