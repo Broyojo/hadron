@@ -1,0 +1,295 @@
+From ece878de5d30f22922003ed5608b261ec08a1f55 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 12:27:34 -0500
+Subject: [PATCH 13/14] compat: Answer the manager's enabled query, and force
+ only the manager
+
+Post-logon Steam reads the compat flag through the first virtual of
+CCompatManager, a bare load of the flag, once, and skips the compat pass
+when it reads 0. Replace that slot with a function that forces the flag
+on and answers 1, so that no read can see the flag before it is forced.
+The slot is replaced only when it is the expected LDRB of the probed
+flag offset and RET, and only when every layout probe passed: with a
+failed probe (0011) Steam Play stays off and the flag is not touched.
+
+On Steam 1797451042 the CCompatManager::Init signature resolves to a
+method of another object (the log shows "called on something other than
+the manager"); forcing the flag there wrote a byte into that object.
+Force it in that hook only when self carries the manager's vtable.
+
+Give the unit test room for the walk up to the tool cap, which read past
+its array into whatever the linker placed next.
+
+Backported from NotProton commit a3b107b ("Fixes a theoretical install
+button race on Steam Client beta", by NotProtonNot), with the guard for
+other objects from f130005. f130005 also moves the getter from a vtable
+write to a code redirect, for systems with AMFI validation disabled,
+through code this queue does not carry; the vtable write is kept here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/feats/compat.c      | 82 +++++++++++++++++++++++++++++++++++++++
+ dylib/feats/compat.h      |  7 ++++
+ dylib/hooks/hook_compat.c |  8 +++-
+ dylib/hooks/hooks.c       |  4 ++
+ dylib/tests/compatcheck.c | 62 ++++++++++++++++++++++++++++-
+ 5 files changed, 161 insertions(+), 2 deletions(-)
+
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index 779f80c..1a76be6 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -2,12 +2,15 @@
+ #include "compat.h"
+ #include "../util/log.h"
+ #include "../util/file.h"
++#include "../resolver/anchor.h"
++#include "../core/macho.h"
+ 
+ #include <mach/mach.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -442,6 +445,85 @@ void np_compat_force_enable(void *compat_mgr) {
+                off);
+ }
+ 
++#define MANAGER_TYPE "14CCompatManager"
++static uintptr_t g_manager_vptr;
++
++bool np_compat_is_manager(const void *obj) {
++    return obj && g_manager_vptr && *(const uintptr_t *)obj == g_manager_vptr;
++}
++
++static uint64_t enabled_getter(void *compat_mgr) {
++    // Only the manager's own vtable leads here, but an object that is not the manager
++    // gets its own byte and is not written.
++    if (!np_compat_is_manager(compat_mgr))
++        return ((const uint8_t *)compat_mgr)[np_compat_enabled_off()];
++    static const char once = 0;
++    if (np_log_first_hit(&once, 0))
++        NP_LOG("np_compat_bind_manager: first enabled query, the flag was %u",
++               ((const uint8_t *)compat_mgr)[np_compat_enabled_off()]);
++    np_compat_force_enable(compat_mgr);
++    return 1;
++}
++
++// LDRB W0,[X0,#flag] then RET.
++static int is_enabled_getter(uintptr_t fn) {
++    const uint32_t *w = (const uint32_t *)fn;
++    return w[0] == (0x39400000u | (np_compat_enabled_off() << 10)) && w[1] == 0xD65F03C0u;
++}
++
++static int write_slot(uintptr_t *slot, uintptr_t value) {
++    vm_address_t addr = (vm_address_t)slot;
++    vm_size_t size = 0;
++    vm_region_basic_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    mach_port_t object = MACH_PORT_NULL;
++    if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64,
++                     (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS)
++        return 0;
++    size_t page_size = (size_t)getpagesize();
++    void *page = (void *)((uintptr_t)slot & ~(uintptr_t)(page_size - 1));
++    if (mprotect(page, page_size, PROT_READ | PROT_WRITE) != 0)
++        return 0;
++    *slot = value;
++    if (!(info.protection & VM_PROT_WRITE))
++        mprotect(page, page_size, PROT_READ);
++    return 1;
++}
++
++int np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
++                           uintptr_t bis_enabled) {
++    uintptr_t text = 0;
++    size_t text_sz = 0;
++    if (!mh || !bis_enabled ||
++        np_get_section_containing(mh, slide, bis_enabled, &text, &text_sz) != 0)
++        return 0;
++    uintptr_t vptr = np_rtti_vptr(mh, slide, text, text_sz, MANAGER_TYPE);
++    if (!vptr) {
++        NP_WARN("np_compat_bind_manager: no %s vtable", MANAGER_TYPE);
++        return 0;
++    }
++    g_manager_vptr = vptr;
++
++    // Post-logon calls slot 0 once and skips the compat pass on a 0.
++    uintptr_t *slot = (uintptr_t *)vptr;
++    uintptr_t fn = *slot;
++    if (fn < text || text_sz < 2 * sizeof(uint32_t) ||
++        fn - text > text_sz - 2 * sizeof(uint32_t) || !is_enabled_getter(fn)) {
++        NP_WARN("np_compat_bind_manager: the first virtual at 0x%lx does not read the "
++                "enabled flag at 0x%x, leaving it alone", (unsigned long)fn,
++                np_compat_enabled_off());
++        return 0;
++    }
++    if (!write_slot(slot, (uintptr_t)enabled_getter)) {
++        NP_WARN("np_compat_bind_manager: the vtable at 0x%lx cannot be written",
++                (unsigned long)vptr);
++        return 0;
++    }
++    NP_LOG("np_compat_bind_manager: enabled query answered here from now on "
++           "(vtable 0x%lx, flag 0x%x)", (unsigned long)vptr, np_compat_enabled_off());
++    return 1;
++}
++
+ typedef uint32_t (*fn_GetValidPlatforms)(void *compat_mgr, uint32_t appid);
+ static fn_GetValidPlatforms g_get_valid_platforms;
+ 
+diff --git a/dylib/feats/compat.h b/dylib/feats/compat.h
+index fb3fcc1..87c296e 100644
+--- a/dylib/feats/compat.h
++++ b/dylib/feats/compat.h
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <mach-o/loader.h>
+ 
+ // Manager tool array: base pointer at TOOL_ARRAY_OFF, count at TOOL_COUNT_OFF,
+ // fixed per-entry stride from np_compat_tool_stride.
+@@ -72,6 +73,12 @@ void np_compat_export_tools_path(void);
+ int  np_compat_ensure_tool_manifest(void);
+ void np_compat_force_enable(void *compat_mgr);
+ 
++// Swaps vtable slot 0 (the enabled getter) so Steam can't read the flag while it's still 0.
++// Call only once the enabled flag's offset has probed: the getter is recognised by it.
++int  np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
++                            uintptr_t bis_enabled);
++bool np_compat_is_manager(const void *obj);
++
+ // Platform bitmask for an app. Reports 0 when the function was not resolved,
+ // which reads as "cannot say" rather than as every platform at once.
+ void     np_compat_set_valid_platforms_fn(uintptr_t get_valid_platforms);
+diff --git a/dylib/hooks/hook_compat.c b/dylib/hooks/hook_compat.c
+index 1dcfa3e..a8c8715 100644
+--- a/dylib/hooks/hook_compat.c
++++ b/dylib/hooks/hook_compat.c
+@@ -22,7 +22,13 @@ static void *hook_CCompatManager_Init(void *self, void *arg1) {
+     }
+     void *ret = orig(self, arg1);
+ 
+-    np_compat_force_enable(self);
++    // Some builds resolve this to a CLoadLocalToolListJob method. self is the job there.
++    static const char once = 0;
++    if (np_log_first_hit(&once, 0))
++        NP_LOG("hook_CCompatManager_Init: called on %s", np_compat_is_manager(self)
++               ? "the manager" : "something other than the manager, flag left alone");
++    if (np_compat_is_manager(self))
++        np_compat_force_enable(self);
+ 
+     return ret;
+ }
+diff --git a/dylib/hooks/hooks.c b/dylib/hooks/hooks.c
+index 9c28eae..60f88c1 100644
+--- a/dylib/hooks/hooks.c
++++ b/dylib/hooks/hooks.c
+@@ -167,6 +167,10 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
+                "webui hooks are not installed and Steam runs without them",
+                np_steam_build(), failed);
+     } else {
++        // Only once the enabled flag has probed: the getter is recognised by reading it, and
++        // with a failed probe Steam Play stays off, so the flag must not be forced on.
++        np_compat_bind_manager(mh, slide,
++            np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled"));
+         landed = install_groups(np_groups, sizeof(np_groups) / sizeof(np_groups[0]),
+                                 resolved, &total);
+     }
+diff --git a/dylib/tests/compatcheck.c b/dylib/tests/compatcheck.c
+index 0db5bf4..c307bd4 100644
+--- a/dylib/tests/compatcheck.c
++++ b/dylib/tests/compatcheck.c
+@@ -18,6 +18,24 @@ const char *np_home_dir(void) {
+     return "/nonexistent";
+ }
+ 
++static uintptr_t stub_text, stub_vptr;
++static size_t    stub_text_size;
++
++int np_get_section_containing(const struct mach_header_64 *mh, intptr_t slide,
++                              uintptr_t addr, uintptr_t *out_base, size_t *out_size) {
++    (void)mh; (void)slide; (void)addr;
++    if (!stub_text) return -1;
++    *out_base = stub_text;
++    *out_size = stub_text_size;
++    return 0;
++}
++
++uintptr_t np_rtti_vptr(const struct mach_header_64 *mh, intptr_t slide,
++                       uintptr_t text_base, size_t text_size, const char *type_name) {
++    (void)mh; (void)slide; (void)text_base; (void)text_size; (void)type_name;
++    return stub_vptr;
++}
++
+ static int failures;
+ 
+ static void check(int ok, const char *what) {
+@@ -223,9 +241,50 @@ static void enabled_cases(void) {
+     check(np_compat_probe_enabled_off(0) == 0, "no function is refused");
+ }
+ 
++static void getter_cases(void) {
++    static uintptr_t vtable[2];
++    static uint8_t mgr[0x1000];
++    static uint8_t other[0x1000];
++    struct mach_header_64 mh = {0};
++    g_enabled_off = 0x7C0;
++    stub_text = (uintptr_t)code;
++    stub_text_size = sizeof code;
++    stub_vptr = (uintptr_t)vtable;
++
++    for (int i = 0; i < CODE_WORDS; i++) code[i] = NOP;
++    code[0] = ldrb(0, 0x7C8, 0);
++    code[1] = 0xD65F03C0u;
++    vtable[0] = (uintptr_t)code;
++    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 0 && vtable[0] == (uintptr_t)code,
++          "a first virtual reading some other byte is left alone");
++
++    vtable[0] = (uintptr_t)code + sizeof code;
++    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 0,
++          "a first virtual outside the code is left alone");
++
++    code[0] = ldrb(0, 0x7C0, 0);
++    vtable[0] = (uintptr_t)code;
++    check(np_compat_bind_manager(&mh, 0, (uintptr_t)code) == 1 && vtable[0] != (uintptr_t)code,
++          "the bare flag read is replaced");
++    memcpy(mgr, &stub_vptr, sizeof stub_vptr);
++    check(np_compat_is_manager(mgr) && !np_compat_is_manager(code),
++          "only an object with the manager's vtable counts as the manager");
++    check(((uint64_t (*)(void *))vtable[0])(mgr) == 1 && mgr[0x7C0] == 1,
++          "the replacement says yes and sets the flag");
++    other[0x7C0] = 0;
++    check(((uint64_t (*)(void *))vtable[0])(other) == 0 && other[0x7C0] == 0,
++          "another object reaching the replacement reads its own byte and is not written");
++
++    stub_text = stub_vptr = 0;
++    g_manager_vptr = 0;
++    g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
++}
++
+ // A manager holding `count` entries, the one at `named_slot` carrying the tool name.
+ static uint8_t manager[0x400];
+-static uint8_t entries[8 * (COMPAT_TOOL_STRIDE + 64)];
++// Room for a walk up to the cap: "a count at the cap is still walked" reads that many
++// entries, and past a shorter array it read whatever the linker put next.
++static uint8_t entries[COMPAT_MANAGER_TOOLS_MAX * (COMPAT_TOOL_STRIDE + 64)];
+ 
+ static void *build_manager(uint32_t count, int named_slot) {
+     memset(manager, 0, sizeof manager);
+@@ -349,6 +408,7 @@ int main(void) {
+     head_shift_cases();
+     unreadable_name_cases();
+     enabled_cases();
++    getter_cases();
+     manager_cases();
+     installed_fn_cases();
+ 
+-- 
+2.54.0 (Apple Git-157)
+

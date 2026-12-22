@@ -4899,6 +4899,60 @@ are upstream's instruction words from 1795048523 in `dylib/tests/compatcheck.c`;
 was run. `core/loader.c` still deletes Steam's `.crash` marker at every start (NotProton has done so
 since its first release, so that a leftover marker does not make Steam reinstall itself and drop
 the inserted library); it also hides a crash loop from Steam's own recovery.
+
+**Steam 1797451042, now Valve's stable client.** coodos reported the first crash on this build and
+tested the head-shift fix on it (PR #280). With 0010 and 0011 the probes pass there (tail +16, head
++8, enabled flag at 0x810) and all 8 hooks install, but two problems remained.
+
+The first was a startup race. The loader thread polls for `steamclient.dylib` and spends about a
+second resolving signatures. In that second this client loads its app manifests and runs its first
+compat pass, so it saw Steam Play off. `content_log.txt` shows `Loaded 15 apps` at 11:46:07 and
+`hooks: 8/8 installed` at 11:46:08. It then removed the Windows depots from the configuration of
+every installed Windows game: Subnautica, FNaF, Geometry Dash, Undertale, Mandagon, Among Us,
+Half-Life and Portal (`config changed : removed depots`). It marked them Update Required with
+delayed updates, and the Steamworks Shared commit deleted 171 files. Among Us then failed with
+AppError_29 "Invalid platform". This happened on both starts of 1797451042 and never on 1794536281,
+where the hooks happened to finish first.
+
+The flag had a second, separate problem on this client. Its `CCompatManager::Init` signature
+resolves to a method of another object. The log now says `hook_CCompatManager_Init: called on
+something other than the manager`, so `np_compat_force_enable` had been writing a byte at 0x810 of
+that object.
+
+Patch 0012 installs the steamclient hooks from a dlopen hook as the library is returned, before the
+client calls into it. It is upstream's loader change from `cfad0ba`, which 0010 had left out. Patch
+0013 ports upstream's `a3b107b` with the guard from `f130005`. Post-logon, Steam reads the flag once
+through the manager's first virtual (`LDRB w0,[x0,#flag]; RET`) and skips the compat pass on a 0.
+That vtable slot now forces the flag and answers 1. It is replaced only when it is that exact
+getter, at the probed offset, and only when all of 0011's probes passed. With a failed probe Steam
+Play stays off and the flag is never forced, which is the point of 0011. The Init hook forces the
+flag only on an object that carries the manager's vtable.
+
+Upstream's `f130005` also switched the getter from a vtable write to a code redirect through its
+new `island.c`, for users with AMFI validation disabled. That part was not ported.
+
+Tested on the mini with Steam 1797451042 over three starts. Each start logged `installing the
+steamclient.dylib hooks from dlopen` and then `first enabled query, the flag was 1`, and no start
+logged a `removed depots` line. On the first start Steam undid the earlier damage: Portal dropped
+the Mac depot 403 that the bad start had added (48 files). The other seven games' delayed updates,
+started from the Downloads page, each committed `0 updated, 0 deleted` against their Windows
+depots, since the files had never been removed. Steamworks Shared downloaded 161 MB and committed
+171 files. Among Us reached its menu on two starts, and Portal reached its menu.
+
+The second problem was the per-game compatibility page. This client builds it with template
+literals and calls helpers by name (`gt()`, ``A(`#…`)``), so the selecttool gates 0, 1, 2 and 5
+matched nothing and the page stayed unpatched. Patch 0014 adds the page as a third shape, selected
+by the backtick form of the probe. Its anchors follow upstream's `g_gates_selecttool_ui`, checked
+against the client's chunks (`chunk~5ad53110ba.js`). The graphics options need Steam's dialog
+section, checkbox and dropdown, which now come from a shared chunk (`chunk~1fa4b8f2ff.js`) under
+names that change with each build. Three fixes register them as `globalThis.MSCXUI` where that chunk
+defines them, as upstream does. On the mini a game's Properties showed Compatibility, with the tool
+picker offering Default and Hadron, and the Graphics panel under it.
+
+Upstream's newer signature database (1790904859.json) is not needed: the pinned 1789086785.json
+resolves 15/15 on 1797451042. Upstream's `b47693e` fixes a 1797451042 change in its multiple
+controller input fix, which this queue does not carry.
+
 ## vkd3d-proton named the copy stage after vkCmdUpdateBuffer; with precise barriers its query shader hung the GPU (fixed, #109)
 
 After the Mesa update of #103, a full run of vkd3d-proton's suite (585 tests, stress tests left out)

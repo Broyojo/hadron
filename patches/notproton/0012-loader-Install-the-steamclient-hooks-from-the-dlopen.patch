@@ -1,0 +1,171 @@
+From 8fd31a3765a8b1b49f32d9eac5b47207240e564c Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 12:27:34 -0500
+Subject: [PATCH 12/14] loader: Install the steamclient hooks from the dlopen
+ that loads it
+
+The loader thread polls for steamclient.dylib and resolves the
+signatures once it appears, which takes about a second. Steam
+1797451042 loads its app manifests in that second: it read Steam Play
+as off, removed the Windows depots from the configuration of every
+installed Windows game, marked them Update Required, and emptied
+Steamworks Shared. Among Us then failed with "Invalid platform".
+
+Hook dlopen and install the steamclient hooks when it returns the
+library, before the client calls into it. The loader thread still
+installs them if dlopen could not be hooked; a lock makes whichever
+comes first do it once, and the other wait until it is done.
+
+Backported from NotProton commit cfad0ba ("Support for Steam Beta
+Client 1795048523", by NotProtonNot), the loader part only, on top of
+0011, which keeps its build logging and its refusal to install on a
+failed probe.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/core/loader.c | 94 ++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 76 insertions(+), 18 deletions(-)
+
+diff --git a/dylib/core/loader.c b/dylib/core/loader.c
+index 3c8d7f6..69048cb 100644
+--- a/dylib/core/loader.c
++++ b/dylib/core/loader.c
+@@ -140,28 +140,16 @@ static void install_steamui(np_sigdb_t *sigdb) {
+     np_free_resolution(&resolved);
+ }
+ 
+-static void *install_thread(void *unused) {
+-    (void)unused;
+-
+-    NP_LOG("install_thread: waiting for %s", STEAMCLIENT_DYLIB);
+-
+-    const struct mach_header_64 *mh = NULL;
+-    intptr_t slide = 0;
+-
+-    if (np_await_image(STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS, &mh, &slide,
+-                             NULL, 0) != 0) {
+-        // The Steam bootstraper does this
+-        NP_LOG("install_thread: %s absent after %d ms, hooks will install in the "
+-               "relaunched client", STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS);
+-        return NULL;
+-    }
++static pthread_mutex_t g_client_lock = PTHREAD_MUTEX_INITIALIZER;
++static int g_client_done;
+ 
++static void install_steamclient_locked(const struct mach_header_64 *mh, intptr_t slide) {
+     uintptr_t text_base = 0;
+     size_t text_size = 0;
+ 
+     if (np_find_segment(mh, slide, "__TEXT", &text_base, &text_size) != 0) {
+         NP_ERR("install_thread: no __TEXT segment in %s", STEAMCLIENT_DYLIB);
+-        return NULL;
++        return;
+     }
+ 
+     NP_LOG("install_thread: %s __TEXT @ 0x%lx (%zu bytes) slide=0x%lx",
+@@ -189,7 +177,7 @@ static void *install_thread(void *unused) {
+ 
+     if (np_load_profile(sig_path, &sigdb) != 0) {
+         NP_ERR("install_thread: cannot load signature database from %s", sig_path);
+-        return NULL;
++        return;
+     }
+ 
+     np_resolve_result_t resolved = {0};
+@@ -206,7 +194,7 @@ static void *install_thread(void *unused) {
+                resolved_count, required, build);
+         np_free_resolution(&resolved);
+         np_free_profile(&sigdb);
+-        return NULL;
++        return;
+     }
+ 
+     // Registers compatibility tool.
+@@ -225,6 +213,75 @@ static void *install_thread(void *unused) {
+ 
+     np_free_resolution(&resolved);
+ 
++    np_free_profile(&sigdb);
++}
++
++// Once, from whichever of the dlopen hook and the loader thread gets here first; the
++// other waits on the lock until the hooks are in.
++static void install_steamclient(const struct mach_header_64 *mh, intptr_t slide,
++                                const char *from) {
++    pthread_mutex_lock(&g_client_lock);
++    if (!g_client_done) {
++        g_client_done = 1;
++        NP_LOG("install_thread: installing the %s hooks from %s", STEAMCLIENT_DYLIB, from);
++        install_steamclient_locked(mh, slide);
++    }
++    pthread_mutex_unlock(&g_client_lock);
++}
++
++// The loader thread finds steamclient.dylib by polling, and the client can read its app
++// manifests and run its first compat pass before that thread has the hooks in: Steam
++// 1797451042 did, saw Steam Play off, and dropped the Windows depots of installed games.
++// Installing from the dlopen that loads the library puts the hooks in before the client
++// calls into it.
++extern int DobbyHook(void *address, void *replace_call, void **origin_call);
++extern void *DobbySymbolResolver(const char *image_name, const char *symbol_name);
++
++static void *(*orig_dlopen)(const char *path, int mode);
++
++static void *hook_dlopen(const char *path, int mode) {
++    void *handle = orig_dlopen(path, mode);
++    if (handle && path && strstr(path, STEAMCLIENT_DYLIB)) {
++        const struct mach_header_64 *mh = NULL;
++        intptr_t slide = 0;
++        if (np_await_image(STEAMCLIENT_DYLIB, 1, &mh, &slide, NULL, 0) == 0)
++            install_steamclient(mh, slide, "dlopen");
++    }
++    return handle;
++}
++
++static void install_dlopen_hook(void) {
++    void *addr = DobbySymbolResolver("libdyld.dylib", "dlopen");
++    if (!addr)
++        addr = DobbySymbolResolver(NULL, "dlopen");
++    if (!addr || DobbyHook(addr, (void *)hook_dlopen, (void **)&orig_dlopen) != 0)
++        NP_WARN("np_init: dlopen not hooked, steamclient hooks install from the loader thread");
++}
++
++static void *install_thread(void *unused) {
++    (void)unused;
++
++    NP_LOG("install_thread: waiting for %s", STEAMCLIENT_DYLIB);
++
++    const struct mach_header_64 *mh = NULL;
++    intptr_t slide = 0;
++
++    if (np_await_image(STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS, &mh, &slide,
++                             NULL, 0) != 0) {
++        // The Steam bootstraper does this
++        NP_LOG("install_thread: %s absent after %d ms, hooks will install in the "
++               "relaunched client", STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS);
++        return NULL;
++    }
++
++    install_steamclient(mh, slide, "the loader thread");
++
++    np_sigdb_t sigdb = {0};
++    char sig_path[512];
++    sigdb_path_for(sig_path, sizeof(sig_path));
++    if (np_load_profile(sig_path, &sigdb) != 0)
++        return NULL;
++
+     install_steamui(&sigdb);
+ 
+     np_free_profile(&sigdb);
+@@ -274,6 +331,7 @@ static void np_init(void) {
+     np_hooks_spawn_install();
+     np_shortcut_icons_start();
+ 
++    install_dlopen_hook();
+     if (pthread_create(&g_install, NULL, install_thread, NULL) == 0)
+         g_install_started = 1;
+     else
+-- 
+2.54.0 (Apple Git-157)
+
