@@ -1,4 +1,4 @@
-From 582acfef1acf6ca1fc75c586c825af4cf1b833dd Mon Sep 17 00:00:00 2001
+From e3a872aea661d28c05fefc48bb31a926930eea2d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Tue, 8 Dec 2026 20:18:02 -0500
 Subject: [PATCH] kk: Access 2D and cube images as arrays to match any view
@@ -24,12 +24,39 @@ asked for. The image size query on a 1D image now uses the 2D type its
 handle already has, and a plain cube storage image's size query uses the
 2D array type of its view.
 
+Atomics through a 2D array view of a linear texture land on other
+texels than the coordinates name (loads and stores do not), so linear
+images no longer report storage image atomics, which Vulkan requires for
+optimal tiling only. The 54 image atomic tests on linear 2D images that
+failed with this change are not supported now.
+
 Generated-by: LLM
 ---
+ src/kosmickrisp/vulkan/kk_image.c             |   9 +-
  src/kosmickrisp/vulkan/kk_image_view.c        |  11 ++
  .../vulkan/kk_nir_lower_textures.c            | 169 +++++++++++++++++-
- 2 files changed, 174 insertions(+), 6 deletions(-)
+ 3 files changed, 182 insertions(+), 7 deletions(-)
 
+diff --git a/src/kosmickrisp/vulkan/kk_image.c b/src/kosmickrisp/vulkan/kk_image.c
+index e5ee7dc1c05..0c14b92d63f 100644
+--- a/src/kosmickrisp/vulkan/kk_image.c
++++ b/src/kosmickrisp/vulkan/kk_image.c
+@@ -137,7 +137,14 @@ kk_get_image_plane_format_features(struct kk_physical_device *pdev,
+       features |= VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
+    }
+ 
+-   if (va_format->atomic)
++   /* Shaders reach every 2D image through an array view (see
++    * kk_nir_lower_textures). Through a 2D array view of a linear texture,
++    * one made from a buffer, Metal puts texture atomics on other texels than
++    * the coordinates name, while loads and stores land where they should.
++    * Linear images therefore report no storage atomics; Vulkan requires them
++    * for optimal tiling only.
++    */
++   if (va_format->atomic && tiling != VK_IMAGE_TILING_LINEAR)
+       features |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT;
+ 
+    if (features != 0) {
 diff --git a/src/kosmickrisp/vulkan/kk_image_view.c b/src/kosmickrisp/vulkan/kk_image_view.c
 index 61b1c81604a..6dac661a06f 100644
 --- a/src/kosmickrisp/vulkan/kk_image_view.c

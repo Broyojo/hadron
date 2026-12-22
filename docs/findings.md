@@ -4273,3 +4273,23 @@ of a linear 2D texture reads and writes correctly under API and GPU validation, 
 texture cannot itself be created as an array. With it the test passes, and Subnautica 2's menu
 on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
 the layer coordinate each access now carries; it has not been measured.
+
+**Atomics on linear images (found in the 0.4.2 conformance run).** The full run of 2026-12-14
+had 54 new failures, every one a `dEQP-VK.image.atomic_operations.*.2d.*.r32{ui,i}_end_result_linear`
+case ("Comparison failed"): image atomics on a 2D image with linear tiling. `inc` and `dec` passed
+there, which only count how many atomics reached a texel. `tests/mac/metal-linear-array-atomics.m`
+shows it in plain Metal: on a linear R32Uint texture (made from a buffer, 256-byte rows),
+`atomic_fetch_add` and `atomic_fetch_max` through a 2D view land on the right texels, and through
+a 2DArray view of the same texture at slice 0 4,088 of 4,096 texels end up wrong (the sum meant
+for (2,0) is 655, it reads 5,645). Increments come out right, so every texel still gets five
+atomics; they are values meant for other texels. The same texture made private (tiled) is right
+through both views, and API and GPU validation say nothing. Loads and stores through the 2DArray
+view are right, as the CTS's linear load and store cases show. Metal's documentation says
+nothing about views of a linear texture as an array; this is unspecified behaviour, not
+reported as a bug.
+
+Since shaders reach every 2D image through an array view now, linear images no longer report
+`STORAGE_IMAGE_ATOMIC` (part of 0097). Vulkan requires that feature for optimal tiling only. The
+78 linear 2D `r32*` cases on the mini (`scripts/cts.sh vk --caselist`): 54 fail, 12 pass (`inc`,
+`dec`) and 12 not supported (`r32f`) before; all 78 not supported after. A program that wants
+atomics on a linear image is told the format lacks them, as on any driver without them.
