@@ -6007,3 +6007,38 @@ TSO applying to native code such as the graphics drivers. That was measured the 
 cache was turned on (fc52eb2, 2522ab3, dd44555), so those runs likely loaded software-TSO blocks;
 the native-code explanation was not measured. It needs a new measurement now that the caches are
 apart.
+
+## Code a JIT rewrote in place ran stale on 16K pages (fixed by 4K pages, #129, issue #278)
+
+LuaJIT 1.1.4 in S.T.A.L.K.E.R.: Call of Pripyat (the renderer's shader scripts) reuses the address
+of a collected function's machine code for the next one, and on Hadron 0.4.1 the new function ran
+the old one's translation: `x - y` returned `x + y` (issue #278). FEX's default SMC detection
+(`mtrack`) write-protects a 4K page once it has translated code from it, and invalidates that page
+when a write faults (`InvalidationTracker::HandleRWXAccessViolation`). With 16K host pages Wine
+cannot protect one 4K page of a host page apart from the others: `get_host_page_vprot` gives the
+host page the union of its four pages' protections, so while any of them is still writable, a
+write to the protected one goes through without a fault, and FEX never hears of it.
+`FlushInstructionCache` (the reporter's experiment) and `FEX_SMCCHECKS=full` hide it.
+
+`tests/win/smc-rewrite.c` rewrites `add` into `sub` in place in several ways. Mac mini M4, macOS
+27.2.1, one scratch prefix per runtime, through `scripts/play` with `HADRON_PROGRAM=1`:
+
+| Case | 0.4.1 (16K host pages) | `test-0.4.2` (4K) |
+|---|---|---|
+| RWX memory, rewritten in place | **24, stale** | 16 |
+| the same, then `FlushInstructionCache` | 16 | 16 |
+| a neighbouring 4K page written first | **stale** | 16 |
+| code at the end of a 4K page | **stale** | 16 |
+| `HEAP_CREATE_ENABLE_EXECUTE` heap, freed and allocated again | **stale** | 16 |
+| freed and allocated again; decommitted and committed again; RW/RX through `VirtualProtect` | 16 | 16 |
+| code has run in all four 4K pages of the 16K page first | 16 | 16 |
+
+Three runs of each, the same every time; 0.4.1 with `FEX_SMCCHECKS=full` passes every case. The
+last case is the control: once every 4K page of the host page is protected, the union is read-only,
+the write faults and FEX invalidates. A whole-region `VirtualProtect`, a free or a decommit reach
+FEX through Wine's notifications on either runtime.
+
+Hadron's Wine has run with 4K pages since 11.23 (#81), which is in 0.4.2: there each 4K page has
+its own protection and every case passes. Builds without the cross-architecture entitlement
+(`--dev`, findings #81) still run with 16K pages and still have this. Making FEX protect whole host
+pages would be FEX's change.
