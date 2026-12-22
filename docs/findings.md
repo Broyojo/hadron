@@ -5359,27 +5359,6 @@ where AppKit put it; AppKit's second frame event for the same move then maps the
 unclipped rects. Letting 0056 clip a window whose top is lower kept the border (-4,126 3464×1992,
 within 1 px) but gave the maximized window a Mac title bar over its own caption, so it isn't in
 these patches. What shows on the Mac is right: 0,65 1728×992, nothing past the display's edges.
-## Shift and a vertical mouse wheel (#47)
-
-A player reported that Raft stopped responding to its wheel while Shift was held.
-An in-memory AppKit probe on macOS 27.0.1 reproduces a shared input-layer cause:
-a line-based vertical CGEvent with Shift becomes horizontal when converted to an
-NSEvent. Continuous scroll input is not redirected. The public raw-axis fields
-retain the original axes even after the conversion.
-
-Wine patch 0040 restores the processed delta to the vertical axis only for a
-non-continuous, single-axis vertical wheel with Shift, nonzero raw vertical input
-and zero raw horizontal input. It retains the processed magnitude and sign, and
-leaves Shift itself pressed. True horizontal wheels, continuous input, diagonal
-input and events without raw-axis evidence are left unchanged. The latter two
-cases are deliberately not guessed from Shift alone.
-
-`tests/mac/shift-wheel.m` uses the actual helper from the patched Wine source and
-constructs events without posting input. On macOS 27.0.1, 48 cases pass: both
-signs, Shift on/off, line/pixel events, vertical/horizontal/diagonal axes and raw
-fields present/absent. The native winemac driver builds successfully. No claim of
-real mouse or Raft acceptance yet; mouse utilities which rewrite or omit raw
-fields may require separate investigation.
 
 ## FEX's 80-bit x87 made 32-bit programs' floating point up to 125 times slower (#119)
 
@@ -5510,7 +5489,7 @@ is the one FEX resumes from (`dispatch_emulation()`; FEX loads `FltSave.ControlW
 Mono does for a null reference: the control word comes back as 0 and FSQRT(2) as
 1.4142135381698608. The 32-bit (WoW64) build keeps it. Upstream Wine has the same code.
 
-Wine 0055 (0080 in the test build) sets the control word to 0x27f there, the value Windows starts a thread with and the one
+Wine 0055 (0079 in the 0.4.2 build) sets the control word to 0x27f there, the value Windows starts a thread with and the one
 `capture_context()` already gives `RtlCaptureContext()`. A program that set a different control word
 and then takes an exception gets 0x27f back; that needs the emulator to carry the word, as below.
 With 0055 (built from the 0.4.2 test build's Wine, `ntdll.dll` swapped into a copy of that runtime):
@@ -5570,7 +5549,7 @@ Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on t
 | overloads for `sampler2D` and `sampler3D`, given a `sampler` | X3067, ambiguous | error | error (ambiguous) |
 | empty source | X3501 | E5005 | E5005 |
 
-Wine patch 0056 (0081 in the test build) changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
+Wine patch 0056 (0080 in the 0.4.2 build) changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
 links): a sampler without a dimension converts implicitly to one with a dimension, other than a
 comparison sampler, and is passed without a cast, so the parameter refers to the sampler itself
 and how it's sampled gives its dimension in the constant table, as for a direct `tex2D(s, ...)`.
