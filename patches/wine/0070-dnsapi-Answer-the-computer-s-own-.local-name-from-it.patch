@@ -1,4 +1,4 @@
-From 4fc3cb9bd1d8396bfcd91362f7e8da7b5a542190 Mon Sep 17 00:00:00 2001
+From 9288f320dc74a83744aa98a52451d0894fb6e574 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 4 Dec 2026 18:27:17 -0500
 Subject: [PATCH 55/56] dnsapi: Answer the computer's own .local name from its
@@ -12,16 +12,17 @@ which held up the start of every game by about 45 s.
 
 Windows answers a query for its own name from its own interfaces,
 without asking the network; do the same for a name in the "local"
-domain. The addresses are the ones the default routes leave from.
+domain. The addresses are the ones the default routes leave from; with
+no IPv6 route, an interface's link-local address, as Windows answers.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
 ---
- dlls/dnsapi/libresolv.c | 90 +++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 90 insertions(+)
+ dlls/dnsapi/libresolv.c | 104 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
 
 diff --git a/dlls/dnsapi/libresolv.c b/dlls/dnsapi/libresolv.c
-index dd9b32d00d..282a41a004 100644
+index dd9b32d00d..69440f7818 100644
 --- a/dlls/dnsapi/libresolv.c
 +++ b/dlls/dnsapi/libresolv.c
 @@ -30,7 +30,14 @@
@@ -39,7 +40,7 @@ index dd9b32d00d..282a41a004 100644
  
  #ifdef HAVE_NETINET_IN_H
  # include <netinet/in.h>
-@@ -325,6 +332,83 @@ static NTSTATUS resolv_query( void *args )
+@@ -325,6 +332,97 @@ static NTSTATUS resolv_query( void *args )
      return ret;
  }
  
@@ -99,6 +100,8 @@ index dd9b32d00d..282a41a004 100644
 +    BOOL have4 = get_route_source( AF_INET, ip4 ), have6 = get_route_source( AF_INET6, ip6 );
 +#ifdef HAVE_IFADDRS_H
 +    struct ifaddrs *ifs, *ifa;
++    struct in6_addr link_local;
++    BOOL have_link_local = FALSE;
 +
 +    if ((have4 && have6) || getifaddrs( &ifs )) return;
 +    for (ifa = ifs; ifa; ifa = ifa->ifa_next)
@@ -109,21 +112,33 @@ index dd9b32d00d..282a41a004 100644
 +            memcpy( ip4, &((struct sockaddr_in *)ifa->ifa_addr)->sin_addr, 4 );
 +            have4 = TRUE;
 +        }
-+        else if (!have6 && ifa->ifa_addr->sa_family == AF_INET6 &&
-+                 !IN6_IS_ADDR_LINKLOCAL( &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr ))
++        else if (!have6 && ifa->ifa_addr->sa_family == AF_INET6)
 +        {
-+            memcpy( ip6, &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr, 16 );
-+            have6 = TRUE;
++            const struct in6_addr *addr = &((struct sockaddr_in6 *)ifa->ifa_addr)->sin6_addr;
++
++            if (!IN6_IS_ADDR_LINKLOCAL( addr ))
++            {
++                memcpy( ip6, addr, 16 );
++                have6 = TRUE;
++            }
++            else if (!have_link_local)
++            {
++                link_local = *addr;
++                have_link_local = TRUE;
++            }
 +        }
 +    }
 +    freeifaddrs( ifs );
++
++    /* Windows answers with a link-local address when the computer has no other IPv6 address. */
++    if (!have6 && have_link_local) memcpy( ip6, &link_local, 16 );
 +#endif
 +}
 +
  static NTSTATUS get_hostinfo( void *args )
  {
      struct addrinfo hints = { .ai_flags = AI_CANONNAME }, *result, *next;
-@@ -339,6 +423,12 @@ static NTSTATUS get_hostinfo( void *args )
+@@ -339,6 +437,12 @@ static NTSTATUS get_hostinfo( void *args )
  
      if (gethostname( params->name, DNS_MAX_NAME_LENGTH )) return map_h_errno( h_errno );
  

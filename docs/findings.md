@@ -5061,6 +5061,28 @@ apply as before. Other `.local` names still go to multicast DNS, as they should.
 `Subnautica.exe` started 2.4 s after Play (was 47 s), its window at 5.8 s (was 85 s), the title
 screen at about 13 s (was 104 s). `hostprobe.exe`: every own-name query 35 009 ms → 0 to 4 ms.
 
+**Review fixes** (Codex, three points, all confirmed):
+- **`AI_NUMERICHOST`.** The own name was answered even under this flag, which Windows fails with
+  `WSAHOST_NOT_FOUND` (Microsoft's `getaddrinfo` documentation; the host's `getaddrinfo` fails it
+  too, without asking the network). ws2_32 now leaves such a request to the host.
+- **Loopback fallback.** With no interface but loopback up, `AF_UNSPEC` got `::1` alone: the
+  loop's condition ended it after the IPv6 loopback pass. Both loopback passes now run.
+- **Link-local IPv6 in dnsapi.** With no IPv6 route and no global IPv6 address, dnsapi answered
+  AAAA with nothing, where Windows answers with a link-local address (the win11 VM's own
+  addresses are link-local IPv6). It now falls back to the first link-local address.
+
+`tests/win/own-host-name.c` checks `getaddrinfo` of the own name (as `gethostname` gives it, its
+first label and `""`) and of `localhost` for `AF_UNSPEC`, `AF_INET` and `AF_INET6`, with
+`AI_NUMERICHOST` and `AI_CANONNAME`, and `DnsQuery_A` A and AAAA, against Windows' answers: the
+hostprobe results above, and for `localhost` and `AI_NUMERICHOST` Windows' documented behaviour.
+The win11 VM was not running, so the test itself has not been run on Windows. On the mini (scratch
+copy of the test-0.4.2 runtime, Wine's `ws2_32.so` and `dnsapi.so` swapped): the PR's first
+version fails the three `AI_NUMERICHOST` checks, the fixed one passes all 32, every lookup in 0 to
+6 ms. The mini has a global IPv6 address and every interface up, so the two fallbacks were checked
+by compiling the changed functions natively against a fake interface list: loopback only gives
+`::1, 127.0.0.1` for `AF_UNSPEC` (was `::1`), and IPv4 plus `fe80::1234` without routes gives
+AAAA `fe80::1234` (was `::`).
+
 **Open:** the local-network prompt itself still appears once a game touches the network (it
 showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
 prompt corresponds to. Measuring the remaining launch stages against Windows is next.
