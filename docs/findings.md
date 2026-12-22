@@ -5514,7 +5514,7 @@ mtld3d patch 0004 (0008 in the test build) implements the three and advertises t
   arg0) * arg2` per channel, as in wined3d and DXVK. Their third argument, `D3DTSS_COLORARG0` /
   `D3DTSS_ALPHAARG0` (default `D3DTA_CURRENT`), takes the same modifiers and unbound-texture rule
   as the other two. It joins the pixel-shader key only under these two operations, so every other
-  key keeps its hash and the shader caches stay valid (no schema change).
+  key keeps its hash (no schema change; how a cache from before the patch is handled is below).
 - `D3DTOP_PREMODULATE` gives its first argument, and the next stage's `D3DTA_CURRENT` reads it
   multiplied by that stage's texture, colour and alpha each by their own operation. On the last
   stage, or before a stage without a texture, it is its first argument alone.
@@ -5538,6 +5538,21 @@ mtld3d's host unit tests (2,253) and clippy pass. The new tests check each opera
 arg 0's modifiers and texture rule, premodulation per channel, the unread-local sweep, that every
 advertised operation renders differently from `D3DTOP_SELECTARG1`, that the key builder keys arg 0
 only where it is read, and that the emitted Metal compiles.
+
+**A warm shader cache from before the patch** (review question, 2026-12-22). A PREMODULATE stage's
+key does keep its hash, so the on-disk cache of a build without the patch holds, under the same key,
+the MSL of the old SELECTARG1 fallback. It is not served: every cache record carries
+`SHADER_EMITTER_VERSION`, a hash `windows/core/build.rs` takes of the emitter's sources (everything
+under `src/dxso/`, `ff.rs` among it, `dxso.rs`, `vs_draw.rs`, `ps_draw.rs`, and the unix side's
+`mtl.rs` and `shader_create.rs`), and when the cache is read a fixed-function record from another
+emitter is dropped ("discarded stale MSL without retained DXSO"; programmable records are translated
+again from the DXSO they keep). The patch changes `src/dxso/ff.rs`, so the fingerprint changes. On
+the mini, through a copy of the test-0.4.2 runtime with mtld3d built from the pinned revision and
+0001–0003, then 0001–0004: the build without the patch, cold, 7 failures, and its
+`mtld3d_shaders.bin` kept; the patched build on that cache logs the discard and passes all ten
+cases; run again on its own cache it pre-warms 10 render pipelines and passes. No schema or format
+bump is needed, and one would throw away every game's programmable records and pipeline recipes as
+well.
 
 With the patch, through a copy of the test-0.4.2 runtime, Pathologic logs "Renderer: All caps are
 ok", plays its intro videos, reaches the main menu and starts a new game into the theatre prologue,
