@@ -3870,9 +3870,33 @@ serialized and compressed. The device's first min/max sampler marks the emulatio
 then on a pipeline is rebuilt from the emulated sources when a draw or dispatch next uses it; the
 replaced pipelines stay alive until the shader is destroyed, since command buffers recorded before
 may still use them, and a draw after the rebuild re-binds the render pipeline. The pipeline cache
-keeps both sets of sources. A command buffer recorded before the first min/max sampler exists, and
-executed with it afterwards, still filters that sampler as an average: a min/max sampler written
-into a descriptor heap between recording and execution is the one case this does not cover.
+keeps both sets of sources.
+
+**Open gap, for a decision: command buffers recorded before the first min/max sampler exists.**
+The rebuild happens while a command buffer is recorded, at the draw or dispatch. A command buffer
+recorded while the device has no min/max sampler binds the pipelines without the emulation, and
+keeps them. If the program then creates its first min/max sampler and writes it into a descriptor
+that command buffer reads (legal only for an update-after-bind descriptor set, a descriptor buffer
+or heap, which is how vkd3d-proton gives D3D12 its descriptor heaps) and submits the command
+buffer, that sampler filters as a plain average, the wrong result and no error. Every command
+buffer recorded after the first min/max sampler exists is right, and so is one recorded before it
+whose shaders never meet a min/max sampler. Closing the gap needs either a check at submission
+(every pipeline bound since the last rebuild, re-recorded or patched) or the emulated pipelines
+built from the start, which is the cost this change removes. Not seen in any game tested; a D3D12
+game that creates its first min/max sampler after recording a command list that uses it would hit
+it.
+
+**A failed emulated build is an error** (review fix). Building the pipelines with the emulation can
+fail (out of memory, or Metal rejecting the larger source). The first version then went on with
+the pipelines without it, so min/max samplers averaged with no error: loading a cached shader
+built the plain pipelines over the failure, and a draw or dispatch ignored it. Now loading the
+shader fails (the pipeline cache treats that as a miss and compiles, which reports the error to
+the program), and a command buffer that binds such a shader records `VK_ERROR_OUT_OF_DEVICE_MEMORY`
+(out of host memory if that was the cause), which `vkEndCommandBuffer` returns, as Mesa 0015 does
+for the statistics pipeline. The shader keeps the error, so it is not rebuilt at every use, and
+keeps its emulated sources for serialization. Checked by compiling the changed KosmicKrisp files;
+not run on the GPU (no Vulkan runs on the mini while a GPU hang there is being investigated), and
+no test forces the failure.
 
 **Checks.** The CTS sampler reduce cases (`pipeline.monolithic.sampler.*.{mag,min}_reduce.*`)
 give the same results as before: 4,248 pass, 21,222 not supported. `tools/minmax-test` now has two
