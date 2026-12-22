@@ -52,6 +52,11 @@ the map of the stack, [CONTRIBUTING.md](CONTRIBUTING.md) the rules for patches a
 - **Always through `scripts/play`** (Steam launches go through it too). It starts the watchdog,
   which logs memory and stops the game on memory pressure, swap growth, a memory cap or low
   disk. A bug in an upload path once filled unified memory fast enough to freeze the Mac.
+- **GPU tests run under the tripwire.** `scripts/cts.sh` always does; a game started for a test of
+  a graphics driver gets `HADRON_GPU_TRIPWIRE=1`. A GPU that kept restarting once panicked the
+  test Mac (findings #126). When the tripwire has tripped, stop and tell the person: only they
+  clear it (`scripts/gpu-tripwire clear`), and a list that hung the GPU stays in
+  `scripts/cts-skip.txt` until its cause is fixed.
 - **Never leave a game running** when you are done. `scripts/stop` ends every Hadron process,
   which includes a game somebody else started from Steam, so look first.
 - **Do not kill a Wine process you did not start.** One wineserver serves every process of its

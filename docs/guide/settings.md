@@ -91,6 +91,13 @@ While a game runs, Hadron's watchdog logs its memory use once a second and prote
 Values are whole numbers. An invalid value stops the game from starting, so that it never runs
 unguarded by mistake.
 
+`HADRON_GPU_TRIPWIRE=1` is for testing Hadron's graphics drivers. The game does not start after the
+GPU has restarted in the last 10 minutes, and the first GPU restart while it runs stops it, as
+Steam's Stop would, and keeps further tests from starting until it is cleared at a terminal with
+`~/Library/Application\ Support/Hadron/runtime/scripts/gpu-tripwire clear` (`scripts/gpu-tripwire
+clear` in a checkout). A GPU that keeps restarting can freeze the whole Mac. Its log is the game's `.gpu.log` in
+`~/Library/Logs/Hadron`.
+
 ### Compatibility
 
 | Setting | What it does |

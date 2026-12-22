@@ -5817,6 +5817,98 @@ OpenGL ES 3.1 35,078 pass, OpenGL ES 3 42,494 pass and 5 warnings, both as in `g
 and the same as the full run on Mesa main in docs/conformance.md: the known
 `limits.max_fragment_input_components` and `direct_state_access.buffers_errors`, a test that
 predates Mesa's `GL_MESA_map_buffer_client_pointer`.
+
+## A Vulkan CTS list restarted the GPU 840 times and the mini panicked; the GPU tripwire (#126)
+
+On 2026-12-14 the conformance run of the 0.4.2 test build (`test-0.4.2-ecf1e1a`: Mesa `ce503fb`
+with 0001-0100) reached `vk-default-memory-model` at 18:59 on the mini (M4, macOS 27.2.1), with
+five test processes. The Mac stopped answering and rebooted at 19:13. The panic string:
+`userspace watchdog timeout: no successful checkins from WindowServer (1 induced crashes) in 120
+seconds`. What the kernel log showed, read the next day (it is gone from the log store now; WLAN
+messages roll it over in about a day):
+
+- **Hardware GPU restarts, not Metal's soft time limit.** 840 `IOGPUScheduler::hardware_error_interrupt
+  ... GPURestartBegin type=1` and 38 `(AGXG16G) AGX: Channel error 14`. The first restart was at
+  18:59:52.996, 24 s into the list; per minute 20, 246, 229, 118, then 35 to 70. None of the
+  `MTL4CommandQueueErrorTimeout` aborts that open item 2 of [conformance.md](conformance.md) is
+  about.
+- **The kernel's own defence works per process.** `Deny submissions/ignore app[deqp-vk] with 2
+  GPURestarts` (25 times): after two restarts a process may submit no more. deqp-runner starts a
+  new test process after every crash (130 crashes and timeouts), which starts with a clean
+  record, so the restarts went on for 13 minutes.
+- **WindowServer lost its work at every restart.** It has `Immunity` and is never denied, but its
+  command buffers kept failing (194 `Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackErrorHang)`,
+  264 innocent victim, 34 page faults) until it missed the watchdog's checkins for 120 s. Its
+  first `Caused GPU Hang` came 13 ms after the first restart.
+- **Most failures in the list were collateral.** A restart aborts every process's work: u32 and f32
+  tests lost their devices too. From 12:00 to 18:59 the same driver and OS ran many other lists,
+  `image-atomic-operations` with its 64-bit image locks among them, without a restart.
+- **The driver's own reason is missing.** That run passed `MESA_DEBUG=silent`, which keeps
+  `vk_device_set_lost` from printing, so a 64-bit atomic that gave up on its lock (0071) cannot be
+  told from a Metal error.
+
+The cause is not established. The list last passed on 2026-11-24, before both the mini's update to
+27.2.1 (2026-12-04) and Mesa's move to `ce503fb` with its barrier rework (`2768560fc3f`), which
+changes exactly the barrier-per-dispatch pattern the 0071 notes found the old lock sensitive to.
+One mechanism in the driver is certain and is fixed separately (branch `kk-atomic64-abandon`): the
+lock's spin limit bounds a lane, not a dispatch, so once the lock is stuck, every other lane of
+the dispatch and every dispatch queued after it spins to the limit too.
+
+The spin limit itself should come down, once 0080 is in. 2^25 tries took about 8 s on the
+memory model tests (0071), 15 ms per 2^16. With 0080 a stuck lock costs about one limit period
+per device instead of one per dispatch, so the limit is what one dispatch can cost, and it should
+stay well under a second. 0071 raised it from 2^22 (about 1 s) because, with six test processes
+on the GPU, a lane holding the lock was paused for longer than that and others gave up on a lock
+that was not stuck. Those pauses come from processes sharing the GPU; the memory model list now
+runs with one. Proposed: 2^20, about 250 ms, four times under a second and 32 times under today.
+A holder paused longer than that loses the device (a game sharing the GPU with another heavy
+one could see it), which is better than a GPU restart. Not changed yet: it wants a GPU test (one
+64-bit read-modify-write compute test, one job, under the tripwire), with the user's OK.
+
+What protects the Mac does not depend on the cause. Killing a test process does not free a GPU
+queue that is already hung (the exiting deqp-vk processes sat in kernel waits); what took the Mac
+down was 13 minutes of new submissions from new processes, and WindowServer survived the first ten.
+So `scripts/gpu-tripwire` stops a job at the first sign:
+
+- **Before a job starts** (`gpu-tripwire check`) it refuses if the tripwire has tripped or the
+  log has a GPU restart or hang from the last 10 minutes.
+- **While it runs** (`gpu-tripwire guard`) it follows `log stream` with the predicate below. At
+  the first match it leaves a marker in `~/Library/Application Support/Hadron`, kills the job's
+  process group (`scripts/cts.sh` runs deqp-runner and its test processes in one of their own,
+  `set -m`) or ends a game's Wine session (`scripts/play`, `HADRON_GPU_TRIPWIRE=1`), and exits.
+  It also reads the stored log from 2 s before it started, for a restart before its stream was up.
+  A guard whose stream ends stops its job too: the job would run unguarded.
+- **The marker stays** until a person runs `scripts/gpu-tripwire clear` at a terminal, so no runner
+  starts anything on the GPU before someone has read why. Agents never clear it.
+
+```
+(process == "kernel" AND (eventMessage CONTAINS "GPURestartBegin" OR eventMessage CONTAINS
+ "Deny submissions" OR eventMessage CONTAINS "AGX: Channel error"))
+OR (process != "log" AND eventMessage CONTAINS "Caused GPU Hang")
+```
+
+The second half is for Metal's message in whatever process lost its work. `log` logs its own
+arguments, words of the predicate included, so its lines are left out; without that, one guard's
+`log show` would trip another.
+
+`scripts/cts.sh` also leaves out the lists of `scripts/cts-skip.txt` (`vk-default/memory-model.txt`
+until its cause is fixed; `--include-skipped` runs one, for that test), runs the memory model list
+with one job (the only way it ever passed), and refuses `MESA_DEBUG=silent` for Vulkan lists.
+The probe scripts the run used (`~/hadron-probes/cts/*.sh` on the mini) are not in the repository
+and have none of this.
+
+Tests, without the GPU: `tests/mac/test-gpu-tripwire.sh` plays the panic's own log lines through a
+fake `log` and checks that the guarded process group is killed and others are not, that the next
+`check` refuses, that a guard will not take its own process group, and that log's own lines do
+not count; 32 checks pass. `scripts/cts.sh vk-full` on a fake runner and a fake `log`: the
+memory model list is skipped, the list that sees a restart is killed within a second, the runner
+exits 75 and the lists after it do not run. On the mini with the real `/usr/bin/log`: `check`
+takes 1.7 s; a guard on a `sleep 8` ends 0 with it and leaves no `log stream` behind; a `logger`
+line containing `Caused GPU Hang` (a log message, nothing on the GPU) tripped a guard in under a
+second, killed its `sleep 60` group, and the next `check` refused, from the marker and, without
+it, from the stored log. The kernel half of the predicate has not matched a real restart: that
+needs one.
+
 ## A program's first run in a new prefix got Wine's d3d9, on wined3d (fixed, #127)
 
 `scripts/play` started with a `WINEPREFIX` that did not exist yet ran the program's first

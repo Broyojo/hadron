@@ -1,0 +1,5 @@
+# Must-pass lists scripts/cts.sh leaves out: each hung the GPU, and a hung GPU can take the whole
+# Mac down (docs/findings.md #126). One per line, as vk-default.txt names it, then why. A list
+# comes off once its cause is fixed and it has passed on its own, under the tripwire, with the
+# owner of the Mac told first; until then `--include-skipped` runs it, for that test only.
+vk-default/memory-model.txt  840 GPU restarts in 13 minutes on 2026-12-14, then a kernel panic (#126)
