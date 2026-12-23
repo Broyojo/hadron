@@ -6554,3 +6554,51 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## A scaled display gave games its backing size and macOS's "looks like" sizes as modes (open, #136, issue #223)
+
+**Reported** from a video (0.3.2, 16-inch MacBook Pro): Deus Ex offered 2056×1329, Resident Evil 7
+1776×1117, and The Witcher 3 chose 4112×2658. The panel is 3456×2234; macOS's "More Space" setting
+is 2056×1329 points drawn at 4112×2658 and scaled down to the panel.
+
+**Measured** on the mini with a HiDPI virtual display shaped like that panel (pixel modes 4112×2658,
+3456×2234, 3024×1964, 2992×1934, 2560×1600, each also offered by macOS at half its size in points),
+set to 2056×1329 points at 2×, rc d9d7b6a, `tests/win/display-report.exe list`:
+
+```
+\\.\DISPLAY1: monitor 4112x2658 at 0,0, current mode 4112x2658 @ 60 Hz, 135 modes up to 4112x2658
+  sizes: 400x300 512x331 512x384 640x414 640x480 672x434 672x504 800x517 800x518 800x600 960x540
+  1024x662 1024x768 1152x864 1280x720 1280x768 1280x800 1280x828 1280x960 1280x1024 1344x868
+  1344x1008 1440x900 1440x960 1496x967 1512x982 1600x900 1600x1034 1600x1200 1680x1050 1728x1117
+  1920x800 1920x1080 1920x1200 1920x1280 2560x1080 2560x1440 2560x1600 2880x1620 2992x1934
+  3024x1964 3200x1800 3456x2234 3840x1600 4112x2658
+primary screen 4112x2658, HORZRES 4112, system DPI 192
+```
+
+Two causes, both in winemac's Retina mode:
+
+- **The current mode is the backing size.** Retina mode doubles the points of the display's mode as
+  it was when the session started (`create_mode_dict`, `display_get_current_mode`): at a scaled
+  setting that is macOS's backing store, larger than the panel (4112×2658 here, 2880×1800 on a 13-inch
+  M1 MacBook Air's 2560×1600 panel at its default 1440×900). Windows reports the panel's own
+  pixels and leaves the scale to DPI. A game that takes the desktop's size draws 1.4 times the
+  panel's pixels and macOS scales them down. Fixing it means winemac converting between points and
+  pixels at the panel's ratio (3456 / 2056 = 1.68 here) instead of 2: every `cgrect_*` conversion,
+  the layers' `contentsScale`, the cursor clipping and the mode list, with window frames no longer
+  whole numbers of points. That is the per-display scale #85 and #118 left open, and too wide a
+  change for 0.4.2.
+- **The mode list mixes units.** Every other mode is listed at its size in points: macOS's HiDPI
+  modes (1728×1117, 1512×982, 1496×967, 1280×828, 512×331 and so on, the "looks like" sizes) come
+  out as if they were pixel modes, beside the 1x modes and win32u's standard sizes (emulated
+  modes, `get_screen_sizes`). Upstream Wine lists them in points because a real mode change to one
+  of them turns Retina mode off (`check_retina_status`), so the units agree after the change; with
+  Hadron's emulated mode changes no real change happens, and they do not. Listing HiDPI modes at
+  their pixel sizes would fit emulated changes and break real ones (`EmulateModeset=n`), so it
+  belongs with the first fix.
+
+Choosing one of the odd sizes works: the game gets an emulated mode of that size, scaled to the
+screen. The cost is the extra pixels of the first point. At the default setting of a 14- or
+16-inch MacBook Pro (1512×982 and 1728×1117 points, exactly half the panel) both are right: the
+current mode is the panel's size.
+
+`tests/win/display-report.c` takes `list` to print the sizes of the mode list.
