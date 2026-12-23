@@ -6709,3 +6709,27 @@ screen. The cost is the extra pixels of the first point. At the default setting 
 current mode is the panel's size.
 
 `tests/win/display-report.c` takes `list` to print the sizes of the mode list.
+
+## A window minimized by macOS showed black in the Dock (fixed, #137, issue #228)
+
+**Symptom.** A game minimized with Cmd-M or the yellow button showed a black thumbnail in the Dock,
+with the small minimized caption bar in its corner, where a Mac app shows its last frame.
+
+**Cause.** When macOS minimizes the window, winemac tells win32u, which gives the window the
+rect Windows gives a minimized one: a 160×31 caption bar at -32000,-32000. The next flush of the
+window's surface wrote that small bitmap into the Cocoa window's content, and the client view of a
+Direct3D or Vulkan surface was moved to the new client rect. AppKit keeps the window at its full
+size while it is in the Dock and draws its contents there, so the thumbnail was what was left:
+black. A window that minimized itself (`ShowWindow(SW_MINIMIZE)`) kept its content in the same
+test; why that path differs was not looked into.
+
+Windows keeps the last frame of a minimized window for its taskbar thumbnail.
+
+**Fix** (wine 0083): while a top-level window has `WS_MINIMIZE`, winemac leaves its content and
+its client view as they were. The restored rects put them back.
+
+**Test.** `tests/win/minimize-thumbnail.c` with `mac` (the program waits for macOS to minimize it,
+then restores itself), checked in screenshots of the Dock on the mini. On the candidate, both GDI
+and a windowed Direct3D 9 device gave a black thumbnail. With the fix, both thumbnails showed the
+window's content, and the window came back with its content and at its rect (100,100-900,700) when
+restored.

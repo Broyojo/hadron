@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 13:44:50 -0500
+Subject: [PATCH] winemac.drv: Keep a minimized window's last frame for the
+ Dock.
+
+When macOS minimizes a window (Cmd-M, the yellow button), win32u gives it
+its small minimized caption rect at -32000,-32000, and the surface and
+client views were updated to it while AppKit kept the window at its full
+size in the Dock: its thumbnail went black. Leave the contents and the
+client view as they were while the window is minimized.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/surface.c | 5 +++++
+ dlls/winemac.drv/window.c  | 3 +++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 70dfcac6a5..295176440b 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -141,6 +141,11 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+ 
+     if (shape_changed && shape_bits) update_shape(&surface->shape_mask, shape_info, shape_bits);
+ 
++    /* A minimized window's surface is its small caption bar at -32000,-32000. AppKit keeps the
++     * window at its size in the Dock and shows its contents there: leave them as they were, the
++     * last frame before it was minimized, as Windows shows a minimized window's thumbnail. */
++    if (NtUserGetWindowLongW(window_surface->hwnd, GWL_STYLE) & WS_MINIMIZE) return TRUE;
++
+     IOSurfaceLock(io_surface, 0, NULL);
+     if (use_alpha)
+     {
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 778cf0f6a3..9e1498ed20 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1174,6 +1174,9 @@ static void macdrv_client_surface_update(struct client_surface *client)
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    /* Leave the view of a minimized window where it was, showing its last frame in the Dock (see
++     * macdrv_surface_flush); the window's restored rects put it back. */
++    if (NtUserGetWindowLongW(toplevel, GWL_STYLE) & WS_MINIMIZE) return;
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+-- 
+2.54.0 (Apple Git-157)
+
