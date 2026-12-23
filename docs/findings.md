@@ -5219,7 +5219,7 @@ AAAA `fe80::1234` (was `::`).
 **Open:** the local-network prompt itself still appears once a game touches the network (it
 showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
 prompt corresponds to. Measuring the remaining launch stages against Windows is next.
-## Trackpad scrolling in fractions of a notch by default (#91; reverted by #136)
+## Trackpad scrolling in fractions of a notch by default (#91; reverted by #138)
 
 Subnautica's lists scrolled in jerks with a trackpad. winemac added a trackpad's movement up into
 whole notches of WHEEL_DELTA (120), sending a full notch as soon as any movement came and then
@@ -6555,7 +6555,7 @@ part of that, not measured alone. A cheaper rule has to be correct for command b
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
 
-## Trackpad scrolling did nothing in Teardown, Portal and Terraria: fractions of a notch reach games that count notches (fixed, #136)
+## Trackpad scrolling did nothing in Teardown, Portal and Terraria: fractions of a notch reach games that count notches (fixed, #138)
 
 **Symptom.** On the 0.4.2 candidate (d9d7b6a), on a MacBook's trackpad: "scrolling just does
 nothing, or I have to scroll a lot to move something, very inconsistent" (Teardown). A regression
@@ -6582,7 +6582,7 @@ mod manager's list, with scripted trackpad swipes (macagent `tscroll`), the cand
 did not move the list for a 120-pixel swipe (20 messages of 24, 4 notches in all) or three
 30-pixel swipes (10 messages of 12 each), and the list jumped to its end for a fast 600-pixel
 swipe (10 messages of 240). With whole notches (`UsePreciseScrolling=n` in the prefix, which is
-what wine 0083 makes the default) the same swipes moved it 8 lines, 6 lines and to the end.
+what wine 0084 makes the default) the same swipes moved it 8 lines, 6 lines and to the end.
 `teardown.exe` declares neither manifest setting, so on a Windows laptop's precision touchpad it
 would get fractions too; on a Mac the trackpad is the usual way to scroll.
 
@@ -6603,7 +6603,7 @@ With whole notches (`UsePreciseScrolling=n` in each game's prefix):
 
 `wheel-log.exe` on the mini, the same scripted swipes, what a program counting per message gets:
 
-| Swipe | Candidate (fractions) | Whole notches (0.4.1, wine 0083) |
+| Swipe | Candidate (fractions) | Whole notches (0.4.1, wine 0084) |
 |---|---|---|
 | 30 px in 10 events | 10 × 12: 0 notches | 1 × 120 |
 | 8 px in 4 events | 4 × 8: 0 | 1 × 120 |
@@ -6611,7 +6611,7 @@ With whole notches (`UsePreciseScrolling=n` in each game's prefix):
 | 600 px in 10 events | 10 × 240: 20 | 10 × 240: 20 |
 | 3 wheel clicks | 3 × 120 | 3 × 120 |
 
-**Fix** (wine 0083): a trackpad's movement is added up into whole notches by default again, as
+**Fix** (wine 0084): a trackpad's movement is added up into whole notches by default again, as
 in 0.4.1 and as Windows sends them to a program that asks; `UsePreciseScrolling=y` or
 `HADRON_PRECISE_SCROLLING=1` sends the fractions. A mouse wheel was never affected.
 
