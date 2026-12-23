@@ -6086,3 +6086,16 @@ their logs, so the log does not name the test that restarted the GPU. Not known 
 between the M2 Pro and the M4), and which test hung the GPU. Games get sparse:
 `scripts/play` sets `MESA_KK_EXPERIMENTAL=dgc,xfb,sparse`. Results are in
 `build/cts-results/rc042-vk-0102` of the mini's rc042 checkout; the earlier lists of the run are there too.
+
+The 83 lists before the sparse list finished: 535,133 pass, 140 fail, 6 crash, 6 warnings. Against
+`040-vk-full`, 29 tests fail that passed there: 18 `pipeline.monolithic.extended_dynamic_state`
+(`depth_clip_enable_true_to_false_*`, `depth_bounds_test_enable`), `dynamic_state.monolithic.ds_state.depth_bounds_1`
+(no result in 040), and 10 `renderpasses.dynamic_rendering` (`local_read.*` and
+`attachment_allocation.roll.86`/`.99`). Unconfirmed lead, from reading the code only:
+`kk_populate_fs_key` leaves out state that the fragment shader is compiled from, the same kind of
+gap as 0087 and 0102. `kk_lower_fs` adds the combined depth clamp/clip emulation from the
+rasterization state (`kk_is_possible_both_depth_clip_clamp`), and the depth bounds variant follows
+`kk_fs_may_use_depth_bounds`, but the key holds neither the clamp/clip values nor their dynamic
+bits, nor the dynamic depth bounds enable bit, and holds `ds` only when no depth/stencil state is
+dynamic. To check with the GPU, once the tripwire is cleared: run these tests from an empty
+`MESA_SHADER_CACHE_DIR` and with `MESA_SHADER_CACHE_DISABLE=true`.
