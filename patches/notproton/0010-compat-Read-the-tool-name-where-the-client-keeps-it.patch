@@ -21,11 +21,11 @@ Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
 ---
  dylib/feats/compat.c          | 121 ++++++++++++++++++++++++++++++++--
  dylib/feats/compat.h          |  22 ++++++-
- dylib/feats/compatsvc.c       |  18 +++--
+ dylib/feats/compatsvc.c       |  16 +++-
  dylib/hooks/hooks.c           |   1 +
  dylib/tests/compatcheck.c     |  78 ++++++++++++++++++++++
  dylib/tests/compatsvc-check.c |   7 ++
- 6 files changed, 232 insertions(+), 15 deletions(-)
+ 6 files changed, 231 insertions(+), 14 deletions(-)
 
 diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
 index d2e59a4..57289ba 100644
@@ -280,8 +280,7 @@ index 954ba18..c40b63c 100644
 +        return RESULT_FAIL;
 +    }
  
--    int bypass = mgr[np_compat_enabled_off() + 2] != 0;
-+    int bypass =mgr[np_compat_enabled_off() + 2] != 0;
+     int bypass = mgr[np_compat_enabled_off() + 2] != 0;
      if (appid && !bypass) {
          for (uint32_t i = 0; i < count; i++) {
              const uint8_t *tool = array + (size_t)i * np_compat_tool_stride();

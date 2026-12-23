@@ -4973,6 +4973,41 @@ Upstream's newer signature database (1790904859.json) is not needed: the pinned 
 resolves 15/15 on 1797451042. Upstream's `b47693e` fixes a 1797451042 change in its multiple
 controller input fix, which this queue does not carry.
 
+**The review of 0010 to 0014.** Four points from an independent review, each fixed in the queue:
+
+- 0013 finds the manager's vtable through the RTTI pass, which took a type name only when it
+  occurred once in `__TEXT` with a NUL before it, and matched a typeinfo's name pointer exactly. On
+  Apple platforms a typeinfo whose name is not unique across images carries bit 63 in that pointer,
+  and a name in `__TEXT,__const` need not follow a NUL. Either would have left the enabled query to
+  the client, and with it the depot race. Patch 0015 ports upstream's `c7551df`, which collects up
+  to 64 copies of the name and lets the vtable shape choose; its cases run as `make rtticheck`
+  (four of the nine fail on the old resolver). A missing manager vtable is now logged as an error.
+- 0010 checked each tool name with one 64-byte `vm_read_overwrite`. A read that runs into an
+  unmapped page fails as a whole, so a short name near the end of a page failed, as did any name of
+  64 characters or more, and the first failure turned off the tool list until Steam restarted.
+  Patch 0016 reads to the page end and then on into the next page, up to 256 bytes. It gives up on
+  the layout only when no entry the client built reads; a wrong offset reads the wrong field of every
+  entry. A single entry that does not read is skipped, and no name is read through its pointer.
+  NotProton's own entry carries the name at the offset NotProton chose, so it does not count as
+  proof. The compatcheck cases for this fail three times on the old reader.
+- 0012 installed the steamclient hooks from the dlopen, but the steamui hooks (the page patches
+  among them) only from the loader thread, after its 60-second wait for `steamclient.dylib`. When
+  the library loaded after that, nothing installed them. Patch 0017 has a dlopen after the loader
+  thread's wait start a thread that installs them.
+- A failed probe (0011) leaves Steam Play off, and Steam then drops the Windows depots exactly as
+  in the race. `scripts/steam-status` now reports `unsupported` when the library's log from Steam's
+  last start says a probe failed or the signatures are out of date. Hadron.app then says "Hadron
+  needs an update", and the guide's Update Required section covers it.
+
+Tested on the mini with Steam 1797911173, which Steam had updated itself to since the entry above.
+The test used a copy of the 0.4.1-dev.622a5fb runtime with the new library and `steam-status`.
+Steam signed in. The probes passed (tail +16, head +8, flag at 0x810) and the getter was bound
+(`enabled query answered here`, `first enabled query, the flag was 1`). All 8 steamclient hooks and
+2 steamui hooks installed, and the compat page was patched (`[selecttool] 6 gates`). No tool name
+failed to read, and `content_log.txt` had no `removed depots` line. `steam-status` said `installed`
+on the real log, `unsupported` on logs ending in a failed probe or out-of-date signatures, and
+`installed` again once a later start followed.
+
 ## vkd3d-proton named the copy stage after vkCmdUpdateBuffer; with precise barriers its query shader hung the GPU (fixed, #109)
 
 After the Mesa update of #103, a full run of vkd3d-proton's suite (585 tests, stress tests left out)
