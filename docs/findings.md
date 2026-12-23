@@ -6103,7 +6103,7 @@ and so does an application's own `VkPipelineCache`; only the disk cache case was
 The fix is upstream KosmicKrisp code; 0087 fixed the same kind of gap for vertex shaders.
 
 
-## The 0.4.2 candidate's Vulkan run restarted the GPU in the sparse list (open, #131)
+## The 0.4.2 candidate's Vulkan run restarted the GPU in the sparse list: one sparse read test (open, #131)
 
 `scripts/cts.sh vk-full --name rc042-vk-0102` on the mini (M4, macOS 27.2.1; rc-0.4.2 at 098762a,
 five jobs, memory model list skipped) ran from 20:36 to 22:23 on 2026-12-22. About two minutes
@@ -6126,6 +6126,53 @@ The 83 lists before the sparse list finished: 535,133 pass, 140 fail, 6 crash, 6
 `attachment_allocation.roll.86`/`.99`). The first 19 and the 6 `local_read` failures are
 shader key gaps, fixed by reading as Mesa 0103 (#132); the 4 `roll` failures are not explained
 yet.
+
+**Read the next day (2026-12-22/23).** The aliasing failures are a regression from the move to
+Mesa main, fixed as Mesa 0104 (#133); the `roll` failures are cache collisions, fixed by 0103
+(#132). The tripwire was cleared once, with the user's OK, for the runs below.
+
+What restarted the GPU is narrower now, not known. The restart left a report,
+`/Library/Logs/DiagnosticReports/gpuEvent-deqp-vk-2026-12-22-222336.ips`: `restart_reason_desc`
+"BIF0 page fault", a read (`is_read`), `guilty_dm` 3, in `deqp-vk` process 11642, one of the five
+test processes that deqp-runner started together at 22:21:34; Metal logged `IOGPUMetalError` in the
+same process 2 ms after the restart. A GPU page fault, then: the GPU read an address with nothing
+mapped there, not a hang. All five processes were in `sparse_resources.shader_intrinsics` when it
+happened (`2d_sparse_read.r64*`, `2d_sparse_read.r8*`, `2d_array_sparse_fetch.rg8ui.*`, `3d_sparse_fetch`;
+the logs are written in 4 KB blocks, so the last few tests of each are missing from them). The
+kernel's `IOGPUCommandDescriptor::prepare ... preparedBytes != requiredBytes` faults that came
+just before it are not a sign: the same message comes thousands of times in runs without a restart,
+2,000 a minute in other lists of this run and 988 in the aliasing runs below.
+
+The aliasing tests themselves are not it: they ran 1,696 at a time, one process, on three drivers
+below, without a restart. `shader_intrinsics` ran earlier in December, after the move, in #112's
+115,921 sparse and robustness cases (0096) and in #113's check of 0097; neither entry names the Mac,
+but test runs had moved to the mini by then, and neither saw what a restart leaves (failures in every
+process at once). So the fault is either new since 0097 or comes only sometimes, with five processes
+on the GPU: a race until shown otherwise.
+
+**The test that faults, found on 2026-12-23.** The one `shader_intrinsics` test that failed in the run
+before the restart was `2d_sparse_read.r16i.11_37_1_nontemporal` ("Residency comparison failed for
+plane=0 mipmap=0"); it passed in `040-vk-full`. Run alone (one test, one process, the candidate's
+driver with 0104, `--jobs 1`) it failed the same way, and as its process ended, at 00:25:24, the kernel
+restarted the GPU: the same report as the first time (`gpuEvent-deqp-vk-2026-12-23-002524.ips`: "BIF0
+page fault", a read, `guilty_dm` 3). The tripwire stopped the job within a second and is left
+tripped; the mini was fine (one restart, nothing else lost). So the fault needs no other test process:
+one 11x37 16-bit image read through `imageSparseRead` faulted in a process of its own.
+
+What is known about it: an 11x37 image of a 16-bit format lies whole in the mip tail, which the test
+binds; the test leaves every other mip level unbound and reads residency and texels from a compute
+shader. A writable sparse image's residency is read through a read-only twin texture (0026), whose
+tail is mapped separately (`kk_queue_map_tail_page`, mapping only as many of the twin's tail pages as
+`kk_sparse_tail_pages` counts) and whose views 0097 made arrays. A read past what is mapped in a
+twin's tail, or of a twin view whose layout does not match its texture, would be a GPU page fault
+where an unbound tile of the texture itself reads zero. Not tried: the same test without
+`_nontemporal`, other formats at 11x37, and the 0.4.1 driver on the M4 (whether it is a regression
+from 0097 or the move, or the M4), each of which needs the GPU again.
+
+**Sparse off for games is not a way out.** vkd3d-proton reports feature level 12_0 only with Tiled
+Resources Tier 2 (`d3d12_device_determine_max_feature_level`, `libs/vkd3d/device.c`), and its tier
+comes from the driver's sparse support. Without `sparse` in `MESA_KK_EXPERIMENTAL`, every Direct3D 12
+game that asks for 12_0, Teardown and Subnautica 2 among them, would fail to create its device.
 
 
 ## KosmicKrisp's shader keys left out depth clip, depth bounds and the attachment maps (fixed, #132)

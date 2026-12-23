@@ -250,6 +250,18 @@ jobs, results in `build/cts-results/040-*`), each against the last full run:
 | OpenGL ES 3 / ES 2 | 42,494 / 14,312 | 0 / 0 | |
 | Khronos ES 3.1 / ES 3 / ES 2 | 3,951 / 6,457 / 141 | 1 test bug / 0 / 0 | the ES 3.1 failure is the `layered_fbo` test above; 20, 19 and 327 tests that failed in the older Khronos runs pass |
 
+The 0.4.2 release candidate's runs on the Mac mini (M4, macOS 27.2.1, Mesa main of 2026-12-06 with
+the queue through 0104, 2026-12-22 and 23, findings #131 to #133): OpenGL 4.6, 4.2, ES 3 and ES 3.1
+match the table above. The Vulkan run stopped in `sparse-resources` at a GPU restart, a GPU page fault
+that `shader_intrinsics.2d_sparse_read.r16i.11_37_1_nontemporal` causes, alone too (findings #131). The 83 lists before it: 29 tests failed that pass in
+`040-vk-full`, all from shader key gaps that 0103 fixes. The sparse list up to the restart: 300 more,
+the aliasing tests 0104 fixes, and `shader_intrinsics.2d_sparse_read.r16i.11_37_1_nontemporal`. The 13
+lists after it, run on their own with 0104: 129,598 pass, 3 fail, the
+`float_controls.fp32.input_args.sin_denorm_flush_to_zero` tests (compute, vertex, fragment), which pass
+in `040-vk-full` on the M2 Pro and fail on the M4 with 0.4.1's driver too; 46 tests unsupported there
+pass. Not run on the release candidate: the rest of `shader_intrinsics` and `transfer_queue`, and the
+memory model list (`scripts/cts-skip.txt`).
+
 Zink now prints, once per test process, that "incorrect rendering will happen" because the device
 lacks `rectangularLines` (a check upstream added in `75e2bbad1f6`); no test fails for it.
 
