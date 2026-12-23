@@ -2,7 +2,9 @@
  * (all 128 bits), MXCSR and the rest of the x87 stack as they were. Mono's JIT computes Math.Sin
  * and Math.Cos inline with FSIN and FCOS and keeps other doubles live in XMM registers across them.
  * Each instruction runs with a known pattern in XMM0-15 (XMM0-7 for 32-bit), with arguments inside
- * and outside the fast paths' ranges. Exit 0 when everything survives. Build:
+ * and outside the fast paths' ranges. Exit 0 when everything survives. FPTAN and FSINCOS of an
+ * argument of 2^63 or more set C2 and push nothing (Intel SDM vol. 2), so the test pushes 1.0
+ * itself then, to keep the stack's shape; the Windows VM showed that (1e300). Build:
  *   x86_64-w64-mingw32-clang -O2 x87-xmm-registers.c -o x87-xmm-registers64.exe
  *   i686-w64-mingw32-clang -O2 x87-xmm-registers.c -o x87-xmm-registers32.exe */
 #include <stdio.h>
@@ -54,7 +56,7 @@ struct block
            [bl] "i"(offsetof(struct block, below)), [blo] "i"(offsetof(struct block, below_out)), \
            [mi] "i"(offsetof(struct block, mxcsr_in)), [mo] "i"(offsetof(struct block, mxcsr_out)), \
            [xo] "i"(offsetof(struct block, xout)) \
-        : "memory", CLOB)
+        : "memory", "eax", CLOB)
 
 static int check(const char *name, struct block *b)
 {
@@ -103,7 +105,9 @@ int main(void)
             bad += check(name, &b);
             T("fsin", "fsin")
             T("fcos", "fcos")
-            T("fptan", "fptan\n\tfstp %%st(0)")
+            /* out of range (C2 set): nothing was pushed, so push what the next step pops */
+#define PUSHED_IF_C2 "\n\tfnstsw %%ax\n\ttest $0x400, %%ax\n\tjz 1f\n\tfld1\n1:"
+            T("fptan", "fptan" PUSHED_IF_C2 "\n\tfstp %%st(0)")
             T("fpatan", "fld1\n\tfpatan")
             T("fyl2x", "fld1\n\tfyl2x")
             T("fyl2xp1", "fld1\n\tfmul %%st(1), %%st(0)\n\tfyl2xp1")
@@ -111,7 +115,7 @@ int main(void)
             T("fsqrt", "fsqrt")
             T("fprem", "fld1\n\tfxch\n\tfprem\n\tfstp %%st(1)")
             T("fscale", "fld1\n\tfxch\n\tfscale\n\tfstp %%st(1)")
-            T("fsincos", "fsincos\n\tfaddp")
+            T("fsincos", "fsincos" PUSHED_IF_C2 "\n\tfaddp")
             T("frndint", "frndint")
         }
     printf("%s\n", bad ? "FAIL" : "ok");
