@@ -20,6 +20,15 @@ games, and `~/Library/Application Support/notproton/notproton.log` says which pr
 Repair does not help then: leave the beta (Steam **Settings → Interface → Client Beta
 Participation**) until Hadron supports that build.
 
+## Games say "Update Required" or "Invalid platform" after Steam updated
+
+With Hadron 0.4.1, Steam's client of December 2026 (build 1797451042) could start before Hadron's
+setup was in place. Steam then saw Steam Play as off and marked every installed Windows game
+**Update Required**, and a game could fail with *"Invalid platform"*. Your game files and saves are
+not lost. Update Hadron, then start Steam again, open **Downloads** and choose **Update** on each
+game it lists (or wait for Steam to run the updates). Each update only checks the files and
+downloads nothing for the game itself; Steamworks Shared downloads about 160 MB again.
+
 ## Setup fails with "Operation not permitted"
 
 macOS did not let Hadron change Steam. Allow Hadron under **System Settings → Privacy & Security →
