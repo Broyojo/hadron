@@ -3748,3 +3748,13 @@ picker offering Default and Hadron, and the Graphics panel under it.
 Upstream's newer signature database (1790904859.json) is not needed: the pinned 1789086785.json
 resolves 15/15 on 1797451042. Upstream's `b47693e` fixes a 1797451042 change in its multiple
 controller input fix, which this queue does not carry.
+
+**The review of 0010 to 0014.** Four points from an independent review, each fixed in the queue:
+
+- 0013 finds the manager's vtable through the RTTI pass, which took a type name only when it
+  occurred once in `__TEXT` with a NUL before it, and matched a typeinfo's name pointer exactly. On
+  Apple platforms a typeinfo whose name is not unique across images carries bit 63 in that pointer,
+  and a name in `__TEXT,__const` need not follow a NUL. Either would have left the enabled query to
+  the client, and with it the depot race. Patch 0015 ports upstream's `c7551df`, which collects up
+  to 64 copies of the name and lets the vtable shape choose; its cases run as `make rtticheck`
+  (four of the nine fail on the old resolver). A missing manager vtable is now logged as an error.

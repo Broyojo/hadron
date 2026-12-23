@@ -1,0 +1,290 @@
+From 3105bd476e31efada552c00a4f3bc0bc24bc142c Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 01:08:24 -0500
+Subject: [PATCH 15/17] resolver: Find RTTI type names that are not unique or
+ NUL-preceded
+
+The RTTI pass took a type name only when it occurred once in __TEXT
+with a NUL before it, and matched a typeinfo's name pointer exactly.
+A name in __TEXT,__const does not always have a NUL before it, it can
+occur more than once, and on Apple platforms a typeinfo whose name is
+not unique across images carries bit 63 in its name pointer. Any of these left np_rtti_vptr without the vtable: 0013 finds
+CCompatManager's vtable this way, and without it the enabled query is
+left to the client.
+
+Collect up to 64 copies of the name, match name pointers with bit 63
+cleared, skip a typeinfo with no vtable pointer of its own, and let the
+vtable shape decide between them, as before. Log a missing manager
+vtable as an error.
+
+Backported from NotProton commit c7551df ("Fix RTTI lookup for some
+Steam classes", by NotProtonNot). Its cases are in a new rtticheck,
+since the callscheck they were added to postdates this pin.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ Makefile                |  17 +++++-
+ dylib/feats/compat.c    |   4 +-
+ dylib/resolver/anchor.c |  41 +++++++++-----
+ dylib/tests/rtticheck.c | 115 ++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 163 insertions(+), 14 deletions(-)
+ create mode 100644 dylib/tests/rtticheck.c
+
+diff --git a/Makefile b/Makefile
+index 83ffc0e..485cafa 100644
+--- a/Makefile
++++ b/Makefile
+@@ -61,7 +61,7 @@ DEPS := $(OBJS:.o=.d)
+         tests-list overlay-shim overlay-shim-install overlay-shim-tests \
+         overlay-shim-bench iconmaker icon \
+         appinfo helpers-install ntdll-resolve bridge runcheck compatcheck \
+-        compatsvc-check scriptcheck
++        compatsvc-check scriptcheck rtticheck
+ 
+ APP_PAYLOAD := app/Sources/NotProtonApp/Resources/payload
+ 
+@@ -157,6 +157,21 @@ anchorcheck:
+ 	@if [ ! -f dylib/tests/anchorcheck.c ]; then $(call SKIP,anchorcheck,dylib/tests/anchorcheck.c); exit 0; fi; \
+ 	$(MAKE) -s $(ANCHORCHECK) && $(ANCHORCHECK)
+ 
++# RTTI lookups on a synthesised image, no Steam
++RTTICHECK := $(OUT_DIR)/rtticheck
++RTTICHECK_SRCS := dylib/tests/rtticheck.c $(filter-out dylib/tests/anchorcheck.c,$(ANCHORCHECK_SRCS))
++
++$(RTTICHECK): $(RTTICHECK_SRCS)
++	@mkdir -p $(dir $@)
++	$(CC) -arch $(ARCH) -mmacosx-version-min=$(MIN_VER) -std=c17 -g -O1 \
++	  -Wall -Wextra -Wno-unused-parameter -Idylib -Ivendor \
++	  -fsanitize=address,undefined -fno-sanitize-recover=all \
++	  -o $@ $(RTTICHECK_SRCS)
++
++rtticheck:
++	@if [ ! -f dylib/tests/rtticheck.c ]; then $(call SKIP,rtticheck,dylib/tests/rtticheck.c); exit 0; fi; \
++	$(MAKE) -s $(RTTICHECK) && $(RTTICHECK)
++
+ SIGDB_FIXTURES := dylib/tests/sigdb-fixtures
+ 
+ sigdb-fixtures:
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index 1a76be6..2e9edfd 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -499,7 +499,9 @@ int np_compat_bind_manager(const struct mach_header_64 *mh, intptr_t slide,
+         return 0;
+     uintptr_t vptr = np_rtti_vptr(mh, slide, text, text_sz, MANAGER_TYPE);
+     if (!vptr) {
+-        NP_WARN("np_compat_bind_manager: no %s vtable", MANAGER_TYPE);
++        NP_ERR("np_compat_bind_manager: no %s vtable, so the enabled query is left "
++               "to the client and a read before the flag is forced sees Steam Play off",
++               MANAGER_TYPE);
+         return 0;
+     }
+     g_manager_vptr = vptr;
+diff --git a/dylib/resolver/anchor.c b/dylib/resolver/anchor.c
+index d513207..4a30212 100644
+--- a/dylib/resolver/anchor.c
++++ b/dylib/resolver/anchor.c
+@@ -387,8 +387,11 @@ uintptr_t np_locate_anchor(const struct mach_header_64 *mh, intptr_t slide,
+ }
+ 
+ // RTTI pass: mangled type name to typeinfo to vtable
+-static uintptr_t type_name_va(const struct mach_header_64 *mh, intptr_t slide,
+-                              const char *name) {
++#define RTTI_NAMES_MAX 64
++
++// Names in __TEXT,__const don't always have a NUL before them
++static int type_name_vas(const struct mach_header_64 *mh, intptr_t slide,
++                         const char *name, uintptr_t *out) {
+     uintptr_t base;
+     size_t size;
+     if (np_find_segment(mh, slide, "__TEXT", &base, &size) != 0) return 0;
+@@ -397,17 +400,16 @@ static uintptr_t type_name_va(const struct mach_header_64 *mh, intptr_t slide,
+     if (size <= len + 1) return 0;
+ 
+     const char *region = (const char *)base;
+-    uintptr_t found = 0;
+-    for (size_t off = 1; off + len < size; off++) {
++    int n = 0;
++    for (size_t off = 0; off + len < size; off++) {
+         if (region[off] != name[0]) continue;
+-        if (region[off - 1] != '\0') continue;
+         if (memcmp(region + off, name, len) != 0) continue;
+         if (region[off + len] != '\0') continue;
+-        if (found) return 0;            // more than one hit, give up
+-        found = base + off;
++        if (n == RTTI_NAMES_MAX) return -1;
++        out[n++] = base + off;
+         off += len;
+     }
+-    return found;
++    return n;
+ }
+ 
+ // Subclass typeinfos point at their base, so referrers are not unique: a vtable
+@@ -441,14 +443,27 @@ static uintptr_t vptr_from_typeinfo(const struct mach_header_64 *mh, intptr_t sl
+     return found;
+ }
+ 
++static int is_name_va(const uintptr_t *names, int count, uintptr_t v) {
++    if (v < names[0] || v > names[count - 1]) return 0;
++    int lo = 0, hi = count - 1;
++    while (lo <= hi) {
++        int mid = lo + (hi - lo) / 2;
++        if (names[mid] == v) return 1;
++        if (names[mid] < v) lo = mid + 1;
++        else hi = mid - 1;
++    }
++    return 0;
++}
++
+ uintptr_t np_rtti_vptr(const struct mach_header_64 *mh, intptr_t slide,
+                        uintptr_t text_base, size_t text_size,
+                        const char *type_name) {
+     if (!mh || !type_name || !*type_name || !text_base || !text_size) return 0;
+ 
+-    uintptr_t name = type_name_va(mh, slide, type_name);
+-    if (!name) {
+-        NP_WARN("rtti: no unique type name '%s'", type_name);
++    uintptr_t names[RTTI_NAMES_MAX];
++    int count = type_name_vas(mh, slide, type_name, names);
++    if (count <= 0) {
++        NP_WARN("rtti: %s type name '%s'", count ? "too many copies of the" : "no", type_name);
+         return 0;
+     }
+ 
+@@ -463,7 +478,9 @@ uintptr_t np_rtti_vptr(const struct mach_header_64 *mh, intptr_t slide,
+         const uintptr_t *p = (const uintptr_t *)base;
+         size_t n = size / sizeof(uintptr_t);
+         for (size_t i = 1; i < n; i++) {
+-            if (p[i] != name) continue;
++            // Bit 63 is Apple's non-unique RTTI flag
++            if (!is_name_va(names, count, p[i] & ~((uintptr_t)1 << 63))) continue;
++            if (!p[i - 1]) continue;
+             // The name sits at typeinfo+8, so the object starts a slot earlier.
+             uintptr_t vptr = vptr_from_typeinfo(mh, slide, text_base, text_size,
+                                                 base + (i - 1) * sizeof(uintptr_t));
+diff --git a/dylib/tests/rtticheck.c b/dylib/tests/rtticheck.c
+new file mode 100644
+index 0000000..6a11d0e
+--- /dev/null
++++ b/dylib/tests/rtticheck.c
+@@ -0,0 +1,115 @@
++// RTTI lookup on a synthesised image: a type name in __TEXT, typeinfos and vtables in
++// __DATA_CONST, laid out as the cases need. No Steam.
++// The cases are upstream NotProton's, from callscheck.c in c7551df.
++#include "resolver/anchor.h"
++#include <mach-o/loader.h>
++#include <stdio.h>
++#include <string.h>
++
++static _Alignas(4096) unsigned char image[0x4000];
++static int failures, cases;
++
++// __TEXT from 0 to 0x2000, __DATA_CONST from 0x3000 to 0x4000.
++static void reset(void) {
++    memset(image, 0, sizeof(image));
++    struct mach_header_64 *mh = (void *)image;
++    mh->magic = MH_MAGIC_64;
++    mh->ncmds = 2;
++    struct segment_command_64 *text = (void *)(mh + 1);
++    text->cmd = LC_SEGMENT_64;
++    text->cmdsize = sizeof(*text);
++    strcpy(text->segname, "__TEXT");
++    text->vmsize = text->filesize = 0x2000;
++    struct segment_command_64 *data = text + 1;
++    data->cmd = LC_SEGMENT_64;
++    data->cmdsize = sizeof(*data);
++    strcpy(data->segname, "__DATA_CONST");
++    data->vmaddr = data->fileoff = 0x3000;
++    data->vmsize = data->filesize = 0x1000;
++    mh->sizeofcmds = 2 * sizeof(*text);
++}
++
++static void pointer(size_t off, uintptr_t value) {
++    memcpy(image + off, &value, sizeof(value));
++}
++
++// A typeinfo at `ti` naming `name`, and a primary vtable at `vt` pointing at it.
++static void rtti_class(size_t ti, size_t name, uintptr_t mark, size_t vt) {
++    uintptr_t base = (uintptr_t)image;
++    pointer(ti, base + 0x3F00);
++    pointer(ti + 8, (base + name) | mark);
++    pointer(vt - 16, 0);
++    pointer(vt - 8, base + ti);
++    pointer(vt, base + 0x400);
++}
++
++static void check_rtti(const char *label, const char *name, uintptr_t expected) {
++    uintptr_t base = (uintptr_t)image;
++    uintptr_t got = np_rtti_vptr((void *)image, (intptr_t)base, base, 0x2000, name);
++    if (got) got -= base;
++    cases++;
++    if (got == expected) return;
++    failures++;
++    printf("FAIL %s: expected 0x%lx, got 0x%lx\n", label,
++           (unsigned long)expected, (unsigned long)got);
++}
++
++int main(void) {
++    static const char name[] = "25CSteamControllerXInputOSX";
++    const uintptr_t mark = (uintptr_t)1 << 63;
++
++    reset();
++    memcpy(image + 0x1C01, name, sizeof(name));
++    rtti_class(0x3100, 0x1C01, 0, 0x3210);
++    check_rtti("type name after a NUL", name, 0x3210);
++    image[0x1C00] = '(';
++    check_rtti("type name packed after other bytes", name, 0x3210);
++
++    reset();
++    memcpy(image + 0x1C01, name, sizeof(name));
++    rtti_class(0x3100, 0x1C01, mark, 0x3210);
++    check_rtti("type name marked as not unique across images", name, 0x3210);
++
++    reset();
++    memcpy(image + 0x1C00, "P", 1);
++    memcpy(image + 0x1C01, name, sizeof(name));
++    rtti_class(0x3300, 0x1C00, 0, 0x3410);
++    memcpy(image + 0x1D01, name, sizeof(name));
++    rtti_class(0x3100, 0x1D01, 0, 0x3210);
++    check_rtti("a longer name ending in it", name, 0x3210);
++
++    reset();
++    memcpy(image + 0x1C01, name, sizeof(name));
++    memcpy(image + 0x1D01, name, sizeof(name));
++    rtti_class(0x3100, 0x1C01, 0, 0x3210);
++    rtti_class(0x3300, 0x1D01, 0, 0x3410);
++    check_rtti("two copies that reach two vtables", name, 0);
++
++    reset();
++    memcpy(image + 0x1C01, name, sizeof(name));
++    check_rtti("a name no typeinfo points at", name, 0);
++
++    reset();
++    memcpy(image + 0x1C01, name, sizeof(name));
++    rtti_class(0x3100, 0x1C01, 0, 0x3210);
++    pointer(0x3100, 0);
++    check_rtti("a typeinfo with no vtable pointer of its own", name, 0);
++
++    static const char pad[] = "4CPad";
++    reset();
++    for (int k = 0; k < 9; k++) memcpy(image + 0x1C00 + k * sizeof(pad), pad, sizeof(pad));
++    rtti_class(0x3100, 0x1C00 + 8 * sizeof(pad), 0, 0x3210);
++    check_rtti("nine copies, the last one real", pad, 0x3210);
++
++    reset();
++    for (int k = 0; k < 65; k++) memcpy(image + 0x1C00 + k * sizeof(pad), pad, sizeof(pad));
++    rtti_class(0x3100, 0x1C00, 0, 0x3210);
++    check_rtti("more copies than are looked at", pad, 0);
++
++    if (failures) {
++        printf("==> rtticheck: %d of %d cases failed\n", failures, cases);
++        return 1;
++    }
++    printf("==> rtticheck: %d RTTI lookups land where they should\n", cases);
++    return 0;
++}
+-- 
+2.54.0 (Apple Git-157)
+
