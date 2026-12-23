@@ -3758,3 +3758,11 @@ controller input fix, which this queue does not carry.
   the client, and with it the depot race. Patch 0015 ports upstream's `c7551df`, which collects up
   to 64 copies of the name and lets the vtable shape choose; its cases run as `make rtticheck`
   (four of the nine fail on the old resolver). A missing manager vtable is now logged as an error.
+- 0010 checked each tool name with one 64-byte `vm_read_overwrite`. A read that runs into an
+  unmapped page fails as a whole, so a short name near the end of a page failed, as did any name of
+  64 characters or more, and the first failure turned off the tool list until Steam restarted.
+  Patch 0016 reads to the page end and then on into the next page, up to 256 bytes. It gives up on
+  the layout only when no entry the client built reads; a wrong offset reads the wrong field of every
+  entry. A single entry that does not read is skipped, and no name is read through its pointer.
+  NotProton's own entry carries the name at the offset NotProton chose, so it does not count as
+  proof. The compatcheck cases for this fail three times on the old reader.

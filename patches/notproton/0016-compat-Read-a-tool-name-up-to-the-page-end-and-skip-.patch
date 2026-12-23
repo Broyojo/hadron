@@ -1,0 +1,299 @@
+From 46bf6e756a02e42b5c42c279e7b49446d7938da0 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 01:10:47 -0500
+Subject: [PATCH 16/17] compat: Read a tool name up to the page end, and skip
+ one that does not read
+
+0010 checks each tool's name pointer with one 64-byte vm_read_overwrite
+before any name is read, and on the first that fails reads no names for
+the rest of the session. A read that runs into an unmapped page fails
+as a whole, so a short name stored near the end of a page failed, and so
+did any name of 64 characters or more; either turned off NotProton's
+tool list until Steam was restarted.
+
+Read up to the end of the page, then on into the next while no NUL has
+been seen, up to 256 bytes. Give up on the layout only when no entry
+the client built reads: a wrong offset reads the wrong field of every
+entry, while one entry that does not read among others that do is that
+entry's own. That entry is skipped, and no name is read through its
+pointer, so nothing is read that the check did not pass. NotProton's own
+entry carries the name NotProton wrote at the offset it chose, so it
+does not count towards the layout reading.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/feats/compat.c      | 83 ++++++++++++++++++++++++--------
+ dylib/tests/compatcheck.c | 99 ++++++++++++++++++++++++++++++++++-----
+ 2 files changed, 150 insertions(+), 32 deletions(-)
+
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index 2e9edfd..2abed23 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -635,46 +635,92 @@ void np_compat_set_register_fn(uintptr_t yld_register_tool) {
+ 
+ // A name pointer that faults, or points at bytes that are not a short printable
+ // string, means the probed offset is not where this client keeps the name. Read
+-// through the kernel so a wrong pointer fails the read instead of the client.
++// through the kernel so a wrong pointer fails the read instead of the client. A read
++// stops at the end of a page, because one that runs into an unmapped page fails as a
++// whole, and the next page is read only while no NUL has been seen.
++#define NAME_READ_MAX 256
++
+ static int readable_name(uint64_t p) {
+-    char buf[64];
+-    vm_size_t got = 0;
++    char buf[NAME_READ_MAX];
+     if (p < 0x100000000ULL || p >= 0x800000000000ULL) return 0;
+-    if (vm_read_overwrite(mach_task_self(), (vm_address_t)p, sizeof(buf), (vm_address_t)buf, &got)
+-        != KERN_SUCCESS || !got)
+-        return 0;
+-    for (vm_size_t i = 0; i < got; i++) {
+-        if (!buf[i]) return i > 0;
+-        if ((unsigned char)buf[i] < 0x20 || (unsigned char)buf[i] > 0x7e) return 0;
++    const uint64_t page = (uint64_t)vm_page_size;
++    size_t have = 0;
++    while (have < sizeof(buf)) {
++        uint64_t at = p + have;
++        size_t want = (size_t)(page - (at & (page - 1)));
++        if (want > sizeof(buf) - have) want = sizeof(buf) - have;
++        vm_size_t got = 0;
++        if (vm_read_overwrite(mach_task_self(), (vm_address_t)at, want,
++                              (vm_address_t)(buf + have), &got) != KERN_SUCCESS || !got)
++            return 0;
++        for (size_t i = have; i < have + got; i++) {
++            if (!buf[i]) return i > 0;
++            if ((unsigned char)buf[i] < 0x20 || (unsigned char)buf[i] > 0x7e) return 0;
++        }
++        have += got;
+     }
+     return 0;
+ }
+ 
++// The name NotProton registers its own entry under. The client keeps the pointer, so an
++// entry carrying it reads at whatever offset NotProton wrote it to, and says nothing
++// about whether that offset is the client's.
++static const char g_own_name[] = TOOL_DIR_NAME;
++
++_Static_assert(COMPAT_MANAGER_TOOLS_MAX <= 64, "one bit per entry of a checked list");
++
+ static const uint8_t *g_checked_array;
+ static uint32_t g_checked_count;
++static uint64_t g_unreadable;   // entries of the checked list whose name did not read
+ static int g_layout_bad;
+ 
++// A wrong name offset reads the wrong field of every entry the client built, so the
++// layout is taken as wrong, for the rest of the session, only when none of them reads.
++// One entry that does not read among others that do is skipped: no name is read
++// through its pointer, and the list is checked again when the client replaces it.
+ int np_compat_names_readable(const uint8_t *array, uint32_t count) {
+     if (g_layout_bad) return 0;
+     if (array == g_checked_array && count == g_checked_count) return 1;
++    uint64_t unreadable = 0;
++    uint32_t bad = 0, first_bad = 0, proven = 0;
+     for (uint32_t i = 0; i < count; i++) {
+         const uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
+         uint64_t p = *(const uint64_t *)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+-        if (p && !readable_name(p)) {
+-            g_layout_bad = 1;
+-            NP_ERR("np_compat: tool %u of %u has no readable name at +0x%x, so NotProton "
+-                   "leaves the tool list alone", i, count,
+-                   np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+-            return 0;
++        if (!p) continue;
++        if (!readable_name(p)) {
++            if (!bad++) first_bad = i;
++            unreadable |= 1ULL << i;
++        } else if (p != (uint64_t)(uintptr_t)g_own_name) {
++            proven++;
+         }
+     }
++    if (bad && !proven) {
++        g_layout_bad = 1;
++        NP_ERR("np_compat: tool %u of %u has no readable name at +0x%x and no other "
++               "tool's does, so NotProton leaves the tool list alone", first_bad, count,
++               np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
++        return 0;
++    }
++    if (bad)
++        NP_WARN("np_compat: %u of %u tools have no readable name at +0x%x (the first is "
++                "tool %u) while %u others do; those are skipped", bad, count,
++                np_compat_tool_off(COMPAT_TOOL_NAME_OFF), first_bad, proven);
+     g_checked_array = array;
+     g_checked_count = count;
++    g_unreadable = unreadable;
+     return 1;
+ }
+ 
++static int unreadable_entry(const void *tool) {
++    if (!g_unreadable || !g_checked_array) return 0;
++    uintptr_t t = (uintptr_t)tool, a = (uintptr_t)g_checked_array;
++    size_t stride = np_compat_tool_stride();
++    if (t < a || (t - a) % stride || (t - a) / stride >= g_checked_count) return 0;
++    return (int)((g_unreadable >> ((t - a) / stride)) & 1);
++}
++
+ const char *np_compat_tool_name(const void *tool) {
+-    if (!tool || g_layout_bad) return NULL;
++    if (!tool || g_layout_bad || unreadable_entry(tool)) return NULL;
+     return *(const char *const *)((const uint8_t *)tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
+ }
+ 
+@@ -722,13 +768,12 @@ void np_compat_register_crossover(void *compat_mgr) {
+     }
+     memset(tool, 0, sizeof(tool));
+ 
+-    static const char name[]        = TOOL_DIR_NAME;
+     static const char display[]     = TOOL_DISPLAY_NAME;
+     static const char from_oslist[] = "windows";
+     static const char to_oslist[]   = "macos";
+ 
+     *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF))      = COMPAT_TOOL_FLAG_NO_APP;
+-    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF))    = name;
++    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF))    = g_own_name;
+     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = display;
+     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) =
+         np_compat_tool_dir();
+@@ -739,7 +784,7 @@ void np_compat_register_crossover(void *compat_mgr) {
+     registered = 1;
+     g_yld_register_tool(compat_mgr, tool);
+     NP_LOG("np_compat_register_crossover: registered %s into manager 0x%llx",
+-           name, (unsigned long long)(uintptr_t)compat_mgr);
++           g_own_name, (unsigned long long)(uintptr_t)compat_mgr);
+ }
+ 
+ void *np_compat_registered_tool(void *compat_mgr) {
+diff --git a/dylib/tests/compatcheck.c b/dylib/tests/compatcheck.c
+index c307bd4..5f06406 100644
+--- a/dylib/tests/compatcheck.c
++++ b/dylib/tests/compatcheck.c
+@@ -189,32 +189,104 @@ static void head_shift_cases(void) {
+     g_tool_shift = 0;
+ }
+ 
++static void name_at(uint8_t *list, uint32_t i, const void *p) {
++    *(const void **)(list + (size_t)i * np_compat_tool_stride()
++                     + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = p;
++}
++
++static void forget_checks(void) {
++    g_layout_bad = 0;
++    g_checked_array = NULL;
++    g_unreadable = 0;
++}
++
+ static void unreadable_name_cases(void) {
+     static uint8_t mgr[0x400];
+-    uint8_t *list = calloc(2, np_compat_tool_stride());
++    const void *unmapped = (const void *)0x7600000000ULL;
++    uint8_t *list = calloc(3, np_compat_tool_stride());
+     *(uint8_t **)(mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = list;
+     *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 2;
+-    *(const char **)(list + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = TOOL_DIR_NAME;
+-    *(uint64_t *)(list + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
+-        0x7600000000ULL;
+-    g_layout_bad = 0;
+-    g_checked_array = NULL;
+-    check(np_compat_registered_tool(mgr) == NULL, "a list with an unreadable name is not walked");
++
++    // One name that does not read among names that do is that entry's, not the layout's.
++    name_at(list, 0, TOOL_DIR_NAME);
++    name_at(list, 1, unmapped);
++    forget_checks();
++    check(np_compat_registered_tool(mgr) == list,
++          "a list with one unreadable name among readable ones is still walked");
++    check(np_compat_tool_name(list + np_compat_tool_stride()) == NULL,
++          "but no name is read through the unreadable entry");
++    check(np_compat_tool_name(list) != NULL && !g_layout_bad,
++          "and the others still read, with the layout not given up");
++
++    // Every name failing is the layout.
++    name_at(list, 0, unmapped);
++    forget_checks();
++    check(np_compat_registered_tool(mgr) == NULL, "a list where no name reads is not walked");
+     check(np_compat_tool_name(list) == NULL, "and no name is read from it afterwards");
++    name_at(list, 0, TOOL_DIR_NAME);
++    *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 3;
++    check(np_compat_registered_tool(mgr) == NULL,
++          "nor from any list after it, for the rest of the session");
++
++    // NotProton's own entry reads at whatever offset NotProton wrote its name to.
++    *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 2;
++    name_at(list, 0, g_own_name);
++    name_at(list, 1, unmapped);
++    forget_checks();
++    check(np_compat_registered_tool(mgr) == NULL,
++          "NotProton's own entry does not vouch for a layout no other entry reads in");
+ 
+     // A pointer into readable memory that is not a string is no name either.
+     static const uint8_t junk[16] = { 0x01, 0x02, 0xff, 0x00 };
+-    *(const uint8_t **)(list + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
+-        junk;
+-    g_layout_bad = 0;
+-    g_checked_array = NULL;
++    name_at(list, 0, junk);
++    name_at(list, 1, NULL);
++    forget_checks();
+     check(np_compat_registered_tool(mgr) == NULL, "a name that is not printable is refused");
+ 
+-    g_layout_bad = 0;
+-    g_checked_array = NULL;
++    forget_checks();
+     free(list);
+ }
+ 
++// Names next to an unmapped page, and long ones: a read stops at the page end.
++static void name_read_cases(void) {
++    size_t page = (size_t)vm_page_size;
++    uint8_t *map = mmap(NULL, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (map == MAP_FAILED) {
++        check(0, "three pages map for the name reads");
++        return;
++    }
++    mprotect(map + 2 * page, page, PROT_NONE);
++    char *end = (char *)map + 2 * page;      // the first unreadable byte
++
++    memset(map, 'a', 2 * page);
++    end[-1] = 0;
++    strcpy(end - 10, "notproton");
++    check(readable_name((uint64_t)(uintptr_t)(end - 10)),
++          "a name that ends on the last byte before an unmapped page reads");
++
++    memcpy(end - page - 4, "Prot", 4);
++    memcpy(end - page, "on_9", 5);
++    check(readable_name((uint64_t)(uintptr_t)(end - page - 4)),
++          "a name that runs on into the next mapped page reads");
++
++    memset(map, 'a', 2 * page);
++    char *at = (char *)map + 100;
++    at[100] = 0;
++    check(readable_name((uint64_t)(uintptr_t)at), "a name of 100 characters reads");
++    at[100] = 'a';
++    at[NAME_READ_MAX - 1] = 0;
++    check(readable_name((uint64_t)(uintptr_t)at), "a name that fills the read bound reads");
++    at[NAME_READ_MAX - 1] = 'a';
++    at[NAME_READ_MAX] = 0;
++    check(!readable_name((uint64_t)(uintptr_t)at), "a name past the read bound does not");
++
++    check(!readable_name((uint64_t)(uintptr_t)(end - 16)),
++          "printable bytes that run into an unmapped page are no name");
++    check(!readable_name((uint64_t)(uintptr_t)end), "an unmapped name pointer is no name");
++
++    munmap(map, 3 * page);
++}
++
+ static void enabled_cases(void) {
+     g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
+ 
+@@ -407,6 +479,7 @@ int main(void) {
+     oslist_cases();
+     head_shift_cases();
+     unreadable_name_cases();
++    name_read_cases();
+     enabled_cases();
+     getter_cases();
+     manager_cases();
+-- 
+2.54.0 (Apple Git-157)
+
