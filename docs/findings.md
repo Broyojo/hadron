@@ -6590,6 +6590,15 @@ views mapped with execute access as well as for images, so other views cost noth
 Unchanged with it: `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `writecopy-image` and
 `writecopy-file` (both architectures), `hello`.
 
+A real JIT: a self-contained single-file .NET 10 console program (`dotnet publish -r win-x64
+--self-contained -p:PublishSingleFile=true`) that compiles and runs 2,000 expression trees. Windows:
+passes. The candidate's runtime: it hangs at start with every thread waiting, twice out of two (stopped
+after 90 s); with 0081 it passes, twice out of two. Single-file .NET maps the code of the assemblies
+in its bundle as views of the file, and .NET 7 and later double-map the code they generate (W^X), so
+64-bit programs on .NET 7 or later (launchers, tools, some games) are the most likely to have met
+this. The 32-bit build of the same program spins at 100% CPU on both runtimes after a burst of
+`InitializeContext2` calls on its main thread: a separate problem, not investigated yet.
+
 **Limit, not fixed.** Code rewritten through another view of the same memory without
 `FlushInstructionCache` runs stale under FEX (the test prints it, not counted): FEX finds writes to
 code by the address written, and a write through the alias has another address. An x86 CPU sees it.
