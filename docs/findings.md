@@ -3766,3 +3766,20 @@ controller input fix, which this queue does not carry.
   entry. A single entry that does not read is skipped, and no name is read through its pointer.
   NotProton's own entry carries the name at the offset NotProton chose, so it does not count as
   proof. The compatcheck cases for this fail three times on the old reader.
+- 0012 installed the steamclient hooks from the dlopen, but the steamui hooks (the page patches
+  among them) only from the loader thread, after its 60-second wait for `steamclient.dylib`. When
+  the library loaded after that, nothing installed them. Patch 0017 has a dlopen after the loader
+  thread's wait start a thread that installs them.
+- A failed probe (0011) leaves Steam Play off, and Steam then drops the Windows depots exactly as
+  in the race. `scripts/steam-status` now reports `unsupported` when the library's log from Steam's
+  last start says a probe failed or the signatures are out of date. Hadron.app then says "Hadron
+  needs an update", and the guide's Update Required section covers it.
+
+Tested on the mini with Steam 1797911173, which Steam had updated itself to since the entry above.
+The test used a copy of the 0.4.1-dev.622a5fb runtime with the new library and `steam-status`.
+Steam signed in. The probes passed (tail +16, head +8, flag at 0x810) and the getter was bound
+(`enabled query answered here`, `first enabled query, the flag was 1`). All 8 steamclient hooks and
+2 steamui hooks installed, and the compat page was patched (`[selecttool] 6 gates`). No tool name
+failed to read, and `content_log.txt` had no `removed depots` line. `steam-status` said `installed`
+on the real log, `unsupported` on logs ending in a failed probe or out-of-date signatures, and
+`installed` again once a later start followed.
