@@ -1,0 +1,129 @@
+From 7f63b32e358b9be8ae8ca619dbb2f3c682192c0a Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 22:45:43 -0500
+Subject: [PATCH] kk: Hash depth clip, depth bounds and attachment maps into
+ shader keys
+
+The shader keys left out state that the vertex and fragment shaders are
+compiled from:
+
+- whether depth clamp and clip can both be off, for which kk_lower_hw_vs
+  adds the viewport Z transform, and whether both can be on, for which
+  kk_lower_fs clamps the fragment depth; both follow the static values
+  and the dynamic state bits;
+- whether the fragment shader may need the depth bounds variant, which
+  follows the dynamic depth bounds enable bit, and the static enable
+  also when other depth/stencil state is dynamic;
+- the input attachment and color attachment location maps, from which
+  msl_nir_lower_input_attachments, the blend lowering and the render
+  target formats are built, and the color attachment count.
+
+Pipelines that differed only there got the same cache entry, and with
+the device's memory cache and the disk cache the second was served the
+first one's shaders. In the Vulkan CTS this failed
+extended_dynamic_state's depth_clip_enable_true_to_false and
+depth_bounds_test_enable tests, ds_state.depth_bounds_1, and the
+dynamic_rendering local_read tests whose read pipelines differ only in
+their input attachment map.
+
+The new fields are the lowering decisions themselves, so pipelines that
+lower the same way still share their shaders.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 41 +++++++++++++++++++++++++-----
+ 1 file changed, 34 insertions(+), 7 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index 3ca8ce80208..b31bfb1b1ab 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -108,9 +108,18 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
+       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_DS_STENCIL_WRITE_MASK));
+ }
+ 
++/* Lowering decisions that the keys below have to hold */
++static bool
++kk_is_possible_both_depth_clip_clamp(
++   const struct vk_graphics_pipeline_state *state, bool enabled);
++static bool
++kk_fs_may_use_depth_bounds(const struct vk_graphics_pipeline_state *state);
++
+ struct kk_vs_key {
+    enum mesa_prim prim;
+    struct vk_vertex_input_state vi;
++   /* kk_lower_hw_vs adds the viewport Z transform emulation */
++   bool disabled_depth_clamp_clip;
+ };
+ 
+ static enum mesa_prim
+@@ -128,9 +137,12 @@ kk_populate_vs_key(struct kk_vs_key *key,
+    memset(key, 0, sizeof(*key));
+    key->prim = kk_assembled_prim(state);
+    key->vi = *state->vi;
++   key->disabled_depth_clamp_clip =
++      kk_is_possible_both_depth_clip_clamp(state, false);
+ }
+ 
+ struct kk_fs_key {
++   uint8_t color_attachment_count;
+    VkFormat color_formats[MESA_VK_MAX_COLOR_ATTACHMENTS];
+    struct vk_color_blend_state color_blend;
+    struct vk_depth_stencil_state ds;
+@@ -142,8 +154,16 @@ struct kk_fs_key {
+    bool has_depth;
+    bool has_stencil;
+    bool dynamic_input_attachment_map;
+-   uint8_t depth_input_att;
+-   uint8_t stencil_input_att;
++   bool has_ial;
++   bool has_cal;
++   /* kk_lower_fs adds the combined depth clamp and clip emulation */
++   bool combined_depth_clamp_clip;
++   /* kk_compile_shader builds the depth bounds variant */
++   bool may_use_depth_bounds;
++   /* Lowered into the shader by msl_nir_lower_input_attachments, and the
++    * color map also places the outputs, blend and render targets */
++   struct vk_input_attachment_location_state ial;
++   struct vk_color_attachment_location_state cal;
+ };
+ 
+ static void
+@@ -154,6 +174,7 @@ kk_populate_fs_key(struct kk_fs_key *key,
+ 
+    /* Required since we [de]serialize blend, and render target swizzle for
+     * non-native formats */
++   key->color_attachment_count = state->rp->color_attachment_count;
+    memcpy(key->color_formats, state->rp->color_attachment_formats,
+           sizeof(key->color_formats));
+ 
+@@ -177,13 +198,19 @@ kk_populate_fs_key(struct kk_fs_key *key,
+    key->has_stencil =
+       state->rp->stencil_attachment_format != VK_FORMAT_UNDEFINED;
+ 
+-   /* Values that modify if a forced depth is present or not */
+-   key->depth_input_att =
+-      state->ial ? state->ial->depth_att : MESA_VK_ATTACHMENT_NO_INDEX;
+-   key->stencil_input_att =
+-      state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
++   /* The whole maps, which also decide whether a depth write is forced */
++   key->has_ial = state->ial != NULL;
++   if (state->ial)
++      key->ial = *state->ial;
++   key->has_cal = state->cal != NULL;
++   if (state->cal)
++      key->cal = *state->cal;
+    key->dynamic_input_attachment_map =
+       BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_INPUT_ATTACHMENT_MAP);
++
++   key->combined_depth_clamp_clip =
++      kk_is_possible_both_depth_clip_clamp(state, true);
++   key->may_use_depth_bounds = kk_fs_may_use_depth_bounds(state);
+ }
+ 
+ enum kk_feature_key {
+-- 
+2.54.0 (Apple Git-157)
+
