@@ -64,20 +64,44 @@ PREFIX="${WINEPREFIX:-$HADRON_PREFIX}"
 # program's own start, Wine made it only after those steps had found no system directories, and
 # the first run got Wine's own d3d9, on wined3d, and Wine's d3d12 (docs/findings.md #127).
 # scripts/steam-run makes a game's prefix itself before it gets here. One launch at a time makes
-# it: a second waits on the lock, then finds it made.
-if [ ! -f "$PREFIX/system.reg" ]; then
+# it: a second waits on the lock, then finds it made. A wineboot that fails part way can leave
+# system.reg behind, so the prefix counts as made only once .hadron-play-creating is gone. A
+# folder that was empty when this began is Hadron's alone and is removed again on a failure, as
+# scripts/steam-run does; one that held files is left as it is, and the next launch tries again.
+creating="$PREFIX/.hadron-play-creating"
+if [ ! -f "$PREFIX/system.reg" ] || [ -f "$creating" ]; then
     mkdir -p "$PREFIX" || exit 1
     exec 9>"$PREFIX/.hadron-play-lock"
-    lockf -s -t 600 9 || { echo "another launch has been making $PREFIX for ten minutes" >&2; exit 1; }
-    if [ ! -f "$PREFIX/system.reg" ]; then
+    lockf -s -t 600 9; locked=$?
+    if [ "$locked" -eq 75 ]; then
+        echo "another launch has been making $PREFIX for ten minutes" >&2; exit 1
+    elif [ "$locked" -ne 0 ]; then
+        echo "cannot lock $PREFIX/.hadron-play-lock (lockf exit status $locked)" >&2; exit 1
+    fi
+    if [ ! -f "$PREFIX/system.reg" ] || [ -f "$creating" ]; then
         echo "creating prefix $PREFIX" >&2
+        if [ ! -f "$creating" ]; then
+            if [ -z "$(ls -A "$PREFIX" | grep -Fvx .hadron-play-lock)" ]; then
+                echo empty > "$creating"
+            else
+                echo kept > "$creating"
+            fi || exit 1
+        fi
         # mshtml off, as below: otherwise wineboot waits on the Gecko install dialog.
-        if ! env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+        if env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
                 TMPDIR="${TMPDIR:-/tmp}" WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml=" \
                 DYLD_FALLBACK_LIBRARY_PATH="$HADRON_LIBPATH" \
-                sh -c '"$1/dist/bin/wine" wineboot --init && "$1/dist/bin/wineserver" -w' sh "$ROOT" >&2 9>&- ||
-           [ ! -f "$PREFIX/system.reg" ]; then
-            echo "creating the prefix $PREFIX failed" >&2
+                sh -c '"$1/dist/bin/wine" wineboot --init && "$1/dist/bin/wineserver" -w' sh "$ROOT" >&2 9>&- &&
+           [ -f "$PREFIX/system.reg" ]; then
+            rm -f "$creating"
+        else
+            WINEPREFIX="$PREFIX" "$ROOT/dist/bin/wineserver" -k 2>/dev/null 9>&-
+            if [ "$(cat "$creating" 2>/dev/null)" = empty ]; then
+                rm -rf "$PREFIX"
+                echo "creating the prefix $PREFIX failed; it is removed again" >&2
+            else
+                echo "creating the prefix $PREFIX failed; it held files before, so it is left as it is, and the next launch tries again" >&2
+            fi
             exit 1
         fi
     fi
