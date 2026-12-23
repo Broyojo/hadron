@@ -29,6 +29,14 @@ not lost. Update Hadron, then start Steam again, open **Downloads** and choose *
 game it lists (or wait for Steam to run the updates). Each update only checks the files and
 downloads nothing for the game itself; Steamworks Shared downloads about 160 MB again.
 
+The same can happen after a later Steam update that Hadron does not support yet. When Hadron does
+not recognise how a new Steam build is laid out, it leaves Steam alone rather than risk a crash:
+Steam starts and signs in, but runs without Hadron, so it again marks Windows games **Update
+Required**. Hadron's window then says **Hadron needs an update** (`hadron status` prints the same),
+and `~/Library/Application Support/notproton/notproton.log` says which probe failed. Repair does
+not help here. Nothing is lost, and it is recoverable: update Hadron once a version that supports
+the new Steam is out, restart Steam, then choose **Update** on each game in **Downloads**, as above.
+
 ## Setup fails with "Operation not permitted"
 
 macOS did not let Hadron change Steam. Allow Hadron under **System Settings → Privacy & Security →
