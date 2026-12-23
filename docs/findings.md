@@ -6554,3 +6554,47 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## Unreal Engine games could hang on their splash screen: a lock-order inversion in winemac's surface flush (fixed, #138)
+
+Brick Rigs (552100, Unreal Engine 4, DXMT) stayed on its splash screen in two launches out of three
+on the 0.4.2 release candidate (Mac mini M4, macOS 27.2.1, 2026-12-23), the game process idle at
+1-2% CPU; the third launch reached the menu and played at 110-120 fps. `sample` showed two threads
+waiting on each other's mutex (function names from a build of the same source with symbols,
+matched instruction by instruction):
+
+- the main thread: `NtUserCreateWindowEx` → `apply_window_pos` → `macdrv_WindowPosChanged` (or
+  `macdrv_WindowPosChanging` → `create_cocoa_window`), holding winemac's `win_data_mutex`, →
+  `set_cocoa_window_properties` → `NtUserGetWindowLongW` → `user_lock`, waiting;
+- the splash thread: `NtUserSetLayeredWindowAttributes` → `update_window_state` →
+  `apply_window_pos`, holding win32u's user lock, → `update_surface_region` →
+  `window_surface_set_shape` → `window_surface_flush` → `macdrv_surface_flush` → `get_win_data`,
+  waiting.
+
+The driver everywhere takes `win_data_mutex` first and then calls win32u, which takes the user
+lock. Upstream's "winemac.drv: Hide client_view when flushing window surfaces." (`1a1d1f3f382`,
+August 2026, for the Elite Dangerous launcher) made the surface flush take `win_data_mutex`, and
+win32u flushes with its user lock held when it applies a window position, so the flush takes them
+in the other order. Upstream's master still has it (checked 2026-12-23). An Unreal Engine splash
+thread fades its layered window in while the main thread creates the game window, which is the
+pattern that meets it.
+
+`tests/win/layered-splash-race.c` does that in a loop: a thread sets a layered window's alpha and
+repaints it, the main thread creates, restyles and destroys top-level windows, and a watcher
+reports a hang when either stops for ten seconds. Through the release candidate's runtime it hung
+in both runs, at once (`HANG splash_steps=0 main_steps=0`, then `splash_steps=8 main_steps=1`),
+with the same two stacks as Brick Rigs; with the fix, four runs of 40 s passed (about 12,500
+splash steps and 1,850 windows each).
+
+The fix (Wine 0084) takes the hide out from under the lock: the Cocoa window keeps the client view
+it shows, set on the main thread after the request that shows it, and the flush queues a main-thread
+block that hides that view (unless an external Metal layer presents into it, as before) and counts
+the hide in an atomic. The window's data stores the count it saw when it last showed a view and
+treats the view as hidden when the count has moved, which is what the flush's `client_view = NULL`
+did. The flush now takes no driver lock and doesn't wait. Cost: one queued main-thread block per
+flush where there was a lock and a queued `setHidden:`; nothing on the present path but an atomic
+load.
+
+Not yet checked: Brick Rigs itself with the fix, which needs it in a runtime Steam starts (the
+runtime link was not changed for this). The fix is general (any program with a layered window on one
+thread and window creation on another), and worth sending upstream.
