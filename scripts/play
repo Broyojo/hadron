@@ -355,6 +355,9 @@ fi
 # #128). The two modes get a cache each. The path is the prefix's LOCALAPPDATA, which is under the
 # Windows user named by USER (wineboot), and lies outside FEX's own DiskCache folder, whose other
 # subfolders FEX deletes when it starts.
+# Hardware TSO is on unless the user sets HADRON_HARDWARE_TSO to something other than 1: it was as
+# fast or faster in every game measured, with no reordering in tests/win/mp-litmus.c (#143).
+HADRON_HARDWARE_TSO="${HADRON_HARDWARE_TSO:-1}"
 if [ "${HADRON_HARDWARE_TSO:-}" = 1 ] && [ -z "${FEX_DISKCACHEPATH:-}" ]; then
     set -- "FEX_DISKCACHEPATH=C:\\users\\$USER\\AppData\\Local\\fex-emu\\DiskCache-HardwareTSO\\" "$@"
 fi
