@@ -6583,17 +6583,25 @@ pattern that meets it.
 repaints it, the main thread creates, restyles and destroys top-level windows, and a watcher
 reports a hang when either stops for ten seconds. Through the release candidate's runtime it hung
 in both runs, at once (`HANG splash_steps=0 main_steps=0`, then `splash_steps=8 main_steps=1`),
-with the same two stacks as Brick Rigs; with the fix, four runs of 40 s passed (about 12,500
-splash steps and 1,850 windows each).
+with the same two stacks as Brick Rigs; with the fix as committed, three runs of 40 s passed (12,400
+to 14,600 splash steps and 1,800 to 2,100 windows each; four more passed with the first version), and
+`tests/win/gltri.c` (a client surface, Zink) and `tests/win/d3d11tri.c` (DXMT's external view) drew
+their triangles at 60 fps through the same runtime.
 
-The fix (Wine 0084) takes the hide out from under the lock: the Cocoa window keeps the client view
-it shows, set on the main thread after the request that shows it, and the flush queues a main-thread
-block that hides that view (unless an external Metal layer presents into it, as before) and counts
-the hide in an atomic. The window's data stores the count it saw when it last showed a view and
-treats the view as hidden when the count has moved, which is what the flush's `client_view = NULL`
-did. The flush now takes no driver lock and doesn't wait. Cost: one queued main-thread block per
-flush where there was a lock and a queued `setHidden:`; nothing on the present path but an atomic
-load.
+The fix (Wine 0084) takes the hide out from under the lock: the Cocoa window keeps (retains) the
+client view it shows, set on the main thread after the request that shows it, and the flush queues a
+main-thread block that hides that view, unless an external Metal layer presents into it, as before.
+The flush counts its request in an atomic at once, not when the block runs; the window's data stores
+the count it saw when it last showed a view and treats the view as hidden when the count has moved
+(unless an external layer presents into it), which is what the flush's `client_view = NULL` did. So
+a present or a DXMT lookup after the flush queues its show after the hide, and the last request wins,
+as under the lock. A review of the first version (given the code, not the conclusion) found that it
+counted the hide only when the block ran, so a DXMT device made right after a GDI paint could attach
+to a view about to be hidden; it also found a missing check for a window surface without a Cocoa
+window, and that a Cocoa window made again by `SetParent` never learned of the view. All three are
+fixed in the version committed. The flush now takes no driver lock and doesn't wait. Cost: one queued
+main-thread block per flush where there was a lock and a queued `setHidden:`; nothing on the present
+path but an atomic load.
 
 Not yet checked: Brick Rigs itself with the fix, which needs it in a runtime Steam starts (the
 runtime link was not changed for this). The fix is general (any program with a layered window on one
