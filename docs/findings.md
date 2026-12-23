@@ -6070,3 +6070,19 @@ and so does an application's own `VkPipelineCache`; only the disk cache case was
 
 The fix is upstream KosmicKrisp code; 0087 fixed the same kind of gap for vertex shaders.
 
+
+## The 0.4.2 candidate's Vulkan run restarted the GPU in the sparse list (open, #131)
+
+`scripts/cts.sh vk-full --name rc042-vk-0102` on the mini (M4, macOS 27.2.1; rc-0.4.2 at 098762a,
+five jobs, memory model list skipped) ran from 20:36 to 22:23 on 2026-12-22. About two minutes
+into `vk-default-sparse-resources` the kernel logged `GPURestartBegin stampIdx=25 type=1`, the
+tripwire stopped the run, and the lists after it did not run. The tripwire is left tripped.
+
+Before the restart, 300 `sparse_resources.image_sparse_memory_aliasing` tests (`2d`, `2d_array`,
+`cube`, `cube_array`; 8, 16 and 32-bit formats) had failed, each with only "Failed". All 300 passed in
+`040-vk-full` (M2 Pro, 2026-11-24). The five tests begun last were finished or NotSupported in
+their logs, so the log does not name the test that restarted the GPU. Not known yet: whether
+`test-0.4.2-np-race` or 0.4.1 fail the same tests on the M4 (that is, a regression or a difference
+between the M2 Pro and the M4), and which test hung the GPU. Games get sparse:
+`scripts/play` sets `MESA_KK_EXPERIMENTAL=dgc,xfb,sparse`. Results are in
+`build/cts-results/rc042-vk-0102` of the mini's rc042 checkout; the earlier lists of the run are there too.
