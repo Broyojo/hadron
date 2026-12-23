@@ -5529,6 +5529,24 @@ Seen on the way: with hardware TSO (`HADRON_HARDWARE_TSO=1`) the 32-bit array, `
 `Dictionary` loops ran 1.7-3.6 times faster, and the float loops 10-15% slower (the 64-bit `Vector2`
 loop 2.4 times slower). Not followed up yet.
 
+Checked against Windows 11 (build 26300, a Haswell CPU under KVM) on 2026-12-23. `math-sweep`'s
+results were compared bit for bit with those under Hadron, in both modes. In double precision the mode
+differs from Windows in more than transcendental rounding:
+
+- FSIN, FCOS, FPTAN and FPATAN are 1 to 4 ulps off in about half of the in-range inputs (fcos: 3,701
+  at 1 ulp and 1,296 at 2-4 ulps, of 7,876).
+- FIST and FISTTP of a value out of the integer's range saturate (0x7fffffff) or wrap (16 bits),
+  where x86 stores the integer indefinite (0x80000000, 0x8000): 2,776 cases. A program that converts
+  an overflowing value, or a NaN, to an integer with x87 gets a different number than on Windows.
+- FYL2X(1) is not 0, FXTRACT is wrong for some denormals, and at precision control 64 FSQRT is 1 ulp
+  off in 31 cases.
+
+SSE arithmetic is identical in both modes. With `FEX_X87REDUCEDPRECISION=0` the differences above go
+away. The ones that stay in both modes (C2 handling for operands of 2^63 and more, FPREM in one step,
+F2XM1 and FYL2XP1 of tiny arguments, the hardware's 66-bit pi, and the sign of the default NaN in the
+CRT) are FEX's or Wine's in either mode, and not changed by this setting. The mode stays on by default,
+as FEX's own Steam tool ships it, with `=0` as the setting for a game whose numbers come out wrong.
+
 ## mtld3d lacked three fixed-function texture operations, and Pathologic refused to start (fixed, #120)
 
 Pathologic Classic HD (384110, D3D9, 32-bit) quit at start with "Device doesn't support texture
