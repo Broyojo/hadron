@@ -6555,7 +6555,7 @@ part of that, not measured alone. A cheaper rule has to be correct for command b
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
 
-## Teardown's trackpad scrolling did nothing, or jumped: fractions of a notch reach games that count notches (fixed, #135)
+## Trackpad scrolling did nothing in Teardown, Portal and Terraria: fractions of a notch reach games that count notches (fixed, #135)
 
 **Symptom.** On the 0.4.2 candidate (d9d7b6a), on a MacBook's trackpad: "scrolling just does
 nothing, or I have to scroll a lot to move something, very inconsistent" (Teardown). A regression
@@ -6585,6 +6585,21 @@ swipe (10 messages of 240). With whole notches (`UsePreciseScrolling=n` in the p
 what wine 0082 makes the default) the same swipes moved it 8 lines, 6 lines and to the end.
 `teardown.exe` declares neither manifest setting, so on a Windows laptop's precision touchpad it
 would get fractions too; on a Mac the trackpad is the usual way to scroll.
+
+**Two more engines behave the same way.** On the same candidate, with the same scripted swipes:
+
+- Portal (Source, VGUI), in the Options > Keyboard key list: two 120-pixel swipes and one
+  600-pixel swipe did nothing, while wheel notches scrolled it.
+- Terraria (XNA), in the in-world hotbar: a 150-pixel swipe did nothing, while two notches moved
+  the selection two slots.
+
+The same `tscroll` scrolls Mac Steam's library list, so the synthetic events themselves are valid.
+With whole notches (`UsePreciseScrolling=n` in each game's prefix):
+
+- Portal: a 120-pixel swipe moved the key list from Movement to Miscellaneous, a 600-pixel swipe
+  moved it further, and a swipe back returned it to the top.
+- Terraria: a 30-pixel swipe moved the hotbar one slot (slot 1 to 2), and a 150-pixel swipe moved
+  it five slots (2 to 7).
 
 `wheel-log.exe` on the mini, the same scripted swipes, what a program counting per message gets:
 
