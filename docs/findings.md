@@ -6554,3 +6554,54 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## A copy-on-write page of a shared file view could not be copied: 32-bit single-file .NET hung (fixed, #135)
+
+Found while testing #134 with a self-contained single-file .NET 10 program (`jitprobe`, 2,000
+expression trees compiled and run): its 32-bit build spun at 100% CPU at start on the 0.4.2
+candidate, with and without Wine 0081 (Windows 11: passes). `sample` showed the main thread in a
+signal loop in translated code, and a `+virtual` trace ended on
+`NtProtectVirtualMemory(0x5f91000, 0xdfb000, PAGE_WRITECOPY)`: .NET's single-file loader maps
+the code of a bundled ready-to-run image as a read-execute view of the bundle file and makes it
+copy-on-write to apply the image's relocations, which only a 32-bit image needs here.
+
+On Windows, a page of a file view that is made `PAGE_WRITECOPY` with `VirtualProtect` gets a private
+copy on its first write: the view sees the write, the file and other views of it do not, and the
+page is reported `PAGE_READWRITE` from then on. Wine on macOS maps the read-only pages of a file
+view shared (`map_file_into_view`; only Linux promises that private read-only mappings see later
+writes to the file), and a shared mapping cannot become a private copy: with the file opened for
+writing the write reached the file, and with the file opened read-only (as .NET opens its bundle)
+the mapping does not allow writing, so with Wine 0064's tracking the write faulted forever.
+
+`tests/win/writecopy-file-view.c` (32 and 64 bits): for views of a file opened read-only and one
+opened for writing, it makes the view copy-on-write, writes a byte, and checks the view, a second
+view, the file and the reported protection. Windows 11 26300, both builds: every case passes.
+Mac mini M4, macOS 27.2.1, a copy of the candidate's runtime:
+
+| Case | Before | Wine 0082 |
+|---|---|---|
+| read-only file, read-execute view made `WRITECOPY` | **write never completes** | passes |
+| the same, made `EXECUTE_WRITECOPY` | **never completes** | passes |
+| read-only file, read-only view made `WRITECOPY` | **never completes** | passes |
+| writable file, read-execute or read-only view made `WRITECOPY` | **the write reaches the file** (first run of the test) | passes |
+| `FILE_MAP_COPY` view (control) | passes | passes |
+
+Wine 0082 replaces such a host page with a private copy of itself before its first write, in one
+step (`mach_vm_remap` over it), so that other threads read it all along. Images are mapped
+copy-on-write already and are left alone, as is a host page that also holds pages mapped for
+writing (only with host pages larger than Wine's). Cost: one page copy at the first write of
+each such page, as copy-on-write costs anyway.
+
+`jitprobe`, the same program as #134, 60 s limit per run:
+
+| Runtime | 32-bit | 64-bit |
+|---|---|---|
+| the candidate | **spins** | **hangs** (#134's execute faults) |
+| with 0082 only | passes | **hangs** |
+| with 0081 (#134) and 0082 | passes | passes |
+| Windows 11 | passes | passes |
+
+The 32-bit program needs only 0082: it makes the code view executable again with `VirtualProtect`
+after the relocations, which FEX hears of. Unchanged with 0082: `writecopy-image`,
+`writecopy-file`, `writecopy-race`, `writecopy-random`, `writecopy-replies` (both architectures),
+`writecopy-syscall`, `shared-section`, `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `hello`.
