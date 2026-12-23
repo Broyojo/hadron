@@ -4034,3 +4034,45 @@ every time: draws wrote samples that the sample mask excludes. The same source b
 difference is on the Zink side; the only SDK-dependent code in the tree is in KosmicKrisp's
 texture views (`MAC_OS_VERSION_27_0`), so what changes is not known. Hadron targets macOS 27 and is
 built with its SDK; a build with an older SDK is not a tested configuration.
+
+
+## Sparse images bound to the same memory read stale data after the barrier rework (fixed, #133)
+
+The 0.4.2 release candidate's Vulkan run on the mini failed 300 of the 480
+`dEQP-VK.sparse_resources.image_sparse_memory_aliasing` tests that run (`2d`, `2d_array`, `cube`,
+`cube_array`; 8, 16 and 32-bit formats), each with only "Failed"; `040-vk-full` (M2 Pro, 2026-11-24)
+passed all of them. Six of them, one process each, on the M4 (macOS 27.2.1):
+
+| KosmicKrisp | Mesa | Result |
+|---|---|---|
+| 0.4.1-dev `932d0f8` (test build of 2026-12-04) | `b7f7684`, before the barrier rework | 6 pass |
+| `test-0.4.2-np-race` | `ce503fb` (#103) | 3 fail |
+| release candidate, with 0102 and 0103 | `ce503fb` | 3 fail |
+
+So it is a regression from the move to Mesa main (#103), not a difference between the M2 Pro and
+the M4. The tests that pass are the small sizes (`11_37`, `11_11`), whose levels all lie in the mip
+tail, which the test binds separately for each image; only the larger ones alias anything.
+
+What the test does: two sparse images with the same parameters, the residency of both bound to the
+same memory; a copy fills the first, a compute dispatch writes every level of the second, and a copy
+reads the first back and expects the dispatch's values where the memory is shared. The copy and the
+dispatch are in one Metal compute encoder. Upstream's barrier rework (`2768560fc3f`) orders commands
+within an encoder with `barrierAfterEncoderStages:` and `MTL4VisibilityOptionDevice`, where the code
+before it used `MTL4VisibilityOptionResourceAlias`. The SDK says the device option "flushes caches to
+the GPU (device) memory coherence point" and the alias option "flushes caches to ensure that aliased
+virtual addresses are memory consistent", and `tools/metal-probes/alias-visibility.m` (#114) showed that
+a write through one sparse resource read through another address of the same memory is stale with
+`Device` and right with `ResourceAlias`. Two sparse images bound to the same memory are exactly that
+case: two virtual addresses for one page.
+
+The fix (Mesa 0089 on the move's branch) uses the alias flush for that barrier too, as every other
+barrier in the driver does. A build of the candidate with the option chosen by an environment variable
+(a local experiment, not committed): the six tests fail with `Device` and pass with `ResourceAlias`; all
+1,696 aliasing cases (the device group copies are not supported): 480 pass, against 288 failures and 4
+flakes on `test-0.4.2-np-race`.
+
+Cost: this restores what the barrier cost before the rework. #114 measured that turning every one of
+the driver's alias flushes into device flushes gains Subnautica 2's menu about 5%; this one site is a
+part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
+memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
+(checked 2026-12-23), so this is worth reporting to KosmicKrisp.

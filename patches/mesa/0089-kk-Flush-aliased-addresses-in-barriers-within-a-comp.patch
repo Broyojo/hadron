@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 23:22:03 -0500
+Subject: [PATCH] kk: Flush aliased addresses in barriers within a compute
+ encoder
+
+Since the barrier rework, the barrier between two commands of one
+compute encoder flushes only to the device coherence point. Memory
+reached through two virtual addresses, such as two sparse images bound
+to the same memory, then reads stale data through the second one: a
+copy into one image, a dispatch that writes the other and a copy back
+out of the first lose what the dispatch wrote. Every other barrier in
+the driver uses the resource alias flush, and this one did too before
+the rework.
+
+On an M4, 300 of the 480 dEQP-VK.sparse_resources.image_sparse_memory_aliasing
+tests that run fail without this and all pass with it. A driver from
+before the rework passes them as well.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/vulkan/kk_cmd_buffer.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+index 6d53ca0ae60..a126f68e928 100644
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -502,11 +502,16 @@ kk_cmd_barrier(struct kk_cmd_buffer *cmd, enum mtl_stages after_stages,
+ 
+          if (before_stages & MTL_STAGES_ALL_COMPUTE_ENCODER) {
+             /* Make work from this encoder available for future commands in this
+-             * encoder. */
++             * encoder. Memory can be reached through more than one virtual
++             * address (sparse images or buffers bound to the same memory, or a
++             * sparse resource and a placed one), and only the resource alias
++             * flush makes those addresses agree: after a device flush, the
++             * other address can still read stale data.
++             */
+             mtl_barrier_after_encoder_stages(
+                cmd->metal.compute, after_stages & used_stages,
+                before_stages & MTL_STAGES_ALL_COMPUTE_ENCODER,
+-               MTL_VISIBILITY_OPTION_DEVICE);
++               MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+          }
+       }
+    } else {
+-- 
+2.54.0 (Apple Git-157)
+
