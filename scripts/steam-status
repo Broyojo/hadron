@@ -9,6 +9,8 @@
 #                  was moved): scripts/steam-install brings it up to date
 #   broken         half of it is there (a Steam update replaced one part): scripts/steam-install
 #                  repairs it
+#   unsupported    it is set up, but at Steam's last start Hadron's library did not recognise that
+#                  Steam build and left Steam Play off: only a Hadron update mends that
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/paths.sh"
 APP=/Applications/Steam.app
@@ -21,6 +23,24 @@ record="$HADRON_SUPPORT/steam-library"
 from=$(sed -n 1p "$record" 2>/dev/null || true)
 copy=$(sed -n 2p "$record" 2>/dev/null || true)
 hook=$(sed -n 3p "$record" 2>/dev/null || true)
+
+# At each start of Steam the library logs whether it recognised that Steam build. One it did not
+# (a layout probe failed, or the signatures are out of date) runs without Hadron's games: Steam Play
+# is off, and Steam can mark installed Windows games Update Required. NOTPROTON_LOG is for a test.
+NP_LOG="${NOTPROTON_LOG:-$HOME/Library/Application Support/notproton/notproton.log}"
+steam_unsupported() {
+    [ -f "$NP_LOG" ] && awk '/ np_init: loaded into steam_osx /{bad=0}
+        /Steam Play integration stays off|installing nothing; the signature database is out of date/{bad=1}
+        END{exit !bad}' "$NP_LOG"
+}
+
+installed() {
+    if steam_unsupported; then
+        printf 'unsupported\nSteam was updated to a build this version of Hadron does not support yet, so Steam runs without Hadron. Update Hadron when a new version is out, then restart Steam.\n'
+    else
+        printf 'installed\n%s\n' "$1"
+    fi
+}
 
 same_hook() {
     this=$(sed -n 1p "$ROOT/steam/HOOK-ID" 2>/dev/null)
@@ -60,7 +80,7 @@ elif [ -z "$build" ]; then
     elif [ "$linked" != "$ROOT" ]; then
         printf 'outdated\nSteam is set up for another copy of Hadron. Repair points it at this one.\n'
     else
-        printf 'installed\nSteam Play is set up (Hadron %s).\n' "$HADRON_VERSION"
+        installed "Steam Play is set up (Hadron $HADRON_VERSION)."
     fi
 # An installed app. Steam's part needs setting up again only when this build changed it: when
 # what it was built from (HOOK-ID) is not what the setup recorded. A setup made before that was
@@ -72,7 +92,7 @@ elif ! same_hook; then
 elif [ "$(sed -n 1p "$HADRON_SUPPORT/source" 2>/dev/null)" != "$ROOT" ] && [ "$linked" != "$ROOT" ]; then
     printf 'outdated\nSteam is set up for another copy of Hadron. Repair points it at this one.\n'
 elif [ "$(runtime_id "$linked")" != "$build" ]; then
-    printf 'installed\nSteam Play is set up. The next game you start uses this version.\n'
+    installed "Steam Play is set up. The next game you start uses this version."
 else
-    printf 'installed\nSteam Play is set up (Hadron %s).\n' "$HADRON_VERSION"
+    installed "Steam Play is set up (Hadron $HADRON_VERSION)."
 fi
