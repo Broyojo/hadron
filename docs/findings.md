@@ -6733,3 +6733,45 @@ then restores itself), checked in screenshots of the Dock on the mini. On the ca
 and a windowed Direct3D 9 device gave a black thumbnail. With the fix, both thumbnails showed the
 window's content, and the window came back with its content and at its rect (100,100-900,700) when
 restored.
+
+## Portal's italic captions lost the bottom left of their letters: Wine's A and B widths for a simulated italic (fixed, #138)
+
+Reported on 0.4.2's candidate (M2 Pro, Portal fullscreen at 3024×1964): "the caption font in portal
+somehow has weird artifacts, like bottom of letters is cut off diagonally". Every line GLaDOS speaks
+is an italic caption (`<I>` in `closecaption_english.txt`, 354 of them), in Tahoma. Tahoma has no
+italic face, on Windows or in Wine (`tahoma.ttf`, `tahomabd.ttf`), so GDI simulates one: it slants the
+upright glyph with a shear, which moves a descender's ink to the left of where the upright glyph
+starts and an ascender's to the right of where it ends.
+
+Source renders each glyph into a cell of its font page from the A and B widths
+(`GetCharABCWidths`) and draws the cell. On Windows A and B are the slanted glyph's black box,
+the same numbers `GetGlyphOutline` gives as origin and black box width. Wine's `compute_metrics`
+measured the outline's side bearings carried along the baseline, where a shear moves nothing, so A
+and B stayed the upright glyph's while the ink moved out of them. A cell cut at A and A + B then cuts
+a slanted descender off along its own slant: the bottom left of g, j, p, q, y, and the top right of
+f and T. `tests/win/gdi-italic-abc.c` draws f g j p q y F T W at 13 to 80 pixels and checks that the
+ink lies in [A, A + B) and that A and B are the black box:
+
+| | Tahoma italic, 45 cases |
+|---|---|
+| Windows 11 (build 26300, the ghostty-win11 VM) | all pass |
+| Hadron 0.4.2 candidate (`d9d7b6a`) | all fail; at 52 px y is ABC 0 26 0 with ink at 3..32 |
+| with Wine patch 0084 | all pass; y is ABC −3 36 −7, its black box |
+
+In the game, on the mini with a 3024×1964 HiDPI virtual display and Portal fullscreen at 3024×1964
+as the user runs it, chamber 00, `cc_emit portal.00_part1_entry-1` and `-5`: with the candidate
+the slanted strokes of l, d, i, r and the ends of f and y are cut by a vertical edge, the cell's;
+with only `win32u.so` from patch 0084 swapped into a copy of the same runtime, the same frame's
+letters are whole. The text moves by up to a pixel, since Source places each cell at A.
+
+Wine patch 0084 takes A and B from the transformed black box when the baseline stays horizontal and
+there is no escapement. For an upright glyph, scaled or not, those are the values the old code gave;
+only a slant changes them, and the advance (A + B + C) is unchanged, so text layout does not move.
+Rotated text keeps the old measurement along the baseline. Upstream Wine's `compute_metrics` is the
+same (checked 2026-12-23), so this is worth sending upstream.
+
+The user's logs ruled out the first suspect, mtld3d's MetalFX upscale on present: their Portal runs
+fullscreen at 3024×1964 into a 3024×1964 drawable (`present: guest 3024x1964, ... drawable
+3024x1964` in `mtld3d-logs`), a 1:1 copy. MetalFX does change small text where it does run (a game
+below the panel's resolution, or not DPI aware on a Retina display): its edge reconstruction gives
+glyphs a dark rim and angles the ends of some strokes. That is a separate question, not this bug.
