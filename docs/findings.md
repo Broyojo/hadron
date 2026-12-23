@@ -6554,3 +6554,62 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## Ultimate Custom Night's tooltips had stray dots after r and f: Wine measured monochrome glyphs as grey ones (fixed, #14x placeholder)
+
+On the 0.4.2 candidate (`d9d7b6a`) the character tooltips of Ultimate Custom Night (Clickteam
+Fusion, D3D9 through mtld3d) showed a dot or two after most r and next to most f: "your:light",
+"however;,", "r.eset", "monitor:for:". The same with the bilinear and MetalFX presents, so in the
+rendered frame. A `+font` trace of the game on the mini: the tooltip font is Arial at −16 (macOS's
+`Arial.ttf`, version 5.01), drawn without antialiasing (its `gasp` table turns grey off at 16 ppem).
+The game measures each line with `GetTextExtentExPoint` and draws every glyph alone, with
+`ExtTextOut(ETO_GLYPH_INDEX)` of one glyph at 0,0 into a cache DC; Wine's only `GetGlyphOutline`
+calls for that font were `GGO_METRICS`.
+
+Two Wine bugs, both in `dlls/win32u/freetype.c`:
+
+1. **Measured as grey, drawn as monochrome.** `get_load_flags` loads a glyph with
+   `FT_LOAD_TARGET_MONO` for `GGO_BITMAP`, which is what GDI draws a non-antialiased font with, and
+   with the default target for `GGO_METRICS`, which `GetCharABCWidths`, `GetCharWidth` and the text
+   extents go through. FreeType hints the two differently (the v40 interpreter hints a grey glyph only
+   vertically), so the black box, origin and A and B widths named other columns and rows than the
+   bitmap drawn: Arial's r at 16 px is ABC 1 5 −1 measured, 4 pixels wide drawn. On Windows
+   `GGO_METRICS`, `GGO_BITMAP`, `GGO_GRAY8_BITMAP` and `GetCharABCWidths` give one box, at every
+   quality (default, non-antialiased, antialiased, ClearType).
+2. **The control box, not the outline.** FreeType's metrics of a hinted glyph are its control box
+   rounded out, and Wine used them as the black box. It holds off-curve points the outline does not
+   reach (the hook of an f) and pixels whose centres the outline does not cover: Arial's f at 16 px
+   was 5 wide with an empty last column and C = −1 (Windows: 4, C = 0). Windows' box agrees with the
+   outline's own extent rounded to the nearest pixel edges, widened to every pixel the rasterizer sets.
+
+`tests/win/gdi-mono-metrics.c` checks the first and counts the second; `GetGlyphOutline` probes
+compared the boxes glyph by glyph with Windows (Arial and Tahoma at 10 to 20 px, printable ASCII,
+1034 glyphs each, `NONANTIALIASED_QUALITY`):
+
+| | measured otherwise than drawn (Arial / Tahoma) | black box as Windows' (Arial / Tahoma) | empty edge columns (Arial) |
+|---|---|---|---|
+| Windows 11 (build 26300, ghostty-win11) | 0 / 0 | — | 10 |
+| Hadron 0.4.2 candidate | 900 / 908 | 922 / 1002 (`GGO_METRICS`: 126 / 141) | 108 |
+| with Wine patch 0090 | 0 / 0 | 922 / 1002 | 108 |
+| with 0090 and 0091 | 0 / 0 | 1025 / 1031 | 9 |
+
+Times New Roman, Verdana and Courier New: 859, 848 and 786 mismatches on the candidate, 0 with
+the patches. The remaining box differences are a pixel where Windows' outline (Windows 11 has Arial
+7.00, macOS 5.01) or rounding differs, for V, w, ~ and a few others.
+
+In the game, on the mini through Steam's launch path (`scripts/steam-run`, `HADRON_GPU_TRIPWIRE=1`),
+a copy of the candidate's runtime with only `win32u.so` changed, hovering Old Man Consequences and
+Nightmare BB on the main screen with Show Char Info on: the candidate draws the dots; with 0090 alone
+the dots after r are gone and the f's keep theirs ("f.or", "fi.sh"); with 0090 and 0091 the tooltips
+are clean. The lines also wrap a word earlier or later, since the widths changed.
+
+Patch 0090 decides when a font is selected whether it is drawn as bitmaps (its quality, the smoothing
+setting and its `gasp` table, before a device that can't antialias, such as an 8 bpp DIB, overrides
+it) and measures such a font with `GGO_BITMAP`'s hinting. Fonts drawn in grey keep their measurements,
+so their `GGO_BITMAP` boxes still differ from their metrics, as before. Patch 0091 still renders a
+glyph in the control box and copies the black box out of it, so no glyph sets other pixels: text
+drawn with `DrawText` in Arial and Tahoma at 9 to 24 px, monochrome and default quality, is
+pixel-identical to the candidate's. It applies only to hinted, untransformed monochrome outlines;
+rotated, scaled, emboldened and embedded-bitmap glyphs keep the old box. Wine's gdi32 font tests fail
+the same 37 checks with and without both patches. Wine 11.23's `freetype.c`, which Hadron builds on, is the same in both
+places (Hadron's patches don't touch them), so both are worth sending upstream.

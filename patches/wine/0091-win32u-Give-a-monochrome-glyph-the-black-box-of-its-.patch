@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 14:59:46 -0500
+Subject: [PATCH] win32u: Give a monochrome glyph the black box of its
+ outline, not of its control points.
+
+FreeType's metrics of a hinted glyph are its control box rounded out to
+whole pixels, and get_mono_glyph_bitmap used them as the black box. The
+control box holds off-curve points that the outline does not reach, such
+as those of the hook of an f, and the rounding out takes pixels whose
+centres the outline does not cover. So GGO_BITMAP, GGO_METRICS and
+GetCharABCWidths gave Arial's f at 16 pixels a box 5 wide with an empty
+last column, and C = -1, where Windows gives 4 and C = 0; 108 of 1034
+glyphs of Arial at 10 to 20 pixels had such empty columns. In Ultimate
+Custom Night's tooltips, which draw each glyph alone, the extra column
+left a dot next to every f.
+
+Windows' black box agrees with the outline's own extent rounded to the
+nearest pixel edges, widened to hold every pixel the rasterizer sets. Do
+the same for hinted monochrome outlines without a transformation. The glyph
+is still rendered in the control box and the black box copied out of it,
+so the pixels a glyph sets don't change. Against Windows 11 for Arial and
+Tahoma at 10 to 20 pixels, the black box now matches for 1025 and 1031 of
+1034 glyphs, from 922 and 1002.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/win32u/freetype.c | 98 ++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 95 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index 4b1ab45037..5305f31555 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -29,6 +29,7 @@
+ 
+ #include <stdarg.h>
+ #include <stdlib.h>
++#include <limits.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <fcntl.h>
+@@ -53,6 +54,7 @@
+ #include FT_SFNT_NAMES_H
+ #include FT_TRUETYPE_IDS_H
+ #include FT_OUTLINE_H
++#include FT_BBOX_H
+ #include FT_TRIGONOMETRY_H
+ #include FT_MODULE_H
+ #include FT_WINFONTS_H
+@@ -112,6 +114,7 @@ MAKE_FUNCPTR(FT_MulFix);
+ MAKE_FUNCPTR(FT_New_Face);
+ MAKE_FUNCPTR(FT_New_Memory_Face);
+ MAKE_FUNCPTR(FT_Outline_Embolden);
++MAKE_FUNCPTR(FT_Outline_Get_BBox);
+ MAKE_FUNCPTR(FT_Outline_Get_Bitmap);
+ MAKE_FUNCPTR(FT_Outline_Get_CBox);
+ MAKE_FUNCPTR(FT_Outline_Transform);
+@@ -1488,6 +1491,7 @@ static BOOL init_freetype(void)
+     LOAD_FUNCPTR(FT_New_Face)
+     LOAD_FUNCPTR(FT_New_Memory_Face)
+     LOAD_FUNCPTR(FT_Outline_Embolden)
++    LOAD_FUNCPTR(FT_Outline_Get_BBox)
+     LOAD_FUNCPTR(FT_Outline_Get_Bitmap)
+     LOAD_FUNCPTR(FT_Outline_Get_CBox)
+     LOAD_FUNCPTR(FT_Outline_Transform)
+@@ -2574,7 +2578,76 @@ static void compute_metrics( struct gdi_font *font, FT_BBox bbox, const FT_Glyph
+ 
+ static const BYTE masks[8] = {0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01};
+ 
+-static DWORD get_mono_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox,
++/* Render a monochrome outline glyph into a bitmap of the box in 26.6 units, as GGO_BITMAP always did. */
++static BYTE *render_mono_outline( FT_GlyphSlot glyph, FT_BBox box, DWORD *pitch )
++{
++    FT_Bitmap ft_bitmap;
++
++    ft_bitmap.width = (box.xMax - box.xMin) >> 6;
++    ft_bitmap.rows = (box.yMax - box.yMin) >> 6;
++    ft_bitmap.pitch = *pitch = ((ft_bitmap.width + 31) >> 5) << 2;
++    ft_bitmap.pixel_mode = FT_PIXEL_MODE_MONO;
++    if (!(ft_bitmap.buffer = calloc( 1, *pitch * ft_bitmap.rows + 1 ))) return NULL;
++    pFT_Outline_Translate( &glyph->outline, -box.xMin, -box.yMin );
++    pFT_Outline_Get_Bitmap( library, &glyph->outline, &ft_bitmap );
++    pFT_Outline_Translate( &glyph->outline, box.xMin, box.yMin );
++    return ft_bitmap.buffer;
++}
++
++/* The black box of a hinted monochrome glyph. FreeType's metrics give the control box of the
++ * outline, rounded out to whole pixels: it holds control points a curve such as the hook of an f
++ * does not reach, and pixels whose centres the outline does not cover. Windows' black box is the
++ * outline's own extent rounded to the nearest pixel edges, and holds every pixel the rasterizer
++ * sets, so it has no empty column or row but where the outline passes between pixel centres.
++ * render_box is the control box, in which the glyph is still rendered, so its pixels don't move. */
++static BOOL get_mono_black_box( FT_GlyphSlot glyph, FT_Glyph_Metrics *metrics, FT_BBox *render_box )
++{
++    FT_BBox box, outline;
++    DWORD pitch, width, height, x, y;
++    INT ink_left = INT_MAX, ink_right = INT_MIN, ink_top = INT_MAX, ink_bottom = INT_MIN;
++    BYTE *bits;
++
++    render_box->xMin = metrics->horiBearingX & -64;
++    render_box->xMax = (metrics->horiBearingX + metrics->width + 63) & -64;
++    render_box->yMax = (metrics->horiBearingY + 63) & -64;
++    render_box->yMin = (metrics->horiBearingY - metrics->height) & -64;
++    width = (render_box->xMax - render_box->xMin) >> 6;
++    height = (render_box->yMax - render_box->yMin) >> 6;
++    if (!width || !height) return FALSE;
++    if (!(bits = render_mono_outline( glyph, *render_box, &pitch ))) return FALSE;
++    for (y = 0; y < height; y++)
++        for (x = 0; x < width; x++)
++        {
++            if (!(bits[y * pitch + x / 8] & masks[x % 8])) continue;
++            ink_left = min( ink_left, (INT)x );
++            ink_right = max( ink_right, (INT)x + 1 );
++            ink_top = min( ink_top, (INT)y );
++            ink_bottom = max( ink_bottom, (INT)y + 1 );
++        }
++    free( bits );
++
++    pFT_Outline_Get_BBox( &glyph->outline, &outline );
++    box.xMin = max( (outline.xMin + 32) & -64, render_box->xMin );
++    box.xMax = min( (outline.xMax + 32) & -64, render_box->xMax );
++    box.yMin = max( (outline.yMin + 32) & -64, render_box->yMin );
++    box.yMax = min( (outline.yMax + 32) & -64, render_box->yMax );
++    if (ink_left < ink_right)
++    {
++        box.xMin = min( box.xMin, render_box->xMin + (ink_left << 6) );
++        box.xMax = max( box.xMax, render_box->xMin + (ink_right << 6) );
++        box.yMax = max( box.yMax, render_box->yMax - (ink_top << 6) );
++        box.yMin = min( box.yMin, render_box->yMax - (ink_bottom << 6) );
++    }
++    if (box.xMin >= box.xMax || box.yMin >= box.yMax) return FALSE;
++
++    metrics->horiBearingX = box.xMin;
++    metrics->width = box.xMax - box.xMin;
++    metrics->horiBearingY = box.yMax;
++    metrics->height = box.yMax - box.yMin;
++    return TRUE;
++}
++
++static DWORD get_mono_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox, const FT_BBox *render_box,
+                                     BOOL fake_bold, const FT_Matrix *matrices,
+                                     DWORD buflen, BYTE *buf )
+ {
+@@ -2617,6 +2690,21 @@ static DWORD get_mono_glyph_bitmap( FT_GlyphSlot glyph, FT_BBox bbox,
+         break;
+ 
+     case FT_GLYPH_FORMAT_OUTLINE:
++        if (render_box)
++        {
++            /* the black box lies in the box the glyph is rendered in: copy it out */
++            DWORD render_pitch, dx = (bbox.xMin - render_box->xMin) >> 6, dy = (render_box->yMax - bbox.yMax) >> 6;
++            BYTE *bits = render_mono_outline( glyph, *render_box, &render_pitch );
++
++            if (!bits) return GDI_ERROR;
++            memset( buf, 0, buflen );
++            for (h = 0; h < height; h++)
++                for (w = 0; w < width; w++)
++                    if (bits[(h + dy) * render_pitch + (w + dx) / 8] & masks[(w + dx) % 8])
++                        buf[h * pitch + w / 8] |= masks[w % 8];
++            free( bits );
++            break;
++        }
+         ft_bitmap.width = width;
+         ft_bitmap.rows = height;
+         ft_bitmap.pitch = pitch;
+@@ -3102,7 +3190,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+     FT_Face ft_face = get_ft_face( font );
+     FT_Glyph_Metrics metrics;
+     FT_Error err;
+-    FT_BBox bbox;
++    FT_BBox bbox, render_box, *mono_render_box = NULL;
+     FT_Int load_flags;
+     FT_Matrix transform_matrices[3], *matrices = NULL;
+     BOOL vertical_metrics;
+@@ -3149,6 +3237,10 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+         if (!get_bold_glyph_outline(ft_face->glyph, font->ppem, &metrics) && metrics.width)
+             metrics.width += 1 << 6;
+     }
++    else if (!matrices && !vertical_metrics && FT_LOAD_TARGET_MODE( load_flags ) == FT_RENDER_MODE_MONO &&
++             !(load_flags & FT_LOAD_NO_HINTING) && ft_face->glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
++             get_mono_black_box( ft_face->glyph, &metrics, &render_box ))
++        mono_render_box = &render_box;
+ 
+     /* Some poorly-created fonts contain glyphs that exceed the boundaries set
+      * by the text metrics. The proper behavior is to clip the glyph metrics to
+@@ -3182,7 +3274,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+         return 1;  /* FIXME */
+ 
+     case GGO_BITMAP:
+-        return get_mono_glyph_bitmap( ft_face->glyph, bbox, font->fake_bold,
++        return get_mono_glyph_bitmap( ft_face->glyph, bbox, mono_render_box, font->fake_bold,
+                                       matrices, buflen, buf );
+ 
+     case GGO_GRAY2_BITMAP:

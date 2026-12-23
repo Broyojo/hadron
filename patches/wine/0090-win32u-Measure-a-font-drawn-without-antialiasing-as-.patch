@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 14:39:10 -0500
+Subject: [PATCH] win32u: Measure a font drawn without antialiasing as its
+ bitmaps.
+
+GetGlyphOutline loaded a glyph with FT_LOAD_TARGET_MONO for GGO_BITMAP and
+with the default target for GGO_METRICS. FreeType hints the two
+differently: the monochrome glyph fully, the grey one only vertically. So
+the black box, origin and A and B widths of a font that GDI draws as
+bitmaps named other columns and rows than the bitmaps it drew; for Arial
+at 10 to 20 pixels, 900 of the 1034 printable ASCII glyphs differed. On
+Windows GGO_METRICS, GGO_BITMAP, the grey formats and GetCharABCWidths
+give one black box, whatever the font's quality.
+
+A program that lays out glyphs it draws one at a time by these
+measurements draws stray pixels: Ultimate Custom Night (Clickteam Fusion)
+draws each glyph of its tooltips alone, by glyph index, and its tooltips
+had dots after every r.
+
+Note when a font is selected whether it is drawn as bitmaps (its quality,
+the smoothing setting and its gasp table, before a device that cannot
+antialias overrides it), and measure such a font with the hinting of
+GGO_BITMAP. Fonts drawn in grey keep their measurements.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/win32u/font.c          | 20 +++++++++++++-------
+ dlls/win32u/freetype.c      | 13 +++++++++++--
+ dlls/win32u/ntgdi_private.h |  1 +
+ 3 files changed, 25 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 97936e93ad..bda1e383dd 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4532,15 +4532,16 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
+         LOGFONTW lf;
+         FMAT2 dcmat;
+         BOOL can_use_bitmap = !!(NtGdiGetDeviceCaps( dc->hSelf, TEXTCAPS ) & TC_RA_ABLE);
++        UINT font_aa_flags = 0;
+ 
+         NtGdiExtGetObjectW( hfont, sizeof(lf), &lf );
+         switch (lf.lfQuality)
+         {
+         case NONANTIALIASED_QUALITY:
+-            if (!*aa_flags) *aa_flags = GGO_BITMAP;
++            font_aa_flags = GGO_BITMAP;
+             break;
+         case ANTIALIASED_QUALITY:
+-            if (!*aa_flags) *aa_flags = GGO_GRAY4_BITMAP;
++            font_aa_flags = GGO_GRAY4_BITMAP;
+             break;
+         }
+ 
+@@ -4587,15 +4588,20 @@ static HFONT font_SelectFont( PHYSDEV dev, HFONT hfont, UINT *aa_flags )
+ 
+         if (font)
+         {
+-            if (!*aa_flags) *aa_flags = font->aa_flags;
+-            if (!*aa_flags)
++            if (!font_aa_flags) font_aa_flags = font->aa_flags;
++            if (!font_aa_flags)
+             {
+                 if (lf.lfQuality == CLEARTYPE_QUALITY || lf.lfQuality == CLEARTYPE_NATURAL_QUALITY)
+-                    *aa_flags = subpixel_orientation;
++                    font_aa_flags = subpixel_orientation;
+                 else
+-                    *aa_flags = font_smoothing;
++                    font_aa_flags = font_smoothing;
+             }
+-            *aa_flags = font_funcs->get_aa_flags( font, *aa_flags, antialias_fakes );
++            font_aa_flags = font_funcs->get_aa_flags( font, font_aa_flags, antialias_fakes );
++            /* The font's own rendering, before a device that can't antialias overrides it: a
++             * font drawn as bitmaps is measured as the bitmaps (freetype_get_glyph_outline). */
++            font->mono_metrics = (font_aa_flags == GGO_BITMAP);
++            if (*aa_flags) *aa_flags = font_funcs->get_aa_flags( font, *aa_flags, antialias_fakes );
++            else *aa_flags = font_aa_flags;
+         }
+         TRACE( "%p %s %d aa %x\n", hfont, debugstr_w(lf.lfFaceName), lf.lfHeight, *aa_flags );
+         pthread_mutex_unlock( &font_lock );
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index ce89912200..4b1ab45037 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -3103,9 +3103,18 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+     FT_Glyph_Metrics metrics;
+     FT_Error err;
+     FT_BBox bbox;
+-    FT_Int load_flags = get_load_flags(format);
++    FT_Int load_flags;
+     FT_Matrix transform_matrices[3], *matrices = NULL;
+     BOOL vertical_metrics;
++    UINT load_format = format;
++
++    /* Windows measures a glyph as it rasterizes it: GGO_METRICS, GetCharABCWidths and the
++     * bitmap formats give one black box. FreeType hints a monochrome glyph differently from
++     * a grey one, so a font drawn as bitmaps is measured with the bitmap's hinting; otherwise
++     * its A and B widths miss the ink GDI draws, and the advances move. */
++    if ((format & ~GGO_UNHINTED) == GGO_METRICS && base_font->mono_metrics)
++        load_format = (format & GGO_UNHINTED) | GGO_BITMAP;
++    load_flags = get_load_flags( load_format );
+ 
+     TRACE("%p, %04x, %08x, %p, %08x, %p, %p\n", font, glyph, format, lpgm, buflen, buf, lpmat);
+ 
+@@ -3119,7 +3128,7 @@ static UINT freetype_get_glyph_outline( struct gdi_font *font, UINT glyph, UINT
+ 
+     vertical_metrics = (tategaki && FT_HAS_VERTICAL(ft_face));
+ 
+-    if (matrices || format != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
++    if (matrices || (load_format & ~GGO_UNHINTED) != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
+     if (vertical_metrics) load_flags |= FT_LOAD_VERTICAL_LAYOUT;
+ 
+     err = pFT_Load_Glyph(ft_face, glyph, load_flags & FT_LOAD_NO_HINTING ? load_flags : load_flags | FT_LOAD_PEDANTIC);
+diff --git a/dlls/win32u/ntgdi_private.h b/dlls/win32u/ntgdi_private.h
+index 10ccb6e141..b13bfc0283 100644
+--- a/dlls/win32u/ntgdi_private.h
++++ b/dlls/win32u/ntgdi_private.h
+@@ -290,6 +290,7 @@ struct gdi_font
+     UINT                   can_use_bitmap : 1;
+     UINT                   fake_italic : 1;
+     UINT                   fake_bold : 1;
++    UINT                   mono_metrics : 1; /* drawn without antialiasing: measure as GGO_BITMAP */
+     UINT                   scalable : 1;
+     UINT                   use_logfont_name : 1;
+     struct gdi_font       *base_font;
