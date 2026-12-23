@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 18:00:00 -0500
+Subject: [PATCH] loader: Hide winedbg's crash dialog, as Proton does.
+
+A game that crashed left Wine's "Program Error" dialog, and with it
+winedbg and the game's wineserver, running until the player clicked OK,
+so Steam still showed the game as running. Half-Life 2: Deathmatch
+(64-bit) does this every time it quits after a map: it unloads its own
+DLLs and then calls a null pointer.
+
+Proton's wine.inf sets ShowCrashDialog to 0, and NotProton's run script,
+which Hadron's steam-run replaced, did the same with reg add. winedbg
+--auto still runs and writes what it can to the log; only the dialog is
+gone, and the process ends as a crashed one does on Windows when nobody
+is asked.
+---
+ loader/wine.inf.in | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -418,6 +418,7 @@
+ HKLM,%CurrentVersionNT%\AeDebug,"Auto",2,"1"
+ HKCU,Software\Wine\Debug,"RelayExclude",2,"ntdll.RtlEnterCriticalSection;ntdll.RtlTryEnterCriticalSection;ntdll.RtlLeaveCriticalSection;kernel32.48;kernel32.49;kernel32.94;kernel32.95;kernel32.96;kernel32.97;kernel32.98;kernel32.TlsGetValue;kernel32.TlsSetValue;kernel32.FlsGetValue;kernel32.FlsSetValue;kernel32.SetLastError"
+ HKCU,Software\Wine\Debug,"RelayFromExclude",2,"winex11.drv;winemac.drv;user32;gdi32;advapi32;kernel32"
++HKCU,Software\Wine\WineDbg,"ShowCrashDialog",0x00010003,0x00000000
+ 
+ [DirectX]
+ HKLM,Software\Microsoft\DirectX,"Version",,"4.09.00.0904"
+-- 
+2.54.0 (Apple Git-157)
+

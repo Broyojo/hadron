@@ -6999,3 +6999,33 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
+
+## A crashed game stayed "running" in Steam behind Wine's crash dialog (fixed, #143)
+
+**Symptom.** On the 0.4.2 candidate (`d9d7b6a`) on the mini, Half-Life 2: Deathmatch (320, the
+64-bit `hl2mp_win64.exe`, D3D9 on mtld3d) quit from its menu after a map left Wine's "Program
+Error" dialog ("A program on your system has crashed, but WineDbg was unable to attach to the
+process to obtain a backtrace") and a "Wine Debugger" window saying `Can't attach process 0144:
+error 998`. Until OK was clicked, winedbg and the prefix's wineserver ran on and Steam showed the
+game as running.
+
+**The crash.** Two quits out of two after a local server on dm_lockdown; a quit from the main menu
+without a map exits cleanly. The engine unloads its own DLLs on the main thread (`serverbrowser`,
+`GameUI`, `server`, `scenefilecache`, `soundemittersystem`, `client`, then `unicode`) and next
+executes address 0: `Unhandled page fault on execute access to 0000000000000000`. Whose pointer
+it is is open: winedbg could not attach to the x86-64 process (error 998), so there is no
+backtrace, and the same quit has not been tried on Windows. Nothing is lost by it; the game has
+saved its settings by then.
+
+**Why the dialog.** winedbg shows it unless `HKCU\Software\Wine\WineDbg\ShowCrashDialog` is 0.
+Proton's `loader/wine.inf.in` sets that value in its `[Debugger]` section, and NotProton's run
+script set it with `reg add`; Hadron's `steam-run`, which replaced that script, did not carry it
+over. On Windows a crashed game's process ends and Windows Error Reporting handles the report.
+
+**Fix** (wine 0092): Proton's line in `wine.inf.in`. `[Debugger]` is part of `BaseInstall`, so a
+prefix gets the value when it is made and existing prefixes at the next `wineboot --update`, which
+steam-run runs once after every Wine build. `winedbg --auto` still runs on a crash and still writes
+what it can to the session log. Tested with the value set in the game's prefix by hand
+(`reg add`): the same crash on quit then ended the session at once, with no window, and Steam
+showed the game stopped. The patch itself was checked with `git am` on `wine.inf.in`; a runtime
+built with it has not been run yet.
