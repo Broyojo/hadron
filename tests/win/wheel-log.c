@@ -1,4 +1,4 @@
-/* What a program gets from the wheel (findings #138: Teardown's trackpad scrolling did nothing, or
+/* What a program gets from the wheel (findings #139: Teardown's trackpad scrolling did nothing, or
  * jumped, on 0.4.2's candidate). Opens a 500x400 window and logs every WM_MOUSEWHEEL and
  * WM_MOUSEHWHEEL with its delta and time, and the wheel of every raw mouse input (WM_INPUT,
  * RI_MOUSE_WHEEL and RI_MOUSE_HWHEEL, usButtonData). At the end it prints, per kind, the
