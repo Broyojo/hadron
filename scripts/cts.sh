@@ -110,12 +110,6 @@ case "$suite" in
             done < "$cts/external/vulkancts/mustpass/main/vk-default.txt"
         fi
         env+=(DYLD_FALLBACK_LIBRARY_PATH="$BREW/lib")
-        # MESA_DEBUG=silent would hide the driver's own reason for a lost device (KosmicKrisp's
-        # lock timeout, for one), which is what tells a driver bug from Metal's time limit.
-        for e in ${extra_env[@]+"${extra_env[@]}"}; do
-            [[ "$e" != MESA_DEBUG=*silent* ]] || die "Vulkan lists run without MESA_DEBUG=silent: it hides why a device was lost"
-        done
-        if [[ "${MESA_DEBUG:-}" == *silent* ]]; then log "MESA_DEBUG=$MESA_DEBUG: not passed to the Vulkan lists"; unset MESA_DEBUG; fi
         ;;
     gles2|gles3|gles31|gl[34][0-9]|gles*-khr)
         [[ -f "$DIST/mesa-zink/lib/libEGL.1.dylib" ]] || die "missing Zink, run scripts/build-vulkan.sh zink"

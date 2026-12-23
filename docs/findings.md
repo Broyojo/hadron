@@ -3690,9 +3690,12 @@ messages roll it over in about a day):
 - **Most failures in the list were collateral.** A restart aborts every process's work: u32 and f32
   tests lost their devices too. From 12:00 to 18:59 the same driver and OS ran many other lists,
   `image-atomic-operations` with its 64-bit image locks among them, without a restart.
-- **The driver's own reason is missing.** That run passed `MESA_DEBUG=silent`, which keeps
-  `vk_device_set_lost` from printing, so a 64-bit atomic that gave up on its lock (0071) cannot be
-  told from a Metal error.
+- **The driver's own reason is missing.** `vk_device_set_lost` logs its reason only in a Mesa
+  built with `-Ddebug=true` (`MESA_VK_LOG`) or with an instance's debug logging on, and Hadron's
+  KosmicKrisp is a release build, so a 64-bit atomic that gave up on its lock (0071) cannot be
+  told from a Metal error. `MESA_DEBUG=silent`, which that run passed and which deqp-runner sets
+  for every test anyway, does not change this: it only quiets `mesa_log_if_debug`. Telling the two
+  apart takes a debug build of the driver.
 
 The cause is not established. The list last passed on 2026-11-24, before both the mini's update to
 27.2.1 (2026-12-04) and Mesa's move to `ce503fb` with its barrier rework (`2768560fc3f`), which
@@ -3740,7 +3743,7 @@ arguments, words of the predicate included, so its lines are left out; without t
 
 `scripts/cts.sh` also leaves out the lists of `scripts/cts-skip.txt` (`vk-default/memory-model.txt`
 until its cause is fixed; `--include-skipped` runs one, for that test), runs the memory model list
-with one job (the only way it ever passed), and refuses `MESA_DEBUG=silent` for Vulkan lists.
+with one job (the only way it ever passed).
 The probe scripts the run used (`~/hadron-probes/cts/*.sh` on the mini) are not in the repository
 and have none of this.
 

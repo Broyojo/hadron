@@ -44,8 +44,8 @@ the memory model list restarted it 840 times in 13 minutes, until macOS panicked
   for now). `--include-skipped` runs one anyway, to test its fix, with the owner of the Mac told
   first.
 - The memory model list runs with one test process, whatever `--jobs` says.
-- Vulkan lists run without `MESA_DEBUG=silent`, which would hide the driver's reason for a lost
-  device.
+- A lost device's reason is not in the logs: KosmicKrisp logs it only in a debug build of Mesa
+  (`-Ddebug=true`).
 
 Rules that keep the results worth something:
 
