@@ -14,7 +14,7 @@ Root causes found while bringing up Hadron, and what fixed them. Most affect eve
 | 8 | New prefixes can't run 32-bit programs | wineboot's 32-bit step runs before FEX is registered | Install FEX as `xtajit.dll`/`xtajit64.dll`, Wine's default emulator names |
 | 9 | Portal stutters, then crashes out of memory | Wine's WoW64 OpenGL shadow-copies every mapped buffer into 32-bit memory (profiled: ~50% of wined3d's render thread in `memmove`) | D3D9 via mtld3d (Metal) |
 | 10 | Portal freezes on mtld3d | mtld3d's crash reporter calls `dladdr()` on every SIGSEGV; under FEX faults are routine | `MTLD3D_NO_CRASH_HANDLER=1` |
-| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in at first; the slowness was software-ordered cache blocks (#128), and with a cache per mode TSO is on by default (#143) |
+| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in at first; the slowness was software-ordered cache blocks (#128), and with a cache per mode TSO is on by default (#145) |
 | 12 | Steam bridge hangs ("Timed out waiting for game mapping") | Mac Steam only serves games it launched | Needs Steam Play integration |
 | 13 | Portal black screen on mtld3d without `-novid`, later a crash | (a) A GDI paint of the game window before the intro hides the client view that mtld3d/DXMT present into, for good; (b) with the Steam bridge off, every retry of `SteamAPI_Init` loads and unloads Windows `steamclient.dll`, leaking a 32 MB reservation, and Source retries every frame during the intro | Keep external Metal views visible (Wine 0012); `scripts/play` disables Windows `steamclient.dll` when the bridge is off |
 | 14 | Portal lag spike every few seconds | W^X flips on FEX's JIT code (two faults and two `mprotect`s per write/run alternation on a 16K page), triggered in bulk whenever FEX loads or links lots of code | MAP_JIT code buffers that FEX toggles itself (Wine 0011, FEX 0005) |
@@ -7000,7 +7000,7 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
 
-## Hardware TSO on by default: equal or faster in every game measured (#143)
+## Hardware TSO on by default: equal or faster in every game measured (#145)
 
 Findings #11 made hardware TSO (`HADRON_HARDWARE_TSO=1`, Apple silicon's x86 memory ordering for a
 thread) opt-in after Portal became "unplayably slow" with it, and #128 found that those runs most
