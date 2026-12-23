@@ -6045,3 +6045,28 @@ Hadron's Wine has run with 4K pages since 11.23 (#81), which is in 0.4.2: there 
 its own protection and every case passes. Builds without the cross-architecture entitlement
 (`--dev`, findings #81) still run with 16K pages and still have this. Making FEX protect whole host
 pages would be FEX's change.
+
+## KosmicKrisp's fragment shader keys left out alpha to coverage (fixed, #130)
+
+The 0.4.2 conformance run on the mini failed
+`dEQP-GLES31.functional.texture.multisample.samples_3.sample_mask_only` and `samples_4.sample_mask_only`
+on Zink, after the run of 2026-12-14 had passed them. Rerun alone, ten times each, the release
+candidate's driver failed both every time and `test-0.4.2-np-race`'s passed every time; Zink from
+either build with the other's KosmicKrisp put the failure on KosmicKrisp. A KosmicKrisp built
+from the same tree with one line of #264 undone passed, and so did an unchanged build of the same
+tree, a control, passed too, which pointed at state rather than code. With the release candidate's own
+driver, `MESA_SHADER_CACHE_DISABLE=true` or an empty `MESA_SHADER_CACHE_DIR` made both pass: the
+cache in `~/.cache/mesa_shader_cache` held what failed. A new build has a new cache set (#102), which is why
+the fresh builds passed.
+
+`kk_lower_fs` lowers alpha to coverage and alpha to one into the fragment shader
+(`msl_nir_lower_multisample_alpha`), but `kk_populate_fs_key` hashed neither, so a pipeline with
+alpha to coverage and one without, the same shaders otherwise, got one cache key. From an empty cache, `samples_4.sample_mask_only`, then
+`sample_mask_and_alpha_to_coverage`, then `sample_mask_only` again, one process each, gives pass,
+pass, fail, twice in a row; with both flags in the key (Mesa 0102) it gives pass four times out of
+four. Which of the two tests filled the cache first decided the result, which is why it looked
+intermittent. By the code, one process has the same problem through the device's memory cache,
+and so does an application's own `VkPipelineCache`; only the disk cache case was run.
+
+The fix is upstream KosmicKrisp code; 0087 fixed the same kind of gap for vertex shaders.
+
