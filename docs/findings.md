@@ -6593,10 +6593,12 @@ Unchanged with it: `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `writecopy-imag
 A real JIT: a self-contained single-file .NET 10 console program (`dotnet publish -r win-x64
 --self-contained -p:PublishSingleFile=true`) that compiles and runs 2,000 expression trees. Windows:
 passes. The candidate's runtime: it hangs at start with every thread waiting, twice out of two (stopped
-after 90 s); with 0081 it passes, twice out of two. Single-file .NET maps the code of the assemblies
-in its bundle as views of the file, and .NET 7 and later double-map the code they generate (W^X), so
-64-bit programs on .NET 7 or later (launchers, tools, some games) are the most likely to have met
-this. The 32-bit build of the same program spins at 100% CPU on both runtimes after a burst of
+after 90 s); with 0081 it passes, twice out of two. A `+seh,+virtual` trace of the hang shows why:
+.NET's single-file loader maps each section of a bundled assembly's ready-to-run image as a view
+of the bundle file into a placeholder (`NtMapViewOfSectionEx`, `MEM_REPLACE_PLACEHOLDER`), its code
+`PAGE_EXECUTE_READ`, and the first call into it took the execute fault, again and again. So every
+64-bit self-contained single-file .NET program (launchers, tools, some games) met this, and .NET 7
+and later double-map the code they generate too (W^X). The 32-bit build of the same program spins at 100% CPU on both runtimes after a burst of
 `InitializeContext2` calls on its main thread: a separate problem, not investigated yet.
 
 **Limit, not fixed.** Code rewritten through another view of the same memory without
