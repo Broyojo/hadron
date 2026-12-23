@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 18:10:12 -0500
+Subject: [PATCH] WOW64: Defer a thread's suspension while it holds
+ ThreadCreationMutex
+
+The memory notifications take ThreadCreationMutex before the syscall
+(NtAllocateVirtualMemory, NtProtectVirtualMemory, NtFreeVirtualMemory,
+NtUnmapViewOfSection) and let it go after it, and other callbacks hold it
+while they run. None of this is translated code, so InSimulation is 0,
+and Wine suspends such a thread at once: inside the syscall, or in the
+callback. The thread that suspended it then deadlocks in its own next
+memory call, waiting for the mutex, and never resumes it.
+
+A garbage collector that stops the world does exactly this: it suspends
+each thread, reads its context and allocates. 32-bit Mono programs (XNA
+games under Wine Mono, such as Terraria) stopped at start now and then,
+every thread idle. A test that suspends a thread changing the protection
+of its pages, reads its context, allocates, frees and resumes it hung
+within its first ten suspensions every time; on Windows it does hundreds
+of thousands, and 64-bit (ARM64EC) programs do too, where the callbacks
+set InSyscallCallback.
+
+Mark such code as a syscall callback (InSyscallCallback), as ARM64EC's
+callbacks are, for as long as the mutex is held; the marks nest, counted
+in the thread's frontend data. Wine then rings the doorbell instead, and
+the thread suspends itself once it has let go: right there through
+NtContinue, as Wine's leave_syscall_callback does for ARM64EC, since it
+may be on its way into a syscall that waits.
+---
+ Source/Windows/WOW64/Module.cpp | 110 +++++++++++++++++++++++++++++---
+ 1 file changed, 100 insertions(+), 10 deletions(-)
+
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index b998af8d6..c0c57a8ea 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -116,6 +116,8 @@ WOW64_CONTEXT* GetWow64Context() {
+ 
+ struct FrontendThreadData {
+   bool InLockedRWXRead {};
++  // How many times the thread's suspension is deferred (see DeferSuspension)
++  uint32_t SuspendDeferrals {};
+   CHPE_V2_CPU_AREA_INFO CpuArea {};
+ 
+   FrontendThreadData(const TLS& TLS) {
+@@ -163,6 +165,85 @@ FrontendThreadData* GetFrontendThreadData(FEXCore::Core::InternalThreadState* Th
+   return static_cast<FrontendThreadData*>(Thread->FrontendPtr);
+ }
+ 
++// Wine suspends a thread at once unless it runs translated code (InSimulation) or a syscall callback
++// (InSyscallCallback); then it rings the doorbell, and the thread suspends itself in NtContinue once
++// both are clear. A thread that holds ThreadCreationMutex outside translated code, in a memory
++// notification that spans its syscall or in any other callback, must only be suspended once it has
++// let go: the thread that suspended it (a garbage collector stopping the world, say) would otherwise
++// wait for the mutex in its next memory call, and never resume it. Such code is marked as a syscall
++// callback, as ARM64EC's callbacks are, for as long as the mutex is held; the marks nest.
++
++// The thread's data, found from its CPU area, which BTCpuThreadTerm clears before it frees the data
++// (the thread state it leaves behind in the TEB is freed too).
++FrontendThreadData* CurrentFrontendThreadData() {
++  auto* CpuArea = GetTLS().CpuArea();
++  return CpuArea ? reinterpret_cast<FrontendThreadData*>(reinterpret_cast<char*>(CpuArea) - offsetof(FrontendThreadData, CpuArea)) :
++                   nullptr;
++}
++
++void DeferSuspension(FrontendThreadData* Data) {
++  if (!Data) {
++    return;
++  }
++  ++Data->SuspendDeferrals;
++  Data->CpuArea.InSyscallCallback = 1;
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++}
++
++void AllowSuspension(FrontendThreadData* Data) {
++  if (!Data) {
++    return;
++  }
++  if (!Data->SuspendDeferrals) {
++    LogMan::Msg::EFmt("Unbalanced suspension deferral");
++    return;
++  }
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++  if (--Data->SuspendDeferrals) {
++    return;
++  }
++  Data->CpuArea.InSyscallCallback = 0;
++  std::atomic_signal_fence(std::memory_order_seq_cst);
++  // Take a suspension asked for meanwhile now, as Wine's leave_syscall_callback does for ARM64EC: the
++  // thread may be on its way into a syscall that waits, and not back into translated code for long.
++  if (!Data->CpuArea.InSimulation && *Data->CpuArea.SuspendDoorbell) {
++    CONTEXT ResumeContext;
++    RtlCaptureContext(&ResumeContext);
++    if (*Data->CpuArea.SuspendDoorbell) {
++      NtContinue(&ResumeContext, FALSE);
++    }
++  }
++}
++
++// Holds ThreadCreationMutex with the thread's suspension deferred. The thread's data is looked up
++// once: BTCpuThreadTerm deletes it after letting go, and BTCpuThreadInit makes it while holding the
++// lock (Defer then marks it).
++class ScopedThreadCreationLock {
++  FrontendThreadData* Data;
++
++public:
++  ScopedThreadCreationLock()
++    : Data {CurrentFrontendThreadData()} {
++    DeferSuspension(Data);
++    ThreadCreationMutex.lock();
++  }
++
++  ~ScopedThreadCreationLock() {
++    ThreadCreationMutex.unlock();
++    AllowSuspension(Data);
++  }
++
++  void Defer(FrontendThreadData* NewData) {
++    if (!Data) {
++      Data = NewData;
++      DeferSuspension(Data);
++    }
++  }
++
++  ScopedThreadCreationLock(const ScopedThreadCreationLock&) = delete;
++  ScopedThreadCreationLock& operator=(const ScopedThreadCreationLock&) = delete;
++};
++
+ uint64_t GetWowTEB(void* TEB) {
+   static constexpr size_t WowTEBOffsetMemberOffset {0x180c};
+   return static_cast<uint64_t>(
+@@ -254,7 +335,7 @@ void LoadStateFromWowContext(FEXCore::Core::InternalThreadState* Thread) {
+   const bool Dr3Changed = (Context->Dr3 != State.Dr[3]) || ((Context->Dr7 ^ State.Dr7) & ((0b1111 << 28) | (0b11 << 6)));
+ 
+   if (Dr0Changed || Dr1Changed || Dr2Changed || Dr3Changed) {
+-    std::scoped_lock Lock(ThreadCreationMutex);
++    ScopedThreadCreationLock Lock;
+     // Need to clear both context and state addresses if changed.
+     // Only if the BP type was instruction class.
+     if (Dr0Changed) {
+@@ -645,7 +726,7 @@ void BTCpuProcessTerm(HANDLE Handle, BOOL After, ULONG Status) {}
+ 
+ void BTCpuThreadInit() {
+   static constexpr size_t DefaultWow64CS {4};
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   FEX::Windows::InitCRTThread();
+   auto* Thread = CTX->CreateThread();
+ 
+@@ -673,6 +754,7 @@ void BTCpuThreadInit() {
+   TLS.ThreadState() = Thread;
+ 
+   Thread->FrontendPtr = new FrontendThreadData(TLS);
++  Lock.Defer(CurrentFrontendThreadData());
+ 
+   auto ThreadTID = GetCurrentThreadId();
+   Threads.emplace(ThreadTID, Thread);
+@@ -711,7 +793,7 @@ void BTCpuThreadTerm(HANDLE Thread, LONG ExitCode) {
+   }
+ 
+   {
+-    std::scoped_lock Lock(ThreadCreationMutex);
++    ScopedThreadCreationLock Lock;
+     auto it = Threads.find(ThreadTID);
+     if (it == Threads.end()) {
+       // Thread already terminated
+@@ -812,7 +894,7 @@ bool BTCpuResetToConsistentStateImpl(EXCEPTION_POINTERS* Ptrs) {
+     }
+ 
+     if (Thread) {
+-      std::scoped_lock Lock(ThreadCreationMutex);
++      ScopedThreadCreationLock Lock;
+       FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedSMCCount, 1);
+       if (InvalidationTracker->HandleRWXAccessViolation(Thread, Context->Pc, FaultAddress)) {
+         if (CTX->IsAddressInCodeBuffer(Thread, Context->Pc) && !CTX->IsCurrentBlockSingleInst(Thread) &&
+@@ -881,22 +963,23 @@ NTSTATUS BTCpuResetToConsistentState(EXCEPTION_POINTERS* Ptrs) {
+ }
+ 
+ void BTCpuFlushInstructionCache2(const void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+ 
+ void BTCpuFlushInstructionCacheHeavy(const void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+ 
+ void BTCpuNotifyMemoryDirty(void* Address, SIZE_T Size) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+ }
+ 
+ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL After, ULONG Status) {
+   if (!After) {
++    DeferSuspension(CurrentFrontendThreadData());
+     ThreadCreationMutex.lock();
+   } else {
+     // MEM_RESET(_UNDO) ignores the passed permissions
+@@ -904,39 +987,45 @@ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot,
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+     ThreadCreationMutex.unlock();
++    AllowSuspension(CurrentFrontendThreadData());
+   }
+ }
+ 
+ void BTCpuNotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After, ULONG Status) {
+   if (!After) {
++    DeferSuspension(CurrentFrontendThreadData());
+     ThreadCreationMutex.lock();
+   } else {
+     if (!Status) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), NewProt);
+     }
+     ThreadCreationMutex.unlock();
++    AllowSuspension(CurrentFrontendThreadData());
+   }
+ }
+ 
+ void BTCpuNotifyMemoryFree(void* Address, SIZE_T Size, ULONG FreeType, BOOL After, ULONG Status) {
+   if (!After) {
++    DeferSuspension(CurrentFrontendThreadData());
+     ThreadCreationMutex.lock();
+   } else {
+     if (!Status) {
+       InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), true);
+     }
+     ThreadCreationMutex.unlock();
++    AllowSuspension(CurrentFrontendThreadData());
+   }
+ }
+ 
+ NTSTATUS BTCpuNotifyMapViewOfSection(void* Unk1, void* Address, void* Unk2, SIZE_T Size, ULONG AllocType, ULONG Prot) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   HandleImageMap(reinterpret_cast<uint64_t>(Address));
+   return STATUS_SUCCESS;
+ }
+ 
+ void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {
+   if (!After) {
++    DeferSuspension(CurrentFrontendThreadData());
+     ThreadCreationMutex.lock();
+     auto [Start, Size] = InvalidationTracker->InvalidateContainingSection(reinterpret_cast<uint64_t>(Address), true);
+     if (Size) {
+@@ -944,6 +1033,7 @@ void BTCpuNotifyUnmapViewOfSection(void* Address, BOOL After, ULONG Status) {
+     }
+   } else {
+     ThreadCreationMutex.unlock();
++    AllowSuspension(CurrentFrontendThreadData());
+   }
+ }
+ 
+@@ -955,13 +1045,13 @@ void BTCpuNotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After,
+ 
+   // See arm64ec `BTCpu64NotifyReadFile` for why this like this.
+   if (After && Status == STATUS_SUCCESS) {
+-    std::scoped_lock Lock(ThreadCreationMutex);
++    ScopedThreadCreationLock Lock;
+     InvalidationTracker->InvalidateAlignedInterval(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), false);
+   }
+ }
+ 
+ void BTCpuNotifyProcessExecuteFlagsChange(ULONG Flags) {
+-  std::scoped_lock Lock(ThreadCreationMutex);
++  ScopedThreadCreationLock Lock;
+   InvalidationTracker->HandleProcessExecuteFlagsChange(Flags);
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

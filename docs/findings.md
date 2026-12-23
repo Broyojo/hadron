@@ -6999,3 +6999,74 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
+
+## 32-bit programs could hang when a thread suspended another inside a memory call: FEX's WoW64 lock (fixed, #143)
+
+Terraria (105600, XNA under Wine Mono, 32-bit) stopped at start in about one launch in three on the
+0.4.2 release candidate (`d9d7b6a`, Mac mini M4, 2026-12-23): no window, the process idle at 0% CPU,
+its log ending just after Wine Mono loaded `Microsoft.Xna.Framework.Xact.dll`. The stalls were all
+in Steam launches where the game started its own wineserver (3 of 7 such launches, 0 of 9 that
+joined the one Steam's install-script helper had started); in 25 launches of my own (Steam launches,
+cold Steam launches, launches by hand, some under CPU load) none stalled, so no stack of a Terraria
+stall was taken.
+
+FEX's WoW64 frontend (`Source/Windows/WOW64/Module.cpp`) takes its `ThreadCreationMutex` in the
+"before" memory notifications that Wine's wow64 calls around `NtAllocateVirtualMemory`,
+`NtProtectVirtualMemory`, `NtFreeVirtualMemory` and `NtUnmapViewOfSection`, and lets it go in the
+"after" ones, so it holds it across the syscall; other callbacks (image maps, instruction cache
+flushes, thread start and end) hold it while they run. None of that is translated code, so
+`InSimulation` is 0, and Wine (`usr1_handler` in `signal_arm64.c`) suspends such a thread at once:
+inside the syscall, or in the callback. A thread that suspends another and then allocates, as a
+garbage collector stopping the world does (Mono's SGen calls `SuspendThread`, `GetThreadContext`,
+and allocates), then waits for the mutex the suspended thread holds, and never resumes it. Every
+other thread that touches memory, or makes FEX translate, waits behind it.
+
+`tests/win/suspend-alloc-race.c` does that: two threads change the protection of their pages and
+allocate and free, a third suspends one of them, reads its context, allocates, frees and resumes it.
+`sample` of a hang shows the suspended worker in `NtFreeVirtualMemory` → `_sigtramp` → the wait for
+the server's resume, and the suspender and the other worker in `NtWaitForAlertByThreadId` (FEX's
+`std::mutex`). Results (12 s runs, a hang is 5 s without progress):
+
+| Build | 32-bit (WoW64) | 64-bit (ARM64EC) |
+|---|---|---|
+| 0.4.1 release | 3 of 3 hang | |
+| 0.4.2 RC (`d9d7b6a`) | 10 of 10 hang, within the first ten suspensions | 2 of 2 ok, ~200,000 suspensions |
+| with FEX 0014 | 10 of 10 ok, 33,000-178,000 suspensions | |
+| Windows 11 (x64 VM) | 2 of 2 ok, ~200,000 suspensions | |
+
+A Mono program shows it through the collector itself: `tests/win/gc-suspend-stress.cs` (four
+threads allocate managed garbage and call `VirtualAlloc`, `VirtualProtect` and `VirtualFree` through
+P/Invoke, with `MONO_GC_PARAMS=nursery-size=64k` in the prefix's environment so that collections are
+frequent) hung in 6 of 6 20-second runs on the installed candidate and 2 of 2 on 0.4.1, and ran in 6
+of 6 with FEX 0014 (67,000-103,000 collections each). On Windows (.NET Framework, x86) it ran.
+
+So 0.4.1 has the same bug; FEX did not change between the two (0013 is ARM64EC only). Why it
+showed up in Terraria's starts on the candidate and not before is not known: the stall needs a
+collection to land on a thread inside one of these calls, and starts that bring up a new wineserver
+(wineboot, services and explorer starting beside the game) were the ones that met it.
+
+The fix (FEX 0014) marks the thread as in a syscall callback (`InSyscallCallback`, a count kept in
+the thread's frontend data) for as long as it holds the mutex outside translated code, as FEX's
+ARM64EC callbacks already do. Wine then rings the doorbell instead of suspending the thread there,
+and the thread suspends itself once it has let go: at once through `NtContinue` when the count
+drops to zero, as Wine's `leave_syscall_callback` does for ARM64EC, since it may be on its way into
+a syscall that waits. A review (given the code, not this conclusion) found that the first version
+did not take the pending suspension when the count dropped, that `BTCpuThreadInit` was left
+unmarked, and asked for the count to live outside the `BOOLEAN`; the version committed does all
+three. Finding the thread's data through `ThreadState()` instead of the CPU area made every run
+hang at start (BTCpuThreadTerm frees the thread state it leaves in the TEB); it is found from the
+CPU area, which BTCpuThreadTerm clears.
+
+Cost: two stores and a compare per memory notification. Risk: a thread can now be suspended a
+little later than it was asked, after its memory call; `GetThreadContext` waits for that, as on
+Windows for a thread in the kernel.
+
+Open:
+- Terraria itself was not seen to stall, before or after, so the fix is not shown on it. In one
+  launch with the fix and the 64k nursery (`gcf-1b`), Terraria stopped after `steamclient.dll` loaded,
+  its main thread in a loop of timed `NtWaitForAlertByThreadId` and `NtSetEvent`; the same launch
+  without the fix was not made, so it isn't known whether that is this change or the forced nursery.
+- A Mono program sometimes doesn't exit (1 in 20 of `xactprobe`): after `NtTerminateProcess(0)`
+  killed the other threads, the last one waits in FEX's `CompileBlock` for `CodeInvalidationMutex`,
+  which a killed thread held. FEX's `BTCpuProcessTerm` is empty; it should stop the other threads
+  where they hold no FEX lock, as `BTCpuThreadTerm` does for one.
