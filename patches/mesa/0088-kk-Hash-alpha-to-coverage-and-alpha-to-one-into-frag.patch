@@ -1,0 +1,46 @@
+From a08961acf8f0361fe803a93b2b87da1ee36fabdf Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 22 Dec 2026 19:47:42 -0500
+Subject: [PATCH] kk: Hash alpha to coverage and alpha to one into fragment
+ shader keys
+
+kk_lower_fs lowers alpha to coverage and alpha to one into the fragment
+shader, but kk_populate_fs_key did not put either in the key. Two
+pipelines that differed only there got one cache entry, and the second
+was served the first's shader. With the disk cache this made
+dEQP-GLES31.functional.texture.multisample.samples_{3,4}.sample_mask_only
+on Zink fail or pass depending on which test of the group had filled the
+cache first.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/vulkan/kk_shader.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
+index ec43527a82652..3ca8ce80208af 100644
+--- a/src/kosmickrisp/vulkan/kk_shader.c
++++ b/src/kosmickrisp/vulkan/kk_shader.c
+@@ -137,6 +137,8 @@ struct kk_fs_key {
+    uint32_t rasterization_samples;
+    uint16_t static_sample_mask;
+    bool sample_shading_enable;
++   bool alpha_to_coverage_enable;
++   bool alpha_to_one_enable;
+    bool has_depth;
+    bool has_stencil;
+    bool dynamic_input_attachment_map;
+@@ -166,6 +168,8 @@ kk_populate_fs_key(struct kk_fs_key *key,
+       key->rasterization_samples = state->ms->rasterization_samples;
+       key->static_sample_mask = state->ms->sample_mask;
+       key->sample_shading_enable = state->ms->sample_shading_enable;
++      key->alpha_to_coverage_enable = state->ms->alpha_to_coverage_enable;
++      key->alpha_to_one_enable = state->ms->alpha_to_one_enable;
+    }
+ 
+    /* Depth writes are removed unless there's an actual attachment */
+-- 
+2.54.0 (Apple Git-157)
+
