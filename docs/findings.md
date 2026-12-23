@@ -6091,11 +6091,90 @@ The 83 lists before the sparse list finished: 535,133 pass, 140 fail, 6 crash, 6
 `040-vk-full`, 29 tests fail that passed there: 18 `pipeline.monolithic.extended_dynamic_state`
 (`depth_clip_enable_true_to_false_*`, `depth_bounds_test_enable`), `dynamic_state.monolithic.ds_state.depth_bounds_1`
 (no result in 040), and 10 `renderpasses.dynamic_rendering` (`local_read.*` and
-`attachment_allocation.roll.86`/`.99`). Unconfirmed lead, from reading the code only:
-`kk_populate_fs_key` leaves out state that the fragment shader is compiled from, the same kind of
-gap as 0087 and 0102. `kk_lower_fs` adds the combined depth clamp/clip emulation from the
-rasterization state (`kk_is_possible_both_depth_clip_clamp`), and the depth bounds variant follows
-`kk_fs_may_use_depth_bounds`, but the key holds neither the clamp/clip values nor their dynamic
-bits, nor the dynamic depth bounds enable bit, and holds `ds` only when no depth/stencil state is
-dynamic. To check with the GPU, once the tripwire is cleared: run these tests from an empty
-`MESA_SHADER_CACHE_DIR` and with `MESA_SHADER_CACHE_DISABLE=true`.
+`attachment_allocation.roll.86`/`.99`). The first 19 and the 6 `local_read` failures are
+shader key gaps, fixed by reading as Mesa 0103 (#132); the 4 `roll` failures are not explained
+yet.
+
+
+## KosmicKrisp's shader keys left out depth clip, depth bounds and the attachment maps (fixed, not yet run, #132)
+
+Of the 29 Vulkan tests that #131's run failed and `040-vk-full` passed, 25 are explained by state
+that KosmicKrisp compiles into its shaders but left out of the key that the pipeline caches look
+them up by, the gap of 0087 and 0102 again. The cache that serves the wrong shader need not be
+the disk cache: 0086 also gave the device a memory cache, which the CTS's tests share within one
+process, and which `040-vk-full` did not have (0086 is from 2026-12-05).
+
+Every input of the shader compile, against the key (`kk_hash_graphics_state`, which hashes the
+vertex key, the fragment key, the view mask and the feature bits; the runtime adds the SPIR-V,
+the specialization, robustness and the layouts):
+
+| Input | Read by | In the key before |
+|---|---|---|
+| Vertex input state, assembled primitive | `kk_lower_vs_vbo`, point size, passthrough GS | yes |
+| View mask | multiview lowering, render pipeline | yes |
+| Depth clamp and clip, static values and dynamic bits | `kk_lower_hw_vs` (viewport Z emulation when both can be off), `kk_lower_fs` (depth clamp when both can be on) | no |
+| Dynamic depth bounds enable bit; static enable when other depth/stencil state is dynamic | whether `kk_compile_shader` builds the depth bounds variant | no |
+| Static depth/stencil state | forced depth write, render pipeline's depth/stencil state | yes, when none of it is dynamic, which is the only case they read it |
+| Input attachment map (`ial`): color map and count | `msl_nir_lower_input_attachments` | no; only the depth and stencil indices |
+| Color attachment map (`cal`) | input attachment lowering, blend, output signedness, MSL output component counts, the render pipeline's color formats | no |
+| Color attachment count | the same loops | no (the formats array was) |
+| Color formats, blend state, samples, sample mask, sample shading, alpha to coverage/one | fragment lowering, render pipeline | yes (alpha ones since 0102) |
+| Depth/stencil attachment present | depth write removal, depth bounds | yes; the exact format is gathered but not used |
+| Device: GPU family, macOS version, workarounds, debug flags | several | in the disk cache's identity (0086) |
+
+0103 adds the decisions themselves (`kk_is_possible_both_depth_clip_clamp` for off and on,
+`kk_fs_may_use_depth_bounds`), the whole `ial` and `cal` and the color attachment count, so
+pipelines that compile the same way still share shaders. A CPU-only harness on the mini
+(`~/hadron-probes/fskey/keytest.c`; it hashes pairs of states through a verbatim copy of the key
+code) gives the same key for 10 of 12 such pairs before and for none after; equal states still
+give equal keys.
+
+The failures fit, and only the direction that needs the left-out lowering fails:
+
+- `extended_dynamic_state.*.depth_clip_enable_true_to_false_*` (16) end with clip and clamp both
+  off, which needs the vertex shader's viewport Z emulation; a shader compiled for a pipeline
+  without the dynamic clip bit has none. `false_to_true` ends with clip on and passes: a shader
+  that has the emulation only runs it when the draw asks.
+- `extended_dynamic_state.*.depth_bounds_test_enable` (3) and `ds_state.depth_bounds_1` need the
+  depth bounds variant, which a cached shader built without it lacks. `depth_bounds_1` collides
+  within itself: its two pipelines share shaders and differ only in depth/stencil state, which was
+  not keyed at all because the CTS's default dynamic states include the stencil masks; the second
+  one, with the bounds test, got the first one's shaders.
+- `local_read.max_input_attachments` read 540 where 1,296 is expected: with eight attachments
+  holding 1, 4, ..., 64, the shader sums (i + 1) times input i, 1,296 through the identity map and
+  540 exactly through the reversed one, which is the first read pipeline's map in
+  `max_attachments_remapped_repeatedly`. That test's three read pipelines differ only in the map;
+  all three read 540. `remap_single_attachment_monolithic` builds three pipelines from one
+  fragment shader that differ only in the color attachment locations (`cal`), in one test too.
+
+Not explained: `dynamic_rendering.primary_cmd_buff.*.attachment_allocation.roll.86` and `.99` (4
+tests; 500 others of the group pass). They have no input attachments, each subpass's fragment
+shader differs (the subpass index is in its expressions), the `dedicated_allocation` and
+`suballocation` copies are the same test, and the render pass versions (`renderpass1`,
+`renderpass2`) pass. A key gap would need two pipelines with the same shaders, so the cause is
+likely elsewhere: the Mesa move of #103 (its barrier rework; the `renderpasses` list was not among
+the groups compared there), secondary command buffers with attachment locations, or the M2 Pro
+against the M4. The run with every cache off below tells a cache problem from the others.
+
+To run once the GPU may be used again (each line from the checkout, with
+`VK_DRIVER_FILES` set to the build under test, old and new; `C=$(mktemp -d)` for a fresh cache).
+`MESA_SHADER_CACHE_DISABLE=true` turns off only the disk cache; `VK_ENABLE_PIPELINE_CACHE=false`
+also turns off the memory cache, which is what makes a single test's own pipelines collide:
+
+```
+# a caselist file per line of tests below, run with --jobs 1 so that they share one process in order
+scripts/cts.sh vk --jobs 1 --name k132-a --env MESA_SHADER_CACHE_DIR=$C --caselist <file>
+scripts/cts.sh vk --jobs 1 --name k132-b --env MESA_SHADER_CACHE_DISABLE=true --caselist <file>
+scripts/cts.sh vk --jobs 1 --name k132-c --env MESA_SHADER_CACHE_DISABLE=true --env VK_ENABLE_PIPELINE_CACHE=false --caselist <file>
+```
+
+- `local_read.max_attachments_remapped_repeatedly`, `remap_single_attachment_monolithic` and
+  `ds_state.depth_bounds_1`, each alone: fail before 0103 in a and b, pass in c; pass with 0103
+  in all three. Then `max_input_attachments` after it, in one process and,
+  with the same `$C`, in a second run: fails before 0103 (540), passes with it; alone from an
+  empty cache it passes either way.
+- The whole `dEQP-VK.pipeline.monolithic.extended_dynamic_state.*` and
+  `dEQP-VK.dynamic_state.monolithic.ds_state.*` groups from an empty `$C`, then the 19 failed
+  tests again with the same `$C`, then the 19 in the opposite order: before 0103 some fail, with it
+  all pass; with every cache off (c) they pass either way.
+- `roll.86` and `roll.99` in c: if they still fail, the cause is not a cache.
