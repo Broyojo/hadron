@@ -3706,9 +3706,22 @@ With the change, alternating the two modes three times on a fresh prefix, x86-64
 reorderings in all 12 runs, and each mode's files are in its own folder. A run with
 `USER=steamuser` writes under `users/steamuser`.
 
-A prefix that already ran with `HADRON_HARDWARE_TSO=1` can still have unordered blocks in its
-`DiskCache`. Deleting `drive_c/users/steamuser/AppData/Local/fex-emu/DiskCache` is safe: it holds
-only translated code, rebuilt on the next start.
+A prefix that ran with `HADRON_HARDWARE_TSO=1` under 0.4.1 has unordered blocks in its `DiskCache`,
+and nothing records whether a prefix ever did. They are not loaded under 0.4.2, and no change to
+`scripts/play` is needed for them. FEX's bucket is a hash of `FormatVersion`, Hadron's
+`DownstreamVersion` (FEX 0012) and the host's features, and 0.4.2's FEX 0013 moves
+`DownstreamVersion` from 1 to 2. The first 0.4.2 start in a prefix therefore misses 0.4.1's bucket,
+and `PruneStaleEntries` deletes it. Checked on the mini, CPU only, with a copy of the
+0.4.1-dev.622a5fb runtime (FEX 0013 in). Portal 2's 0.4.1 bucket `07df7f352ecb2d51` (70 MB) was the
+only one in a scratch prefix's `DiskCache`. After one run of the i386 `cmd.exe` it was gone and
+`fa9bcd60a8ad83d8` was there. The bucket names in the mini's prefixes agree: `07df…` until Dec 13,
+`fa9b…` from the 0.4.2 builds on. Everyone pays that rebuild once with 0.4.2 anyway, so #128 adds
+none. On that x86 workload (`cmd /c dir /s C:\windows`, i386) it did not show: 3.74 to 3.76 s
+cold against 3.72 to 3.82 s warm. A game runs far more x86 code before its menu, and its first
+start pays more; that was not measured here, because the mini's GPU was off limits. If FEX 0013
+is ever dropped or reordered, `DownstreamVersion` must still go up past 0.4.1's 1, or 0.4.1's
+caches come back. Deleting `drive_c/users/*/AppData/Local/fex-emu/DiskCache` by hand stays safe:
+it holds only translated code.
 
 Findings #11 made hardware TSO opt-in after Portal became "unplayably slow" with it, put down to
 TSO applying to native code such as the graphics drivers. That was measured the evening the disk
