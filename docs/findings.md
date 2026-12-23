@@ -6952,3 +6952,50 @@ path but an atomic load.
 Not yet checked: Brick Rigs itself with the fix, which needs it in a runtime Steam starts (the
 runtime link was not changed for this). The fix is general (any program with a layered window on one
 thread and window creation on another), and worth sending upstream.
+
+## Steam DRM (CEG) games waited for a start handshake nobody answered (fixed, #142, issue #214)
+
+Call of Duty: Black Ops (42700, 42710) exited by itself with status 173 about 30 s after starting,
+before a window, with nothing in Wine's log (#214, from a HadronDB report). Black Ops uses Steam's
+CEG DRM: Steam writes each user an executable of their own, and that executable asks the running
+Steam to acknowledge its start. The request is a small protocol over named objects. The game makes
+an event whose name begins with `STEAM_START_ACK_EVENT_`, releases a semaphore named
+`STEAM_DIPC_CONSUME` and waits for the event; Steam sets the event and releases
+`SREAM_DIPC_PRODUCE` (Steam's spelling) to take the next request. All of these names, with
+`STEAM_DRM_IPC`, `.STEAMSTART` and `STEAM_TERM_EVENT_`, are strings in Valve's Windows
+`steamclient.dll` (the copy Hadron fetches into `Hadron/valve/bridge`), and the client logs
+"App %u is using legacy k_EDRM_IPC_Startup". On Windows the Steam process answers. Under Hadron
+the game's Steam is the Mac client, which never sees Windows named objects, and
+`hadron-steam.exe` did not answer, so the game waited and gave up.
+
+Proton answers it in its `steam.exe` (steam_helper): "Create a thread to signal DIPC objects"
+(`7d37e79`, November 2021, CW-Bug-Id #15930) makes the two semaphores, waits on the first, finds
+the `STEAM_START_ACK_EVENT_` event by listing the session's named objects, sets it and releases the
+second; `db9e6ff` (2026) opens the event with `EVENT_MODIFY_STATE`, without which setting it fails.
+Proton's other changes for the same bug create `C:\Program Files (x86)\Steam\config`, which "is
+checked by CEG", and return the game's exit status. Proton's Wine has no CEG patch.
+
+`hadron-steam.exe` now does the same, in its own code: it makes the semaphores before it starts
+the game, so a first request cannot come too early; a thread answers each request by setting
+every `STEAM_START_ACK_EVENT_` event in the session's `BaseNamedObjects`, looked up afresh each
+time (a game that starts another executable asks again with a new event), and logs
+`hadron-steam: acknowledged a Steam DRM start request (<name>)`. It also creates Steam's `config`
+directory. It already returned the game's exit status. Nothing is checked in Steam's place: the
+answer says only that a Steam is running, which it is.
+
+Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate's runtime
+(`d9d7b6a`) holding the new `hadron-steam.exe`:
+
+- `tests/win/steam-drm-start.c`, a 32-bit program doing the game's side twice as Proton's helper
+  expects it: exit 1 with the installed build (no semaphores), 0 with the new one, which logged
+  `STEAM_START_ACK_EVENT_388_1` and `_2`.
+- No owned game that fits on the mini makes the request. The library's apps with a
+  `cegpublickey` in Steam's app info are Counter-Strike 2, Dota 2, Portal 2 (12.7 GB) and the
+  Serious Sam HD dedicated server (41005, 10 MB plus 1.1 GB of the game's content). The server runs
+  to its first level with either build and never asks; its log's "Executable signature
+  verification failed" is there with both. Undertale has no CEG key. So the fix is not yet seen
+  working on a real CEG game: Black Ops' reporter, or Portal 2 on a Mac with room, is the test.
+- Games that do not ask are unchanged, each started with Steam's own environment for it through
+  the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
+  running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
+  a `.bind` section) to its warning screen. None logged a request.
