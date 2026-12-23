@@ -1,0 +1,275 @@
+From fd77ae9f7f5ba506d22f66a46f2dd29db3e2ea84 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 14:03:27 -0500
+Subject: [PATCH] winemac.drv: Don't take the win_data lock in a window surface
+ flush.
+
+win32u flushes a window surface with its user lock held: apply_window_pos
+holds the window while update_surface_region sets the surface's shape,
+which flushes it. Since "winemac.drv: Hide client_view when flushing
+window surfaces." the flush takes the win_data lock to hide the client
+view. The driver takes the locks in the other order everywhere else: it
+holds the win_data lock and calls win32u, as macdrv_WindowPosChanging
+does when it creates the Cocoa window and asks for the window's style.
+
+So a thread that sets a layered window's attributes while another
+creates a window can deadlock the two. Unreal Engine games do that at
+start: the splash thread fades its window in while the main thread
+creates the game window. Brick Rigs hung on its splash screen in two
+launches out of three.
+
+Keep the client view the window shows on the Cocoa window, retained, and
+hide it there on the main thread, after the requests that showed it. The
+flush counts its request at once; the window's data compares the count to
+the one it saw when it last showed a view, and treats the view as hidden
+when it has moved, unless an external Metal layer presents into it. So a
+present or a lookup that comes after the flush queues the view's show
+after the hide, as when the flush cleared client_view under the lock.
+---
+ dlls/winemac.drv/cocoa_window.h |  4 +++
+ dlls/winemac.drv/cocoa_window.m | 56 +++++++++++++++++++++++++++++++++
+ dlls/winemac.drv/macdrv.h       |  1 +
+ dlls/winemac.drv/macdrv_cocoa.h |  3 ++
+ dlls/winemac.drv/surface.c      | 16 +++-------
+ dlls/winemac.drv/window.c       | 31 +++++++++++++++---
+ 6 files changed, 96 insertions(+), 15 deletions(-)
+
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 4ee9eeecea..ef51f9155b 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -83,6 +83,10 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+     BOOL fakingClose;
+ 
+     NSMutableArray<CALayer*>* contentViewMaskLayers;
++
++@public
++    NSView* clientView;                 /* client view last shown over the window surface, retained; main thread only */
++    unsigned int clientViewHides;       /* window surface flushes that asked to hide it; any thread */
+ }
+ 
+ @property (retain, readonly, nonatomic) WineEventQueue* queue;
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index b00dae2ce0..89ebe90fba 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1005,6 +1005,7 @@ - (void) dealloc
+         [latentChildWindows release];
+         [latentParentWindow release];
+         [contentViewMaskLayers release];
++        [clientView release];
+         [super dealloc];
+     }
+ 
+@@ -3427,6 +3428,56 @@ void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rec
+ }
+ 
+ 
++/***********************************************************************
++ *              macdrv_window_hide_client_view
++ *
++ * Hide the client view last shown in the window, so that the window surface's content shows,
++ * unless an external graphics layer (DXMT, mtld3d) still presents into it. Takes no driver lock
++ * and doesn't wait: win32u flushes window surfaces with its user lock held.
++ */
++void macdrv_window_hide_client_view(WineWindow *window)
++{
++    if (!window) return;
++
++    /* Counted now, not when the block runs: a present or a lookup that comes after this flush
++     * sees the count move, and its request to show the view again is queued after the hide. */
++    __atomic_add_fetch(&window->clientViewHides, 1, __ATOMIC_SEQ_CST);
++    OnMainThreadAsync(^{
++        WineContentView *view = (WineContentView*)window->clientView;
++
++        if (!view || [view hasExternalMetalView]) return;
++        if ([view window] == window) [view setHidden:YES];
++        window->clientView = nil;
++        [view release];
++        [window updateForGLSubviews];
++    });
++}
++
++/***********************************************************************
++ *              macdrv_window_set_client_view
++ *
++ * Record the client view now shown in the window, for macdrv_window_hide_client_view. Queued
++ * after the request that shows it.
++ */
++void macdrv_window_set_client_view(WineWindow *window, WineContentView *view)
++{
++    OnMainThreadAsync(^{
++        [window->clientView release];
++        window->clientView = [view retain];
++    });
++}
++
++/***********************************************************************
++ *              macdrv_window_client_view_hides
++ *
++ * How many times a window surface flush has asked to hide the window's client view
++ * (macdrv_window_hide_client_view). Safe to call from any thread.
++ */
++unsigned int macdrv_window_client_view_hides(WineWindow *window)
++{
++    return __atomic_load_n(&window->clientViewHides, __ATOMIC_SEQ_CST);
++}
++
+ /***********************************************************************
+  *              macdrv_window_shape_changed
+  */
+@@ -3606,6 +3657,11 @@ void macdrv_dispose_view(WineContentView *view)
+         [nc removeObserver:view
+                       name:WineDisplayConfigurationChangedNotification
+                     object:NSApp];
++        if ([window isKindOfClass:[WineWindow class]] && window->clientView == view)
++        {
++            window->clientView = nil;
++            [view release];
++        }
+         [view removeFromSuperview];
+         [view release];
+         [window updateForGLSubviews];
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 7a4084ba50..9ed3903433 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -235,6 +235,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+     HWND                hwnd;                   /* hwnd that this private data belongs to */
+     WineWindow         *cocoa_window;
+     WineContentView    *client_view;
++    unsigned int        client_view_hides;      /* macdrv_window_client_view_hides when client_view was last known shown */
+     struct client_surface *metal_client_surface; /* client surface holding the view of an external Metal layer (DXMT, mtld3d) */
+     struct window_rects rects;                  /* window rects in monitor DPI, relative to parent client area */
+     struct window_rects normal_rects;           /* the rects the last time the window was not minimized */
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 02a628d35b..98ff350336 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -480,6 +480,9 @@ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+ extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
+ extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty);
+ extern void macdrv_window_shape_changed(WineWindow *window, bool has_shape);
++extern void macdrv_window_hide_client_view(WineWindow *window);
++extern void macdrv_window_set_client_view(WineWindow *window, WineContentView *view);
++extern unsigned int macdrv_window_client_view_hides(WineWindow *window);
+ extern void macdrv_set_window_shape(WineWindow *window, const CGRect *rects, int count);
+ extern void macdrv_set_window_alpha(WineWindow *window, CGFloat alpha);
+ extern void macdrv_window_use_per_pixel_alpha(WineWindow *window, bool use_per_pixel_alpha);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 295176440b..4d6c402a29 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -125,7 +125,6 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+     struct macdrv_window_surface *surface = get_mac_surface(window_surface);
+     IOSurfaceRef io_surface = surface->back_buffer;
+     bool use_alpha = !!window_surface->alpha_mask;
+-    struct macdrv_win_data *data;
+     vImage_Buffer src = {
+         .data = (void *)color_bits,
+         .height = IOSurfaceGetHeight(io_surface),
+@@ -182,16 +181,11 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+      * had been a target for a D3D swapchain. Hide the client_view so that it doesn't occlude the
+      * content in the window_surface. A view an external graphics layer (DXMT, mtld3d) still
+      * presents into stays: such a layer never goes through client_surface_present, which would
+-     * show the view again, and its next present covers the GDI content, as on Windows. */
+-    if ((data = get_win_data(window_surface->hwnd)))
+-    {
+-        if (data->client_view && !macdrv_view_has_external_metal_view(data->client_view))
+-        {
+-            macdrv_set_view_hidden(data->client_view, TRUE);
+-            data->client_view = NULL;
+-        }
+-        release_win_data(data);
+-    }
++     * show the view again, and its next present covers the GDI content, as on Windows.
++     * win32u can flush with its user lock held, and the driver calls win32u with the win_data
++     * lock held, so the hide doesn't take that lock: the Cocoa window keeps the view it shows,
++     * and the window's data learns of the hide through shown_client_view. */
++    macdrv_window_hide_client_view(surface->window);
+ 
+     return TRUE;
+ }
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 9e1498ed20..7c05368f27 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -532,6 +532,7 @@ static void create_cocoa_window(struct macdrv_win_data *data)
+ 
+     data->cocoa_window = macdrv_create_cocoa_window(&wf, frame, data->hwnd, thread_data->queue);
+     if (!data->cocoa_window) goto done;
++    data->client_view = NULL;  /* the next present shows the view and records it in the new window */
+ 
+     set_cocoa_window_properties(data);
+ 
+@@ -1136,6 +1137,25 @@ static void perform_window_command(HWND hwnd, unsigned int style_any, unsigned i
+     NtUserPostMessage(hwnd, WM_SYSCOMMAND, command, 0);
+ }
+ 
++/***********************************************************************
++ *              shown_client_view
++ *
++ * The window's client view, unless a window surface flush has asked to hide it since it was
++ * shown (macdrv_window_hide_client_view). A view an external graphics layer presents into isn't
++ * hidden, and stays. Called with the win_data lock held.
++ */
++static WineContentView *shown_client_view(struct macdrv_win_data *data)
++{
++    unsigned int hides;
++
++    if (!data->client_view || !data->cocoa_window) return data->client_view;
++    hides = macdrv_window_client_view_hides(data->cocoa_window);
++    if (data->client_view_hides == hides) return data->client_view;
++    if (macdrv_view_has_external_metal_view(data->client_view)) data->client_view_hides = hides;
++    else data->client_view = NULL;
++    return data->client_view;
++}
++
+ static void macdrv_client_surface_destroy(struct client_surface *client)
+ {
+     struct macdrv_client_surface *surface = impl_from_client_surface(client);
+@@ -1179,7 +1199,7 @@ static void macdrv_client_surface_update(struct client_surface *client)
+     if (NtUserGetWindowLongW(toplevel, GWL_STYLE) & WS_MINIMIZE) return;
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+-    macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
++    macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : shown_client_view(data), data->cocoa_window, NULL, NULL);
+     release_win_data(data);
+ }
+ 
+@@ -1191,10 +1211,13 @@ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+-    if (data->client_view != surface->cocoa_view)
++    if (shown_client_view(data) != surface->cocoa_view)
+     {
+         if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
++        /* Read before the view is shown: a hide that comes after makes the count differ. */
++        if (data->cocoa_window) data->client_view_hides = macdrv_window_client_view_hides(data->cocoa_window);
+         macdrv_set_view_hidden(surface->cocoa_view, FALSE);
++        if (data->cocoa_window) macdrv_window_set_client_view(data->cocoa_window, surface->cocoa_view);
+         data->client_view = surface->cocoa_view;
+     }
+     release_win_data(data);
+@@ -2356,7 +2379,7 @@ static struct dxmt_win_data *dxmt_get_win_data(HWND hwnd)
+     BOOL has_client_view;
+ 
+     if (!(data = get_win_data(hwnd))) return NULL;
+-    has_client_view = data->client_view != NULL;
++    has_client_view = shown_client_view(data) != NULL;
+     release_win_data(data);
+ 
+     /* The client view only exists once a client surface has been created. Take one the way
+@@ -2400,7 +2423,7 @@ static struct dxmt_win_data *dxmt_get_win_data(HWND hwnd)
+     }
+ 
+     if (!(data = get_win_data(hwnd))) return NULL;
+-    if (!data->client_view || !(ret = malloc(sizeof(*ret))))
++    if (!shown_client_view(data) || !(ret = malloc(sizeof(*ret))))
+     {
+         release_win_data(data);
+         return NULL;
+-- 
+2.54.0 (Apple Git-157)
+
