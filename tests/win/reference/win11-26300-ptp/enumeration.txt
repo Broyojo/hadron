@@ -1,0 +1,44 @@
+# usbredir-ptp.py's log of Windows 11 26300 enumerating the touchpad (times are the Mac's monotonic clock)
+573465.118 peer hello qemu usb-redir guest 10.1.0 caps 0xff
+573465.227 reset
+573465.227 reset
+573465.260 control type 0x80 req 0x6 value 0x100 index 0 len 64 -> 18 
+573465.266 reset
+573465.300 reset
+573465.309 control type 0x80 req 0x6 value 0x100 index 0 len 18 -> 18 
+573465.320 control type 0x80 req 0x6 value 0x200 index 0 len 255 -> 34 
+573465.325 control type 0x80 req 0x6 value 0x3ee index 0 len 18 -> stall 
+573465.333 control type 0x80 req 0x6 value 0x303 index 1033 len 255 -> 10 
+573465.338 control type 0x80 req 0x6 value 0x300 index 0 len 255 -> 4 
+573465.343 control type 0x80 req 0x6 value 0x302 index 1033 len 255 -> 62 
+573465.348 control type 0x80 req 0x6 value 0x600 index 0 len 10 -> stall 
+573465.427 control type 0x80 req 0x6 value 0x100 index 0 len 18 -> 18 
+573465.432 control type 0x80 req 0x6 value 0x200 index 0 len 9 -> 9 
+573465.438 control type 0x80 req 0x6 value 0x200 index 0 len 34 -> 34 
+573465.444 set configuration 1
+573465.449 control type 0x21 req 0xa value 0x0 index 0 len 0 -> ok 
+573465.455 control type 0x81 req 0x6 value 0x2200 index 0 len 557 -> 493 
+573465.495 control type 0x80 req 0x6 value 0x300 index 0 len 255 -> 4 
+573465.502 control type 0x80 req 0x6 value 0x302 index 1033 len 514 -> 62 
+573465.509 control type 0x80 req 0x6 value 0x301 index 1033 len 255 -> 26 
+573465.521 control type 0xa1 req 0x1 value 0x307 index 0 len 257 -> 3 
+573465.529 control type 0x80 req 0x6 value 0x302 index 1033 len 255 -> 62 
+573465.534 control type 0xa1 req 0x1 value 0x308 index 0 len 257 -> 257 
+573465.545 control type 0x21 req 0x9 value 0x304 index 0 len 2 -> ok 0403
+573465.550 control type 0x21 req 0x9 value 0x306 index 0 len 2 -> ok 0603
+573465.557 control type 0x21 req 0x9 value 0x304 index 0 len 2 -> ok 0403
+573465.562 control type 0x21 req 0x9 value 0x306 index 0 len 2 -> ok 0603
+
+# Get-PnpDevice, HKCU PrecisionTouchPad and tp-settings.exe afterwards
+
+Status Class    FriendlyName                         InstanceId                                   
+------ -----    ------------                         ----------                                   
+OK     HIDClass HID-compliant touch pad              HID\VID_1209&PID_0001&COL01\7&1FCF6289&0&0000
+OK     HIDClass USB Input Device                     USB\VID_1209&PID_0001\0001                   
+OK     HIDClass Microsoft Input Configuration Device HID\VID_1209&PID_0001&COL02\7&1FCF6289&0&0001
+
+
+
+1
+touchpad present 1 enabled 1 active 1, contacts 5, pan 1 zoom 1, scroll reversed 0, sensitivity 2, cursor speed 10, taps 1
+wheel scroll lines 3

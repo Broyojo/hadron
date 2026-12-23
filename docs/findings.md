@@ -5235,9 +5235,8 @@ game that moves a fixed step per message.
 **Open:** the scale. A trackpad's pixels become notches at 3 of macOS's lines (30 px) per notch,
 so a Windows program scrolls as far as a Mac app would if it scrolls 3 lines per notch.
 Subnautica moves further per notch and feels fast. What a Windows touchpad sends for a given
-swipe is not measured: the Windows VM has no touchpad, and Windows cannot inject touchpad input.
-A measurement on a Windows laptop (a slow two-finger swipe of known length, logged by a probe)
-would settle it.
+swipe is now measured, on a virtual USB precision touchpad in the Windows VM (#139, "What a Windows
+precision touchpad sends, measured").
 ## Mouse moves: a window-server query per move, and AppKit merged them (#90, issue #218)
 
 DevSeldron's diagnosis: `handleMouseMove:` asked the window server which window is under the
@@ -6618,5 +6617,176 @@ in 0.4.1 and as Windows sends them to a program that asks; `UsePreciseScrolling=
 **Open.** This is not Windows' default: Windows sends fractions to every program that does not
 opt out. Hadron chooses notches because games count them and a Mac's trackpad is what most players
 scroll with. The manifest settings above are not read: a program that declares
-`highResolutionScrollingAware` could get multiples of 40 with them. What a
-precision touchpad sends for a given swipe (#91's open question) is still not measured.
+`highResolutionScrollingAware` could get multiples of 40 with them. What a precision touchpad
+sends for a given swipe is measured below.
+
+### What a Windows precision touchpad sends, measured
+
+**Method.** Windows itself makes the scrolling here: a real Windows 11 (26300, the `ghostty-win11`
+VM) runs its own precision-touchpad stack on a USB touchpad, so nothing is injected as wheel input.
+The touchpad is `tests/win/ptp/usbredir-ptp.py`, a program on the Mac that plays the device's
+side of the usbredir protocol, through QEMU's `usb-redir` (KubeVirt's `clientPassthrough`, then
+`virtctl usbredir --no-launch`). It shows up as a full-speed USB HID device whose report descriptor
+is a Windows Precision Touchpad: a touch pad collection with five contacts (confidence, tip, contact
+id, X and Y in cm), scan time, contact count and a button; the device-capabilities and
+certification-status feature reports; and the configuration collection with Input Mode and
+selective reporting. The layout, the size (16.00 × 11.49 cm) and the certification blob are those
+of the Magic Trackpad 2 descriptor in imbushuo's mac-precision-touchpad. Windows binds its own
+drivers (usbhid, hidclass), names the device "HID-compliant touch pad" and "Microsoft Input
+Configuration Device", reads both feature reports, sets Input Mode 3 and both switches on, and
+reports a precision touchpad (`SPI_GETTOUCHPADPARAMETERS`: present, 5 contacts;
+`PrecisionTouchPad\Status` Enabled=1). No driver was installed and Secure Boot and test signing
+stayed as they were (`tests/win/reference/win11-26300-ptp/enumeration.txt`).
+
+A swipe is two contacts 20 mm apart moved at 125 reports a second and then lifted. The receiving
+program is `tests/win/wheel-log.c`, now with times from `QueryPerformanceCounter`, the touchpad's
+raw HID reports (to tell when the fingers lifted), `WM_POINTER*` and `WM_GESTURE`, and the
+manifest's scrolling settings as Windows reads them back; one copy per manifest
+(`tests/win/ptp/manifests`). `tests/win/ptp/wheel-summary.py` splits a log into gestures. Logs
+and every table: `tests/win/reference/win11-26300-ptp/` (`summaries.md`). Default touchpad
+settings throughout (Windows' defaults: "down motion scrolls up", 3 lines per notch).
+
+**A program without a manifest setting** (`plain`, and `supportedOS` Windows 7 or Windows 10, all
+the same):
+
+| Swipe | Messages (fingers down + after lift) | Deltas | Sum (notches) | delta / 120 per message |
+|---|---|---|---|---|
+| 3 mm in 0.5 s | 5 + 0 | 4 4 5 4 5 | 22 (0.18) | 0 |
+| 6 mm in 0.6 s, five times | 14 + 0 each | 4 or 5 each | 61 (0.51) each | 0 |
+| 10 mm in 1 s | 33 + 0 | 4 or 5 every 24 ms | 145 (1.21) | 0 |
+| 30 mm in 300 ms | 34 + 8 | 194, then 39-40 every 8 ms, then 22 13 9 5 | 1733 (14.4) | 1 |
+| 30 mm in 400 ms, stopping before the lift | 38 + 0 | 136, then 27-40 | 1424 (11.9) | 1 |
+| 60 mm in 150 ms, speeding up (a fling) | 13 + 56 | 471 181 ... 349 ..., inertia for 0.9 s down to 4 | about 27900 (233) | about 200 |
+| 80 mm in 200 ms | 24 + 34 | 533, then about 265 every 16 ms, inertia for 0.55 s | 15500 (129) | 109 |
+| 30 mm up / sideways (right) in 300 ms | 34 + 8 | the same, negative (`WM_MOUSEHWHEEL` for sideways) | -1733 | -1 |
+
+- **Fractions, down to 4.** A program gets every report's movement as it comes: deltas of 4 or 5
+  for a slow swipe, about 40 per report at 100 mm/s. The first message of a swipe carries the
+  movement made before Windows decided it was a pan (194 for 30 mm/300 ms).
+- **Acceleration.** 10 mm slowly is 1.2 notches, 30 mm at 100 mm/s 14 notches, 80 mm at
+  400 mm/s 130: 0.12, 0.48 and 1.6 notches per millimetre.
+- **Inertia.** After a swipe that is still moving when the fingers lift, Windows keeps sending wheel
+  messages, slowing down to 4 or 5: 8 messages over 0.12 s for 30 mm/300 ms, 56 over 0.9 s for a
+  fling, where they make most of the scrolling. A swipe that stops before the lift has none.
+  Fingers put down again stop it at once (`inertia-caught.txt`: 3 more messages, then nothing).
+- **Raw input** (`RI_MOUSE_WHEEL`) carries the same deltas, from device handle 0.
+  `WM_POINTER*` messages of type touchpad never come; with `EnableMouseInPointer` the wheel arrives
+  as `WM_POINTERWHEEL` of type mouse. No `WM_GESTURE`.
+- **Settings.** Reversing the scroll direction (`SPI_SETTOUCHPADPARAMETERS`) flips the sign.
+  `SPI_SETWHEELSCROLLLINES` 1 or 10 changes nothing in the deltas (`lines1.txt`, `lines10.txt`).
+  Both were set back (direction normal, 3 lines).
+- Fast swipes vary from run to run (the same 80 mm swipe once summed 30800, a fling once 147000):
+  the reports cross the network, and bunched reports make Windows measure a faster lift.
+  A 30 mm/300 ms swipe, in any direction, summed 1733 ± 15 in every run but one (3919, `lines10.txt`).
+
+**A program with a manifest setting.** Windows reads them from the
+`http://schemas.microsoft.com/SMI/2013/WindowsSettings` namespace:
+
+| Manifest | 10 mm in 1 s | 30 mm in 300 ms | 3 mm in 0.5 s | delta / 120 per message, 30 mm |
+|---|---|---|---|---|
+| none, or `ultraHighResolutionScrollingAware` true | 33 × 4-5 | 1733: 194, 39-40 ... | 22 | 1 |
+| `highResolutionScrollingAware` true (also with ultra false) | 3 × 40, 200 ms apart | 1720: 160, then 40s | nothing | 1 |
+| `ultraHighResolutionScrollingAware` false | 1 × 120 | 14 × 120 (12 + 2 after the lift) | nothing | 14 |
+
+- With `ultraHighResolutionScrollingAware` false, **Windows adds the movement up into whole notches
+  itself**, for that program only, raw input included: a notch is sent once 120 has built up, and
+  what is left over at the end of a swipe is dropped (five 6 mm swipes, 61 each without the
+  setting, gave no notch at all: `residue-ultrafalse13.txt`). Inertia comes as notches too (58
+  messages of 120 or more after a fling). Fast swipes give 240 or 360 in one message.
+- `highResolutionScrollingAware` true gives multiples of 40 the same way, and wins over ultra false.
+- **The same settings in the 2017 namespace**, which Wine's `ntdll/actctx.c` uses for both, make
+  Windows refuse to start the program: `CreateProcess` fails with 14001 and the event log says
+  "The setting http://schemas.microsoft.com/SMI/2017/WindowsSettings^highResolutionScrollingAware
+  is not registered" (`sxs-2017-namespace.txt`). Wine accepts those and skips the real 2013 ones.
+
+**So on Windows, a game that counts delta / 120 per message and declares nothing (Teardown) gets
+almost nothing from a touchpad**: one step for a 30 mm swipe (from the first message's catch-up),
+none for slow swipes, and a hundred for a fast one. That is the 0.4.2 candidate's Teardown symptom
+("does nothing, or I have to scroll a lot, very inconsistent"); the candidate was close to what a
+Windows laptop does. Windows gives whole notches only to programs that ask.
+
+**Driving the virtual touchpad** (for any Windows VM on KubeVirt; no guest software):
+
+1. The VM needs `spec.template.spec.domain.devices.clientPassthrough: {}` (a restart to add it). It
+   adds a qemu-xhci controller and four usb-redir slots; without a client they are empty.
+2. `virtctl usbredir --no-launch <vm> -n <namespace> &` prints `User can connect usbredir client
+   at: 127.0.0.1:PORT`; it serves one connection.
+3. `tests/win/ptp/usbredir-ptp.py 127.0.0.1:PORT [--control 47900] [--log FILE] &` plugs the
+   touchpad in. Windows finds it in about a second; `--log` shows the enumeration and Input Mode 3.
+4. `tests/win/ptp/ptp-ctl.py 'swipe 30 300' 'wait 2000' 'swipe -30 300 125 fling'` plays
+   gestures and waits for each: `swipe DY_MM [MS] [HZ] [linear|ease|fling] [DX_MM]` (two fingers,
+   positive DY moves them down the pad), `hold MS`, `tap`, `wait MS`, `quit` (unplugs it).
+   The pointer is not moved by two-finger swipes; put it over the target window first.
+5. To finish, `quit` it, stop `virtctl`; to take the slots away, remove `clientPassthrough` and
+   restart the VM.
+
+QEMU attaches a redirected device to an XHCI port only if the device side announces 64-bit ids,
+32-bit bulk lengths and endpoint max packet sizes ("usb-redir-host lacks capabilities needed for use
+with XHCI" in the VM's QEMU log otherwise).
+
+**Hadron next to it.** `wheel-log.exe` under the 0.4.2 candidate's runtime on the mini (d9d7b6a;
+winemac's notch code is the same in wine 0085), started through macagent's `launch`, with
+`HADRON_PRECISE_SCROLLING=0` and `=1`, and macagent `tscroll` swipes (continuous pixel deltas with
+gesture phases, no momentum phase; positive scrolls up). Logs `hadron-0.4.2rc-tscroll-*.txt`:
+
+| `tscroll` swipe | Whole notches (default since wine 0085) | Precise |
+|---|---|---|
+| 30 px in 80 events over 1 s | 1 × 120, at the first event | 30 × 4 |
+| 8 px in 4 events | 1 × 120 | 4 × 8 |
+| 30 px in 10 events | 1 × 120 | 10 × 12 |
+| 120 px in 20 events | 4 × 120, the first at once, then one per 30 px | 20 × 24 |
+| 600 px in 10 events | 10 × 240 | 10 × 240 |
+
+Wine also answers `QueryActCtxSettingsW` for the 2013 namespace with error 87 where Windows says
+"not found" (14007).
+
+| | Windows, no setting | Windows, `ultraHighResolutionScrollingAware` false | Hadron, whole notches | Hadron, precise |
+|---|---|---|---|---|
+| Smallest delta | 4 | 120 | 120 | 4 (a pixel) |
+| A small, slow swipe | fractions adding up to less than a notch | nothing | a notch at the first movement (rounded up) | fractions |
+| First message of a swipe | the movement made before the pan was recognised (194 for 30 mm/300 ms) | 120 | 120 | the first event |
+| After the fingers lift while moving | inertia, up to 0.9 s | inertia, in notches | nothing (macOS's momentum phase is dropped, wine 0014) | nothing |
+| Large, fast movement | 265 to 533 a message | 240 or 360 a message | 240 a message | 240 a message |
+| A program per-message delta / 120 (Teardown), a medium swipe | 1 step | 14 steps | about one step per 30 px | nothing |
+| Manifest settings | honoured | honoured | ignored (and Wine knows them under the wrong namespace) | ignored |
+| Scroll direction | the touchpad setting | the touchpad setting | macOS's natural scrolling | macOS's natural scrolling |
+
+The two scales cannot be compared from these runs: Windows' deltas come from millimetres on the
+pad, Hadron's from macOS's pixels, after macOS's acceleration, and `tscroll` makes the pixels up.
+
+**Proposal: Hadron as Windows, with one stated difference.**
+
+1. **Read the two manifest settings as Windows does**, in winemac where the wheel event is made
+   (it runs in the program's own process), once per process with `QueryActCtxSettingsW` on the
+   2013 namespace: `ultraHighResolutionScrollingAware` false gives whole notches,
+   `highResolutionScrollingAware` true multiples of 40 (and wins), `ultraHighResolutionScrollingAware`
+   true fractions. This needs Wine's `ntdll/actctx.c` to register both settings under
+   `http://schemas.microsoft.com/SMI/2013/WindowsSettings` instead of 2017 (a Wine bug: Windows
+   refuses the 2017 form, Wine skips the real one). Then a program that says it takes fractions gets
+   them, as on Windows, even with notches as Hadron's default.
+2. **For a program that declares nothing, keep whole notches** (Hadron's choice, which the user
+   agreed): what Windows gives a program declaring ultra false. Windows would give it fractions,
+   and a game like Teardown would not scroll on a Windows laptop's touchpad either. This is the one
+   difference from Windows; `UsePreciseScrolling=y` / `HADRON_PRECISE_SCROLLING=1` gives Windows'
+   own default for a program that declares nothing.
+3. **Make the notches Windows' notches.** Windows sends a notch once 120 has built up and drops the
+   rest at the end of the swipe; winemac rounds up (`ceil`), so any movement sends a notch at once,
+   and keeps the remainder for a second. To match: round down, keep the remainder within one
+   gesture (from `NSEventPhaseBegan` to the end of its momentum) and clear it at the next began.
+   This waits for item 5: with the current scale a small slow swipe might then give nothing where
+   Windows gives one notch.
+4. **Inertia.** Windows keeps scrolling after a moving lift (to 0.9 s, most of a fling's
+   distance), in notches for notch programs, and a touch stops it. winemac drops macOS's momentum
+   phase by default (wine 0014, `ScrollMomentum=n`). To match, pass momentum events for
+   continuous (trackpad) scrolling through the same accumulator; macOS ends momentum when the
+   fingers touch, as Windows does. A clicky wheel has no momentum and stays as it is.
+5. **The scale.** Windows' curve, per millimetre of two-finger movement: 0.12 notches at 10 mm/s,
+   0.48 at 100 mm/s, 1.6 at 400 mm/s. winemac makes 30 of macOS's pixels a notch, after macOS's own
+   acceleration. Fitting one to the other needs a real Mac trackpad's pixels for a measured swipe at
+   those speeds (a person and a ruler, a probe logging `scrollingDeltaY`); synthetic `tscroll`
+   events cannot stand in for that. Until then, keep 30 pixels.
+
+Items 1 and 2 keep Teardown, Portal and Terraria working (they declare nothing and get notches),
+give fractions to programs that ask, and match Windows for every program with a setting. Items 3
+and 4 change what every game gets from a trackpad and want a game round with a real trackpad
+before a release; none of them is on this branch.

@@ -1,0 +1,569 @@
+EnableMouseInPointer 1
+wheel scroll lines 3, chars 3
+manifest SMI/2013/WindowsSettings highResolutionScrollingAware: none (14007)
+manifest SMI/2013/WindowsSettings ultraHighResolutionScrollingAware: none (14007)
+manifest SMI/2017/WindowsSettings highResolutionScrollingAware: none (14007)
+manifest SMI/2017/WindowsSettings ultraHighResolutionScrollingAware: none (14007)
+   2432.4 ms raw hid, contacts 2
+   2441.2 ms raw hid, contacts 2
+   2446.7 ms raw hid, contacts 2
+   2455.4 ms raw hid, contacts 2
+   2463.0 ms raw hid, contacts 2
+   2471.3 ms raw hid, contacts 2
+   2479.2 ms raw hid, contacts 2
+   2487.4 ms raw hid, contacts 2
+   2495.6 ms raw hid, contacts 2
+   2503.0 ms raw hid, contacts 2
+   2511.4 ms raw hid, contacts 2
+   2521.0 ms raw hid, contacts 2
+   2526.7 ms raw hid, contacts 2
+   2535.0 ms raw hid, contacts 2
+   2542.8 ms raw hid, contacts 2
+   2552.3 ms raw hid, contacts 2
+   2559.4 ms raw hid, contacts 2
+   2569.7 ms raw hid, contacts 2
+   2576.0 ms raw hid, contacts 2
+   2587.0 ms raw hid, contacts 2
+   2591.2 ms raw hid, contacts 2
+   2599.6 ms raw hid, contacts 2
+   2611.0 ms raw hid, contacts 2
+   2615.0 ms raw hid, contacts 2
+   2623.4 ms raw hid, contacts 2
+   2632.9 ms raw hid, contacts 2
+   2638.9 ms raw hid, contacts 2
+   2647.5 ms raw hid, contacts 2
+   2658.5 ms raw hid, contacts 2
+   2662.6 ms raw hid, contacts 2
+   2672.0 ms raw hid, contacts 2
+   2678.9 ms raw hid, contacts 2
+   2687.1 ms raw hid, contacts 2
+   2695.2 ms raw hid, contacts 2
+   2708.6 ms raw hid, contacts 2
+   2711.6 ms raw hid, contacts 2
+   2720.6 ms raw hid, contacts 2
+   2721.1 ms raw vertical delta 4 (+0.0 ms) (device 0000000000000000)
+   2721.4 ms pointer message 0x24e id 1 type mouse
+   2721.5 ms vertical delta 4 (+0.0 ms) keys 0
+   2727.3 ms raw hid, contacts 2
+   2737.6 ms raw hid, contacts 2
+   2742.5 ms raw hid, contacts 2
+   2743.1 ms raw vertical delta 4 (+21.9 ms) (device 0000000000000000)
+   2743.3 ms pointer message 0x24e id 1 type mouse
+   2743.5 ms vertical delta 4 (+22.0 ms) keys 0
+   2753.9 ms raw hid, contacts 2
+   2758.9 ms raw hid, contacts 2
+   2767.2 ms raw hid, contacts 2
+   2767.7 ms raw vertical delta 5 (+24.7 ms) (device 0000000000000000)
+   2768.0 ms pointer message 0x24e id 1 type mouse
+   2768.1 ms vertical delta 5 (+24.6 ms) keys 0
+   2775.4 ms raw hid, contacts 2
+   2784.3 ms raw hid, contacts 2
+   2790.7 ms raw hid, contacts 2
+   2791.2 ms raw vertical delta 4 (+23.4 ms) (device 0000000000000000)
+   2791.4 ms pointer message 0x24e id 1 type mouse
+   2791.6 ms vertical delta 4 (+23.5 ms) keys 0
+   2799.0 ms raw hid, contacts 2
+   2807.1 ms raw hid, contacts 2
+   2807.6 ms raw vertical delta 5 (+16.5 ms) (device 0000000000000000)
+   2807.8 ms pointer message 0x24e id 1 type mouse
+   2808.0 ms vertical delta 5 (+16.4 ms) keys 0
+   2816.3 ms raw hid, contacts 2
+   2823.2 ms raw hid, contacts 2
+   2830.9 ms raw hid, contacts 2
+   2831.4 ms raw vertical delta 4 (+23.8 ms) (device 0000000000000000)
+   2831.6 ms pointer message 0x24e id 1 type mouse
+   2831.8 ms vertical delta 4 (+23.8 ms) keys 0
+   2839.4 ms raw hid, contacts 2
+   2846.7 ms raw hid, contacts 2
+   2855.2 ms raw hid, contacts 2
+   2855.8 ms raw vertical delta 4 (+24.4 ms) (device 0000000000000000)
+   2856.0 ms pointer message 0x24e id 1 type mouse
+   2856.2 ms vertical delta 4 (+24.4 ms) keys 0
+   2862.6 ms raw hid, contacts 2
+   2870.8 ms raw hid, contacts 2
+   2879.2 ms raw hid, contacts 2
+   2879.8 ms raw vertical delta 5 (+24.0 ms) (device 0000000000000000)
+   2880.0 ms pointer message 0x24e id 1 type mouse
+   2880.2 ms vertical delta 5 (+24.0 ms) keys 0
+   2888.5 ms raw hid, contacts 2
+   2894.3 ms raw hid, contacts 2
+   2894.8 ms raw vertical delta 4 (+15.0 ms) (device 0000000000000000)
+   2895.0 ms pointer message 0x24e id 1 type mouse
+   2895.2 ms vertical delta 4 (+15.0 ms) keys 0
+   2903.2 ms raw hid, contacts 2
+   2912.7 ms raw hid, contacts 2
+   2919.2 ms raw hid, contacts 2
+   2919.7 ms raw vertical delta 5 (+24.9 ms) (device 0000000000000000)
+   2920.0 ms pointer message 0x24e id 1 type mouse
+   2920.1 ms vertical delta 5 (+24.9 ms) keys 0
+   2926.8 ms raw hid, contacts 2
+   2936.2 ms raw hid, contacts 2
+   2942.9 ms raw hid, contacts 2
+   2943.5 ms raw vertical delta 4 (+23.7 ms) (device 0000000000000000)
+   2943.8 ms pointer message 0x24e id 1 type mouse
+   2944.0 ms vertical delta 4 (+23.9 ms) keys 0
+   2952.3 ms raw hid, contacts 2
+   2959.8 ms raw hid, contacts 2
+   2967.3 ms raw hid, contacts 2
+   2967.9 ms raw vertical delta 4 (+24.5 ms) (device 0000000000000000)
+   2968.2 ms pointer message 0x24e id 1 type mouse
+   2968.3 ms vertical delta 4 (+24.4 ms) keys 0
+   2986.5 ms raw hid, contacts 2
+   2987.6 ms raw hid, contacts 2
+   2990.9 ms raw hid, contacts 2
+   2991.6 ms raw vertical delta 5 (+23.6 ms) (device 0000000000000000)
+   2991.8 ms pointer message 0x24e id 1 type mouse
+   2992.0 ms vertical delta 5 (+23.6 ms) keys 0
+   3000.7 ms raw hid, contacts 2
+   3007.7 ms raw hid, contacts 2
+   3008.2 ms raw vertical delta 4 (+16.7 ms) (device 0000000000000000)
+   3008.5 ms pointer message 0x24e id 1 type mouse
+   3008.6 ms vertical delta 4 (+16.6 ms) keys 0
+   3015.6 ms raw hid, contacts 2
+   3023.6 ms raw hid, contacts 2
+   3031.1 ms raw hid, contacts 2
+   3031.7 ms raw vertical delta 5 (+23.4 ms) (device 0000000000000000)
+   3031.9 ms pointer message 0x24e id 1 type mouse
+   3032.0 ms vertical delta 5 (+23.4 ms) keys 0
+   3038.8 ms raw hid, contacts 2
+   3046.9 ms raw hid, contacts 2
+   3055.0 ms raw hid, contacts 2
+   3055.6 ms raw vertical delta 4 (+23.9 ms) (device 0000000000000000)
+   3055.8 ms pointer message 0x24e id 1 type mouse
+   3056.0 ms vertical delta 4 (+23.9 ms) keys 0
+   3062.9 ms raw hid, contacts 2
+   3071.2 ms raw hid, contacts 2
+   3079.1 ms raw hid, contacts 2
+   3080.1 ms raw vertical delta 4 (+24.5 ms) (device 0000000000000000)
+   3080.5 ms pointer message 0x24e id 1 type mouse
+   3080.8 ms vertical delta 4 (+24.8 ms) keys 0
+   3086.7 ms raw hid, contacts 2
+   3094.9 ms raw hid, contacts 2
+   3095.5 ms raw vertical delta 5 (+15.4 ms) (device 0000000000000000)
+   3095.7 ms pointer message 0x24e id 1 type mouse
+   3095.9 ms vertical delta 5 (+15.1 ms) keys 0
+   3103.5 ms raw hid, contacts 2
+   3111.6 ms raw hid, contacts 2
+   3121.4 ms raw hid, contacts 2
+   3122.0 ms raw vertical delta 4 (+26.5 ms) (device 0000000000000000)
+   3122.2 ms pointer message 0x24e id 1 type mouse
+   3122.5 ms vertical delta 4 (+26.6 ms) keys 0
+   3127.4 ms raw hid, contacts 2
+   3136.1 ms raw hid, contacts 2
+   3144.3 ms raw hid, contacts 2
+   3144.9 ms raw vertical delta 5 (+22.9 ms) (device 0000000000000000)
+   3145.1 ms pointer message 0x24e id 1 type mouse
+   3145.3 ms vertical delta 5 (+22.8 ms) keys 0
+   3152.5 ms raw hid, contacts 2
+   3159.9 ms raw hid, contacts 2
+   3167.8 ms raw hid, contacts 2
+   3168.3 ms raw vertical delta 4 (+23.5 ms) (device 0000000000000000)
+   3168.5 ms pointer message 0x24e id 1 type mouse
+   3168.7 ms vertical delta 4 (+23.4 ms) keys 0
+   3175.1 ms raw hid, contacts 2
+   3190.5 ms raw hid, contacts 2
+   3191.5 ms raw vertical delta 5 (+23.2 ms) (device 0000000000000000)
+   3191.9 ms pointer message 0x24e id 1 type mouse
+   3192.1 ms vertical delta 5 (+23.4 ms) keys 0
+   3192.4 ms raw hid, contacts 2
+   3199.4 ms raw hid, contacts 2
+   3208.1 ms raw hid, contacts 2
+   3208.9 ms raw vertical delta 4 (+17.4 ms) (device 0000000000000000)
+   3209.2 ms pointer message 0x24e id 1 type mouse
+   3209.4 ms vertical delta 4 (+17.3 ms) keys 0
+   3214.9 ms raw hid, contacts 2
+   3223.0 ms raw hid, contacts 2
+   3231.2 ms raw hid, contacts 2
+   3231.9 ms raw vertical delta 4 (+23.0 ms) (device 0000000000000000)
+   3232.3 ms pointer message 0x24e id 1 type mouse
+   3232.5 ms vertical delta 4 (+23.1 ms) keys 0
+   3239.6 ms raw hid, contacts 2
+   3257.2 ms raw hid, contacts 2
+   3258.2 ms raw hid, contacts 2
+   3259.0 ms raw vertical delta 5 (+27.0 ms) (device 0000000000000000)
+   3259.3 ms pointer message 0x24e id 1 type mouse
+   3259.6 ms vertical delta 5 (+27.1 ms) keys 0
+   3263.5 ms raw hid, contacts 2
+   3271.6 ms raw hid, contacts 2
+   3278.9 ms raw hid, contacts 2
+   3279.5 ms raw vertical delta 4 (+20.5 ms) (device 0000000000000000)
+   3279.7 ms pointer message 0x24e id 1 type mouse
+   3279.9 ms vertical delta 4 (+20.3 ms) keys 0
+   3287.0 ms raw hid, contacts 2
+   3296.2 ms raw hid, contacts 2
+   3297.1 ms raw vertical delta 5 (+17.6 ms) (device 0000000000000000)
+   3297.5 ms pointer message 0x24e id 1 type mouse
+   3297.7 ms vertical delta 5 (+17.8 ms) keys 0
+   3307.4 ms raw hid, contacts 2
+   3311.2 ms raw hid, contacts 2
+   3319.6 ms raw hid, contacts 2
+   3320.5 ms raw vertical delta 4 (+23.4 ms) (device 0000000000000000)
+   3320.8 ms pointer message 0x24e id 1 type mouse
+   3321.1 ms vertical delta 4 (+23.4 ms) keys 0
+   3327.6 ms raw hid, contacts 2
+   3336.4 ms raw hid, contacts 2
+   3343.0 ms raw hid, contacts 2
+   3343.6 ms raw vertical delta 4 (+23.1 ms) (device 0000000000000000)
+   3343.8 ms pointer message 0x24e id 1 type mouse
+   3343.9 ms vertical delta 4 (+22.9 ms) keys 0
+   3355.0 ms raw hid, contacts 2
+   3358.8 ms raw hid, contacts 2
+   3359.5 ms raw vertical delta 5 (+16.0 ms) (device 0000000000000000)
+   3359.8 ms pointer message 0x24e id 1 type mouse
+   3360.0 ms vertical delta 5 (+16.0 ms) keys 0
+   3367.2 ms raw hid, contacts 2
+   3375.6 ms raw hid, contacts 2
+   3383.1 ms raw hid, contacts 2
+   3383.6 ms raw vertical delta 4 (+24.1 ms) (device 0000000000000000)
+   3383.9 ms pointer message 0x24e id 1 type mouse
+   3384.0 ms vertical delta 4 (+24.1 ms) keys 0
+   3391.7 ms raw hid, contacts 2
+   3399.6 ms raw hid, contacts 2
+   3407.7 ms raw hid, contacts 2
+   3408.6 ms raw vertical delta 5 (+24.9 ms) (device 0000000000000000)
+   3408.9 ms pointer message 0x24e id 1 type mouse
+   3409.1 ms vertical delta 5 (+25.1 ms) keys 0
+   3630.1 ms raw hid, contacts 2
+   3631.1 ms raw hid, contacts 2
+   3632.0 ms raw hid, contacts 2
+   3632.9 ms raw hid, contacts 2
+   3633.7 ms pointer message 0x246 id 1 type mouse
+   3634.0 ms raw hid, contacts 0
+   3684.0 ms pointer message 0x247 id 1 type mouse
+   5955.1 ms raw hid, contacts 2
+   5980.1 ms raw hid, contacts 2
+   5980.6 ms raw hid, contacts 2
+   5981.2 ms raw hid, contacts 2
+   5986.5 ms raw hid, contacts 2
+   6003.0 ms raw hid, contacts 2
+   6003.6 ms raw hid, contacts 2
+   6004.1 ms raw vertical delta 194 (+2595.5 ms) (device 0000000000000000)
+   6004.4 ms pointer message 0x24e id 1 type mouse
+   6004.5 ms vertical delta 233 (+2595.4 ms) keys 0
+   6004.8 ms raw vertical delta 39 (+0.7 ms) (device 0000000000000000)
+   6013.5 ms raw hid, contacts 2
+   6014.0 ms raw vertical delta 40 (+9.2 ms) (device 0000000000000000)
+   6014.2 ms pointer message 0x24e id 1 type mouse
+   6014.4 ms vertical delta 40 (+9.8 ms) keys 0
+   6017.7 ms raw hid, contacts 2
+   6018.2 ms raw vertical delta 40 (+4.2 ms) (device 0000000000000000)
+   6018.4 ms pointer message 0x24e id 1 type mouse
+   6018.6 ms vertical delta 40 (+4.2 ms) keys 0
+   6026.2 ms raw hid, contacts 2
+   6026.7 ms raw vertical delta 39 (+8.5 ms) (device 0000000000000000)
+   6027.0 ms pointer message 0x24e id 1 type mouse
+   6027.1 ms vertical delta 39 (+8.5 ms) keys 0
+   6034.1 ms raw hid, contacts 2
+   6034.7 ms raw vertical delta 40 (+8.0 ms) (device 0000000000000000)
+   6034.9 ms pointer message 0x24e id 1 type mouse
+   6035.1 ms vertical delta 40 (+8.0 ms) keys 0
+   6042.6 ms raw hid, contacts 2
+   6043.2 ms raw vertical delta 40 (+8.5 ms) (device 0000000000000000)
+   6043.4 ms pointer message 0x24e id 1 type mouse
+   6043.6 ms vertical delta 40 (+8.5 ms) keys 0
+   6049.4 ms raw hid, contacts 2
+   6049.9 ms raw vertical delta 39 (+6.7 ms) (device 0000000000000000)
+   6050.1 ms pointer message 0x24e id 1 type mouse
+   6050.4 ms vertical delta 39 (+6.8 ms) keys 0
+   6057.5 ms raw hid, contacts 2
+   6058.1 ms raw vertical delta 36 (+8.2 ms) (device 0000000000000000)
+   6058.3 ms pointer message 0x24e id 1 type mouse
+   6058.4 ms vertical delta 36 (+8.1 ms) keys 0
+   6065.7 ms raw hid, contacts 2
+   6066.2 ms raw vertical delta 39 (+8.1 ms) (device 0000000000000000)
+   6066.4 ms pointer message 0x24e id 1 type mouse
+   6066.6 ms vertical delta 39 (+8.1 ms) keys 0
+   6073.6 ms raw hid, contacts 2
+   6074.1 ms raw vertical delta 40 (+7.9 ms) (device 0000000000000000)
+   6074.3 ms pointer message 0x24e id 1 type mouse
+   6074.4 ms vertical delta 40 (+7.9 ms) keys 0
+   6084.1 ms raw hid, contacts 2
+   6084.7 ms raw vertical delta 40 (+10.6 ms) (device 0000000000000000)
+   6084.9 ms pointer message 0x24e id 1 type mouse
+   6085.0 ms vertical delta 40 (+10.6 ms) keys 0
+   6089.3 ms raw hid, contacts 2
+   6089.9 ms raw vertical delta 39 (+5.2 ms) (device 0000000000000000)
+   6090.1 ms pointer message 0x24e id 1 type mouse
+   6090.3 ms vertical delta 39 (+5.3 ms) keys 0
+   6097.6 ms raw hid, contacts 2
+   6098.2 ms raw vertical delta 40 (+8.3 ms) (device 0000000000000000)
+   6098.5 ms pointer message 0x24e id 1 type mouse
+   6098.6 ms vertical delta 40 (+8.3 ms) keys 0
+   6106.3 ms raw hid, contacts 2
+   6106.8 ms raw vertical delta 35 (+8.6 ms) (device 0000000000000000)
+   6107.1 ms pointer message 0x24e id 1 type mouse
+   6107.3 ms vertical delta 35 (+8.7 ms) keys 0
+   6113.6 ms raw hid, contacts 2
+   6114.2 ms raw vertical delta 40 (+7.3 ms) (device 0000000000000000)
+   6114.4 ms pointer message 0x24e id 1 type mouse
+   6114.6 ms vertical delta 40 (+7.3 ms) keys 0
+   6122.6 ms raw hid, contacts 2
+   6123.2 ms raw vertical delta 40 (+9.0 ms) (device 0000000000000000)
+   6123.4 ms pointer message 0x24e id 1 type mouse
+   6123.6 ms vertical delta 40 (+9.0 ms) keys 0
+   6130.5 ms raw hid, contacts 2
+   6131.1 ms raw vertical delta 39 (+7.9 ms) (device 0000000000000000)
+   6131.3 ms pointer message 0x24e id 1 type mouse
+   6131.5 ms vertical delta 39 (+7.9 ms) keys 0
+   6137.8 ms raw hid, contacts 2
+   6138.7 ms raw vertical delta 40 (+7.6 ms) (device 0000000000000000)
+   6139.0 ms pointer message 0x24e id 1 type mouse
+   6139.3 ms vertical delta 40 (+7.8 ms) keys 0
+   6146.0 ms raw hid, contacts 2
+   6146.6 ms raw vertical delta 40 (+7.9 ms) (device 0000000000000000)
+   6146.8 ms pointer message 0x24e id 1 type mouse
+   6146.9 ms vertical delta 40 (+7.7 ms) keys 0
+   6153.7 ms raw hid, contacts 2
+   6154.3 ms raw vertical delta 39 (+7.7 ms) (device 0000000000000000)
+   6154.5 ms pointer message 0x24e id 1 type mouse
+   6154.6 ms vertical delta 39 (+7.7 ms) keys 0
+   6161.8 ms raw hid, contacts 2
+   6162.4 ms raw vertical delta 40 (+8.1 ms) (device 0000000000000000)
+   6162.6 ms pointer message 0x24e id 1 type mouse
+   6162.8 ms vertical delta 40 (+8.1 ms) keys 0
+   6170.0 ms raw hid, contacts 2
+   6170.6 ms raw vertical delta 40 (+8.2 ms) (device 0000000000000000)
+   6170.8 ms pointer message 0x24e id 1 type mouse
+   6171.0 ms vertical delta 40 (+8.2 ms) keys 0
+   6178.3 ms raw hid, contacts 2
+   6179.3 ms raw vertical delta 35 (+8.7 ms) (device 0000000000000000)
+   6179.7 ms pointer message 0x24e id 1 type mouse
+   6180.0 ms vertical delta 35 (+9.0 ms) keys 0
+   6186.8 ms raw hid, contacts 2
+   6187.4 ms raw vertical delta 40 (+8.0 ms) (device 0000000000000000)
+   6187.6 ms pointer message 0x24e id 1 type mouse
+   6187.7 ms vertical delta 40 (+7.7 ms) keys 0
+   6194.6 ms raw hid, contacts 2
+   6195.6 ms raw vertical delta 39 (+8.2 ms) (device 0000000000000000)
+   6196.0 ms pointer message 0x24e id 1 type mouse
+   6196.3 ms vertical delta 39 (+8.6 ms) keys 0
+   6206.6 ms raw hid, contacts 2
+   6207.3 ms raw vertical delta 40 (+11.6 ms) (device 0000000000000000)
+   6207.5 ms pointer message 0x24e id 1 type mouse
+   6207.6 ms vertical delta 40 (+11.4 ms) keys 0
+   6210.9 ms raw hid, contacts 2
+   6211.5 ms raw vertical delta 40 (+4.3 ms) (device 0000000000000000)
+   6211.7 ms pointer message 0x24e id 1 type mouse
+   6211.9 ms vertical delta 40 (+4.2 ms) keys 0
+   6218.2 ms raw hid, contacts 2
+   6218.8 ms raw vertical delta 40 (+7.3 ms) (device 0000000000000000)
+   6219.0 ms pointer message 0x24e id 1 type mouse
+   6219.2 ms vertical delta 40 (+7.3 ms) keys 0
+   6226.0 ms raw hid, contacts 2
+   6226.5 ms raw vertical delta 39 (+7.7 ms) (device 0000000000000000)
+   6226.7 ms pointer message 0x24e id 1 type mouse
+   6226.9 ms vertical delta 39 (+7.7 ms) keys 0
+   6234.5 ms raw hid, contacts 2
+   6235.0 ms raw vertical delta 36 (+8.5 ms) (device 0000000000000000)
+   6235.3 ms pointer message 0x24e id 1 type mouse
+   6235.4 ms vertical delta 36 (+8.6 ms) keys 0
+   6241.4 ms raw hid, contacts 2
+   6241.9 ms raw vertical delta 39 (+6.9 ms) (device 0000000000000000)
+   6242.1 ms pointer message 0x24e id 1 type mouse
+   6242.3 ms vertical delta 39 (+6.9 ms) keys 0
+   6249.8 ms raw hid, contacts 2
+   6250.7 ms raw vertical delta 40 (+8.7 ms) (device 0000000000000000)
+   6251.0 ms pointer message 0x24e id 1 type mouse
+   6251.2 ms vertical delta 40 (+8.9 ms) keys 0
+   6258.1 ms raw hid, contacts 2
+   6258.6 ms raw vertical delta 40 (+7.9 ms) (device 0000000000000000)
+   6258.9 ms pointer message 0x24e id 1 type mouse
+   6259.0 ms vertical delta 40 (+7.8 ms) keys 0
+   6266.8 ms raw hid, contacts 2
+   6276.3 ms raw hid, contacts 0
+   6282.4 ms raw vertical delta 66 (+23.7 ms) (device 0000000000000000)
+   6282.8 ms pointer message 0x24e id 1 type mouse
+   6283.0 ms vertical delta 66 (+24.0 ms) keys 0
+   6298.1 ms raw vertical delta 48 (+15.8 ms) (device 0000000000000000)
+   6298.5 ms pointer message 0x24e id 1 type mouse
+   6298.6 ms vertical delta 48 (+15.6 ms) keys 0
+   6313.9 ms raw vertical delta 40 (+15.8 ms) (device 0000000000000000)
+   6314.3 ms pointer message 0x24e id 1 type mouse
+   6314.6 ms vertical delta 40 (+15.9 ms) keys 0
+   6329.9 ms raw vertical delta 35 (+16.0 ms) (device 0000000000000000)
+   6330.3 ms pointer message 0x24e id 1 type mouse
+   6330.4 ms vertical delta 35 (+15.9 ms) keys 0
+   6346.1 ms raw vertical delta 22 (+16.2 ms) (device 0000000000000000)
+   6346.4 ms pointer message 0x24e id 1 type mouse
+   6346.6 ms vertical delta 22 (+16.2 ms) keys 0
+   6361.9 ms raw vertical delta 18 (+15.9 ms) (device 0000000000000000)
+   6362.3 ms pointer message 0x24e id 1 type mouse
+   6362.5 ms vertical delta 18 (+15.8 ms) keys 0
+   6377.9 ms raw vertical delta 9 (+15.9 ms) (device 0000000000000000)
+   6378.2 ms pointer message 0x24e id 1 type mouse
+   6378.4 ms vertical delta 9 (+15.9 ms) keys 0
+   6393.8 ms raw vertical delta 4 (+15.9 ms) (device 0000000000000000)
+   6394.0 ms pointer message 0x24e id 1 type mouse
+   6394.2 ms vertical delta 4 (+15.8 ms) keys 0
+   9281.2 ms raw hid, contacts 2
+   9288.8 ms raw hid, contacts 2
+   9296.6 ms raw hid, contacts 2
+   9305.4 ms raw hid, contacts 2
+   9312.8 ms raw hid, contacts 2
+   9323.1 ms raw hid, contacts 2
+   9324.0 ms raw vertical delta -194 (+2930.3 ms) (device 0000000000000000)
+   9324.5 ms pointer message 0x24e id 1 type mouse
+   9324.7 ms vertical delta -194 (+2930.5 ms) keys 0
+   9328.3 ms raw hid, contacts 2
+   9329.1 ms raw vertical delta -39 (+5.1 ms) (device 0000000000000000)
+   9329.5 ms pointer message 0x24e id 1 type mouse
+   9329.8 ms vertical delta -39 (+5.1 ms) keys 0
+   9336.7 ms raw hid, contacts 2
+   9337.6 ms raw vertical delta -40 (+8.5 ms) (device 0000000000000000)
+   9338.0 ms pointer message 0x24e id 1 type mouse
+   9338.3 ms vertical delta -40 (+8.5 ms) keys 0
+   9344.6 ms raw hid, contacts 2
+   9345.1 ms raw vertical delta -40 (+7.5 ms) (device 0000000000000000)
+   9345.4 ms pointer message 0x24e id 1 type mouse
+   9345.5 ms vertical delta -40 (+7.2 ms) keys 0
+   9352.6 ms raw hid, contacts 2
+   9353.5 ms raw vertical delta -39 (+8.4 ms) (device 0000000000000000)
+   9353.9 ms pointer message 0x24e id 1 type mouse
+   9354.1 ms vertical delta -39 (+8.6 ms) keys 0
+   9360.3 ms raw hid, contacts 2
+   9361.1 ms raw vertical delta -40 (+7.6 ms) (device 0000000000000000)
+   9361.5 ms pointer message 0x24e id 1 type mouse
+   9361.7 ms vertical delta -40 (+7.6 ms) keys 0
+   9368.4 ms raw hid, contacts 2
+   9369.3 ms raw vertical delta -40 (+8.2 ms) (device 0000000000000000)
+   9369.6 ms pointer message 0x24e id 1 type mouse
+   9369.9 ms vertical delta -40 (+8.1 ms) keys 0
+   9376.3 ms raw hid, contacts 2
+   9377.2 ms raw vertical delta -39 (+7.9 ms) (device 0000000000000000)
+   9377.5 ms pointer message 0x24e id 1 type mouse
+   9377.8 ms vertical delta -39 (+7.9 ms) keys 0
+   9384.7 ms raw hid, contacts 2
+   9385.6 ms raw vertical delta -40 (+8.4 ms) (device 0000000000000000)
+   9385.9 ms pointer message 0x24e id 1 type mouse
+   9386.1 ms vertical delta -40 (+8.4 ms) keys 0
+   9392.6 ms raw hid, contacts 2
+   9393.2 ms raw vertical delta -35 (+7.6 ms) (device 0000000000000000)
+   9393.5 ms pointer message 0x24e id 1 type mouse
+   9393.6 ms vertical delta -35 (+7.5 ms) keys 0
+   9400.9 ms raw hid, contacts 2
+   9401.8 ms raw vertical delta -40 (+8.7 ms) (device 0000000000000000)
+   9402.2 ms pointer message 0x24e id 1 type mouse
+   9402.4 ms vertical delta -40 (+8.8 ms) keys 0
+   9408.6 ms raw hid, contacts 2
+   9409.5 ms raw vertical delta -40 (+7.7 ms) (device 0000000000000000)
+   9409.9 ms pointer message 0x24e id 1 type mouse
+   9410.1 ms vertical delta -40 (+7.7 ms) keys 0
+   9416.5 ms raw hid, contacts 2
+   9417.4 ms raw vertical delta -39 (+7.9 ms) (device 0000000000000000)
+   9417.8 ms pointer message 0x24e id 1 type mouse
+   9418.0 ms vertical delta -39 (+7.9 ms) keys 0
+   9424.2 ms raw hid, contacts 2
+   9425.1 ms raw vertical delta -40 (+7.7 ms) (device 0000000000000000)
+   9425.5 ms pointer message 0x24e id 1 type mouse
+   9425.7 ms vertical delta -40 (+7.7 ms) keys 0
+   9432.5 ms raw hid, contacts 2
+   9433.1 ms raw vertical delta -40 (+7.9 ms) (device 0000000000000000)
+   9433.3 ms pointer message 0x24e id 1 type mouse
+   9433.5 ms vertical delta -40 (+7.7 ms) keys 0
+   9440.1 ms raw hid, contacts 2
+   9441.0 ms raw vertical delta -39 (+7.9 ms) (device 0000000000000000)
+   9441.4 ms pointer message 0x24e id 1 type mouse
+   9441.6 ms vertical delta -39 (+8.2 ms) keys 0
+   9448.4 ms raw hid, contacts 2
+   9449.3 ms raw vertical delta -36 (+8.3 ms) (device 0000000000000000)
+   9449.7 ms pointer message 0x24e id 1 type mouse
+   9449.9 ms vertical delta -36 (+8.3 ms) keys 0
+   9456.5 ms raw hid, contacts 2
+   9457.3 ms raw vertical delta -39 (+8.0 ms) (device 0000000000000000)
+   9457.7 ms pointer message 0x24e id 1 type mouse
+   9457.9 ms vertical delta -39 (+8.0 ms) keys 0
+   9464.3 ms raw hid, contacts 2
+   9465.3 ms raw vertical delta -40 (+8.0 ms) (device 0000000000000000)
+   9465.7 ms pointer message 0x24e id 1 type mouse
+   9465.9 ms vertical delta -40 (+8.0 ms) keys 0
+   9472.2 ms raw hid, contacts 2
+   9473.1 ms raw vertical delta -40 (+7.8 ms) (device 0000000000000000)
+   9473.5 ms pointer message 0x24e id 1 type mouse
+   9473.7 ms vertical delta -40 (+7.8 ms) keys 0
+   9480.6 ms raw hid, contacts 2
+   9481.2 ms raw vertical delta -39 (+8.1 ms) (device 0000000000000000)
+   9481.4 ms pointer message 0x24e id 1 type mouse
+   9481.6 ms vertical delta -39 (+7.9 ms) keys 0
+   9488.3 ms raw hid, contacts 2
+   9488.9 ms raw vertical delta -40 (+7.7 ms) (device 0000000000000000)
+   9489.1 ms pointer message 0x24e id 1 type mouse
+   9489.3 ms vertical delta -40 (+7.7 ms) keys 0
+   9496.5 ms raw hid, contacts 2
+   9497.1 ms raw vertical delta -40 (+8.2 ms) (device 0000000000000000)
+   9497.3 ms pointer message 0x24e id 1 type mouse
+   9497.5 ms vertical delta -40 (+8.1 ms) keys 0
+   9504.6 ms raw hid, contacts 2
+   9505.1 ms raw vertical delta -40 (+8.1 ms) (device 0000000000000000)
+   9505.4 ms pointer message 0x24e id 1 type mouse
+   9505.6 ms vertical delta -40 (+8.1 ms) keys 0
+   9512.3 ms raw hid, contacts 2
+   9512.8 ms raw vertical delta -39 (+7.7 ms) (device 0000000000000000)
+   9513.1 ms pointer message 0x24e id 1 type mouse
+   9513.2 ms vertical delta -39 (+7.7 ms) keys 0
+   9520.9 ms raw hid, contacts 2
+   9521.5 ms raw vertical delta -35 (+8.6 ms) (device 0000000000000000)
+   9521.8 ms pointer message 0x24e id 1 type mouse
+   9521.9 ms vertical delta -35 (+8.7 ms) keys 0
+   9528.7 ms raw hid, contacts 2
+   9529.3 ms raw vertical delta -36 (+7.8 ms) (device 0000000000000000)
+   9529.5 ms pointer message 0x24e id 1 type mouse
+   9529.6 ms vertical delta -36 (+7.7 ms) keys 0
+   9536.1 ms raw hid, contacts 2
+   9536.7 ms raw vertical delta -39 (+7.4 ms) (device 0000000000000000)
+   9536.9 ms pointer message 0x24e id 1 type mouse
+   9537.1 ms vertical delta -39 (+7.4 ms) keys 0
+   9544.5 ms raw hid, contacts 2
+   9545.4 ms raw vertical delta -40 (+8.7 ms) (device 0000000000000000)
+   9545.8 ms pointer message 0x24e id 1 type mouse
+   9546.1 ms vertical delta -40 (+9.0 ms) keys 0
+   9552.6 ms raw hid, contacts 2
+   9553.5 ms raw vertical delta -40 (+8.1 ms) (device 0000000000000000)
+   9553.9 ms pointer message 0x24e id 1 type mouse
+   9554.2 ms vertical delta -40 (+8.1 ms) keys 0
+   9560.4 ms raw hid, contacts 2
+   9561.3 ms raw vertical delta -40 (+7.8 ms) (device 0000000000000000)
+   9561.7 ms pointer message 0x24e id 1 type mouse
+   9561.9 ms vertical delta -40 (+7.8 ms) keys 0
+   9568.4 ms raw hid, contacts 2
+   9569.3 ms raw vertical delta -35 (+8.0 ms) (device 0000000000000000)
+   9569.7 ms pointer message 0x24e id 1 type mouse
+   9569.9 ms vertical delta -35 (+8.0 ms) keys 0
+   9576.3 ms raw hid, contacts 2
+   9577.3 ms raw vertical delta -39 (+8.0 ms) (device 0000000000000000)
+   9577.6 ms pointer message 0x24e id 1 type mouse
+   9577.9 ms vertical delta -39 (+8.0 ms) keys 0
+   9584.4 ms raw hid, contacts 2
+   9585.0 ms raw vertical delta -40 (+7.7 ms) (device 0000000000000000)
+   9585.2 ms pointer message 0x24e id 1 type mouse
+   9585.4 ms vertical delta -40 (+7.5 ms) keys 0
+   9592.9 ms raw hid, contacts 2
+   9603.7 ms raw hid, contacts 0
+   9618.9 ms raw vertical delta -102 (+33.9 ms) (device 0000000000000000)
+   9619.2 ms pointer message 0x24e id 1 type mouse
+   9619.4 ms vertical delta -102 (+34.0 ms) keys 0
+   9634.8 ms raw vertical delta -44 (+15.8 ms) (device 0000000000000000)
+   9635.0 ms pointer message 0x24e id 1 type mouse
+   9635.2 ms vertical delta -44 (+15.8 ms) keys 0
+   9650.6 ms raw vertical delta -35 (+15.9 ms) (device 0000000000000000)
+   9651.0 ms pointer message 0x24e id 1 type mouse
+   9651.2 ms vertical delta -35 (+16.0 ms) keys 0
+   9666.5 ms raw vertical delta -26 (+15.9 ms) (device 0000000000000000)
+   9666.9 ms pointer message 0x24e id 1 type mouse
+   9667.1 ms vertical delta -26 (+15.9 ms) keys 0
+   9682.4 ms raw vertical delta -18 (+15.9 ms) (device 0000000000000000)
+   9682.7 ms pointer message 0x24e id 1 type mouse
+   9682.8 ms vertical delta -18 (+15.7 ms) keys 0
+   9698.3 ms raw vertical delta -9 (+15.9 ms) (device 0000000000000000)
+   9698.6 ms pointer message 0x24e id 1 type mouse
+   9698.8 ms vertical delta -9 (+16.0 ms) keys 0
+   9714.3 ms raw vertical delta -4 (+16.0 ms) (device 0000000000000000)
+   9714.6 ms pointer message 0x24e id 1 type mouse
+   9714.8 ms vertical delta -4 (+16.0 ms) keys 0
+   9730.4 ms raw vertical delta -5 (+16.0 ms) (device 0000000000000000)
+   9730.6 ms pointer message 0x24e id 1 type mouse
+   9730.8 ms vertical delta -5 (+16.0 ms) keys 0
+vertical: 115 messages, deltas sum 145 (1.21 notches added up), 0 notches counted per message (2 messages of a notch or more)
+horizontal: 0 messages, deltas sum 0 (0.00 notches added up), 0 notches counted per message (0 messages of a notch or more)
+raw vertical: 116 messages, deltas sum 145 (1.21 notches added up), 0 notches counted per message (2 messages of a notch or more)
+raw horizontal: 0 messages, deltas sum 0 (0.00 notches added up), 0 notches counted per message (0 messages of a notch or more)
+raw touchpad reports: 210, pointer messages: 117, gestures: 0

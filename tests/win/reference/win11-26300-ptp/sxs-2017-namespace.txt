@@ -1,0 +1,20 @@
+
+
+TimeCreated : 12/23/2026 8:16:18 PM
+Message     : Activation context generation failed for "C:\ptp\wheel-log-hiresultrafalse17.exe". The setting http://schemas.microsoft.com/SMI/2017/WindowsSettings^highResolutionScrollingAware is not 
+              registered.
+
+TimeCreated : 12/23/2026 8:15:41 PM
+Message     : Activation context generation failed for "C:\ptp\wheel-log-ultratrue17.exe". The setting http://schemas.microsoft.com/SMI/2017/WindowsSettings^ultraHighResolutionScrollingAware is not 
+              registered.
+
+TimeCreated : 12/23/2026 8:15:03 PM
+Message     : Activation context generation failed for "C:\ptp\wheel-log-ultrafalse17.exe". The setting http://schemas.microsoft.com/SMI/2017/WindowsSettings^ultraHighResolutionScrollingAware is not 
+              registered.
+
+TimeCreated : 12/23/2026 8:13:48 PM
+Message     : Activation context generation failed for "C:\ptp\wheel-log-hires17.exe". The setting http://schemas.microsoft.com/SMI/2017/WindowsSettings^highResolutionScrollingAware is not registered.
+
+
+
+

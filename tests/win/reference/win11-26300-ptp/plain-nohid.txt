@@ -1,0 +1,666 @@
+wheel scroll lines 3, chars 3
+manifest SMI/2013/WindowsSettings highResolutionScrollingAware: none (14007)
+manifest SMI/2013/WindowsSettings ultraHighResolutionScrollingAware: none (14007)
+manifest SMI/2017/WindowsSettings highResolutionScrollingAware: none (14007)
+manifest SMI/2017/WindowsSettings ultraHighResolutionScrollingAware: none (14007)
+   2702.1 ms raw vertical delta 4 (+0.0 ms) (device 0000000000000000)
+   2702.9 ms vertical delta 4 (+0.0 ms) keys 0
+   2724.8 ms raw vertical delta 4 (+22.7 ms) (device 0000000000000000)
+   2725.7 ms vertical delta 4 (+22.8 ms) keys 0
+   2748.9 ms raw vertical delta 5 (+24.0 ms) (device 0000000000000000)
+   2750.0 ms vertical delta 5 (+24.3 ms) keys 0
+   2773.9 ms raw vertical delta 4 (+25.0 ms) (device 0000000000000000)
+   2774.9 ms vertical delta 4 (+25.0 ms) keys 0
+   2789.3 ms raw vertical delta 5 (+15.4 ms) (device 0000000000000000)
+   2789.6 ms vertical delta 5 (+14.7 ms) keys 0
+   2813.2 ms raw vertical delta 4 (+23.9 ms) (device 0000000000000000)
+   2813.5 ms vertical delta 4 (+23.8 ms) keys 0
+   2842.4 ms raw vertical delta 4 (+29.2 ms) (device 0000000000000000)
+   2843.0 ms vertical delta 4 (+29.5 ms) keys 0
+   2861.4 ms raw vertical delta 5 (+19.0 ms) (device 0000000000000000)
+   2861.7 ms vertical delta 5 (+18.7 ms) keys 0
+   2877.1 ms raw vertical delta 4 (+15.8 ms) (device 0000000000000000)
+   2877.5 ms vertical delta 4 (+15.7 ms) keys 0
+   2901.3 ms raw vertical delta 5 (+24.2 ms) (device 0000000000000000)
+   2901.7 ms vertical delta 5 (+24.2 ms) keys 0
+   2924.6 ms raw vertical delta 4 (+23.3 ms) (device 0000000000000000)
+   2925.0 ms vertical delta 4 (+23.3 ms) keys 0
+   2949.0 ms raw vertical delta 4 (+24.3 ms) (device 0000000000000000)
+   2949.3 ms vertical delta 4 (+24.3 ms) keys 0
+   2973.0 ms raw vertical delta 5 (+24.0 ms) (device 0000000000000000)
+   2973.3 ms vertical delta 5 (+24.0 ms) keys 0
+   2989.5 ms raw vertical delta 4 (+16.6 ms) (device 0000000000000000)
+   2989.9 ms vertical delta 4 (+16.6 ms) keys 0
+   3014.3 ms raw vertical delta 5 (+24.8 ms) (device 0000000000000000)
+   3014.8 ms vertical delta 5 (+24.8 ms) keys 0
+   3036.9 ms raw vertical delta 4 (+22.5 ms) (device 0000000000000000)
+   3037.2 ms vertical delta 4 (+22.5 ms) keys 0
+   3061.0 ms raw vertical delta 4 (+24.1 ms) (device 0000000000000000)
+   3061.3 ms vertical delta 4 (+24.0 ms) keys 0
+   3077.5 ms raw vertical delta 5 (+16.5 ms) (device 0000000000000000)
+   3077.8 ms vertical delta 5 (+16.5 ms) keys 0
+   3101.4 ms raw vertical delta 4 (+24.0 ms) (device 0000000000000000)
+   3101.8 ms vertical delta 4 (+24.0 ms) keys 0
+   3125.4 ms raw vertical delta 5 (+23.9 ms) (device 0000000000000000)
+   3125.8 ms vertical delta 5 (+24.0 ms) keys 0
+   3149.0 ms raw vertical delta 4 (+23.6 ms) (device 0000000000000000)
+   3149.3 ms vertical delta 4 (+23.5 ms) keys 0
+   3165.9 ms raw vertical delta 5 (+16.9 ms) (device 0000000000000000)
+   3166.2 ms vertical delta 5 (+17.0 ms) keys 0
+   3189.4 ms raw vertical delta 4 (+23.4 ms) (device 0000000000000000)
+   3189.8 ms vertical delta 4 (+23.6 ms) keys 0
+   3213.9 ms raw vertical delta 4 (+24.5 ms) (device 0000000000000000)
+   3214.2 ms vertical delta 4 (+24.4 ms) keys 0
+   3238.3 ms raw vertical delta 5 (+24.4 ms) (device 0000000000000000)
+   3238.6 ms vertical delta 5 (+24.5 ms) keys 0
+   3261.2 ms raw vertical delta 4 (+22.9 ms) (device 0000000000000000)
+   3261.6 ms vertical delta 4 (+22.9 ms) keys 0
+   3276.7 ms raw vertical delta 5 (+15.5 ms) (device 0000000000000000)
+   3277.0 ms vertical delta 5 (+15.5 ms) keys 0
+   3300.9 ms raw vertical delta 4 (+24.1 ms) (device 0000000000000000)
+   3301.2 ms vertical delta 4 (+24.2 ms) keys 0
+   3324.8 ms raw vertical delta 4 (+23.9 ms) (device 0000000000000000)
+   3325.1 ms vertical delta 4 (+23.9 ms) keys 0
+   3342.1 ms raw vertical delta 5 (+17.3 ms) (device 0000000000000000)
+   3342.6 ms vertical delta 5 (+17.5 ms) keys 0
+   3365.3 ms raw vertical delta 4 (+23.2 ms) (device 0000000000000000)
+   3365.8 ms vertical delta 4 (+23.2 ms) keys 0
+   3389.5 ms raw vertical delta 5 (+24.3 ms) (device 0000000000000000)
+   3389.9 ms vertical delta 5 (+24.2 ms) keys 0
+   3412.9 ms raw vertical delta 4 (+23.4 ms) (device 0000000000000000)
+   3413.4 ms vertical delta 4 (+23.4 ms) keys 0
+   6269.3 ms raw vertical delta 4 (+2856.4 ms) (device 0000000000000000)
+   6269.7 ms vertical delta 4 (+2856.3 ms) keys 0
+   6310.1 ms raw vertical delta 4 (+40.8 ms) (device 0000000000000000)
+   6310.5 ms vertical delta 4 (+40.8 ms) keys 0
+   6349.2 ms raw vertical delta 5 (+39.1 ms) (device 0000000000000000)
+   6349.6 ms vertical delta 5 (+39.2 ms) keys 0
+   6388.9 ms raw vertical delta 4 (+39.7 ms) (device 0000000000000000)
+   6389.3 ms vertical delta 4 (+39.7 ms) keys 0
+   6428.6 ms raw vertical delta 5 (+39.6 ms) (device 0000000000000000)
+   6428.9 ms vertical delta 5 (+39.6 ms) keys 0
+   8992.4 ms raw vertical delta 194 (+2563.9 ms) (device 0000000000000000)
+   8992.8 ms vertical delta 194 (+2563.9 ms) keys 0
+   9001.6 ms raw vertical delta 39 (+9.2 ms) (device 0000000000000000)
+   9002.0 ms vertical delta 39 (+9.1 ms) keys 0
+   9008.3 ms raw vertical delta 40 (+6.7 ms) (device 0000000000000000)
+   9008.8 ms vertical delta 40 (+6.8 ms) keys 0
+   9017.2 ms raw vertical delta 40 (+8.9 ms) (device 0000000000000000)
+   9017.6 ms vertical delta 40 (+8.9 ms) keys 0
+   9025.3 ms raw vertical delta 39 (+8.1 ms) (device 0000000000000000)
+   9025.8 ms vertical delta 39 (+8.2 ms) keys 0
+   9034.2 ms raw vertical delta 40 (+8.9 ms) (device 0000000000000000)
+   9034.5 ms vertical delta 40 (+8.7 ms) keys 0
+   9042.7 ms raw vertical delta 35 (+8.5 ms) (device 0000000000000000)
+   9043.1 ms vertical delta 35 (+8.7 ms) keys 0
+   9048.4 ms raw vertical delta 40 (+5.7 ms) (device 0000000000000000)
+   9048.6 ms vertical delta 40 (+5.5 ms) keys 0
+   9057.1 ms raw vertical delta 44 (+8.7 ms) (device 0000000000000000)
+   9057.5 ms vertical delta 44 (+8.9 ms) keys 0
+   9067.7 ms raw vertical delta 35 (+10.6 ms) (device 0000000000000000)
+   9068.1 ms vertical delta 35 (+10.6 ms) keys 0
+   9076.5 ms raw vertical delta 40 (+8.8 ms) (device 0000000000000000)
+   9076.9 ms vertical delta 40 (+8.8 ms) keys 0
+   9090.6 ms raw vertical delta 40 (+14.1 ms) (device 0000000000000000)
+   9091.2 ms vertical delta 40 (+14.3 ms) keys 0
+   9091.6 ms raw vertical delta 39 (+1.0 ms) (device 0000000000000000)
+   9092.0 ms vertical delta 39 (+0.8 ms) keys 0
+   9096.7 ms raw vertical delta 40 (+5.1 ms) (device 0000000000000000)
+   9097.1 ms vertical delta 40 (+5.1 ms) keys 0
+   9104.5 ms raw vertical delta 40 (+7.8 ms) (device 0000000000000000)
+   9104.9 ms vertical delta 40 (+7.8 ms) keys 0
+   9113.6 ms raw vertical delta 39 (+9.0 ms) (device 0000000000000000)
+   9113.9 ms vertical delta 39 (+9.0 ms) keys 0
+   9124.8 ms raw vertical delta 40 (+11.3 ms) (device 0000000000000000)
+   9125.1 ms vertical delta 40 (+11.2 ms) keys 0
+   9129.2 ms raw vertical delta 40 (+4.3 ms) (device 0000000000000000)
+   9129.5 ms vertical delta 40 (+4.4 ms) keys 0
+   9136.7 ms raw vertical delta 39 (+7.6 ms) (device 0000000000000000)
+   9137.0 ms vertical delta 39 (+7.5 ms) keys 0
+   9145.5 ms raw vertical delta 40 (+8.7 ms) (device 0000000000000000)
+   9145.9 ms vertical delta 40 (+8.9 ms) keys 0
+   9152.8 ms raw vertical delta 40 (+7.3 ms) (device 0000000000000000)
+   9153.0 ms vertical delta 40 (+7.1 ms) keys 0
+   9170.3 ms raw vertical delta 35 (+17.6 ms) (device 0000000000000000)
+   9170.8 ms vertical delta 75 (+17.8 ms) keys 0
+   9171.0 ms raw vertical delta 40 (+0.7 ms) (device 0000000000000000)
+   9181.0 ms raw vertical delta 40 (+10.0 ms) (device 0000000000000000)
+   9181.3 ms vertical delta 40 (+10.5 ms) keys 0
+   9185.3 ms raw vertical delta 39 (+4.4 ms) (device 0000000000000000)
+   9185.6 ms vertical delta 39 (+4.3 ms) keys 0
+   9192.6 ms raw vertical delta 40 (+7.2 ms) (device 0000000000000000)
+   9192.9 ms vertical delta 40 (+7.3 ms) keys 0
+   9200.8 ms raw vertical delta 40 (+8.2 ms) (device 0000000000000000)
+   9201.0 ms vertical delta 40 (+8.2 ms) keys 0
+   9210.0 ms raw vertical delta 39 (+9.2 ms) (device 0000000000000000)
+   9210.4 ms vertical delta 39 (+9.3 ms) keys 0
+   9218.9 ms raw vertical delta 40 (+8.9 ms) (device 0000000000000000)
+   9219.2 ms vertical delta 40 (+8.8 ms) keys 0
+   9228.3 ms raw vertical delta 40 (+9.5 ms) (device 0000000000000000)
+   9228.7 ms vertical delta 40 (+9.5 ms) keys 0
+   9232.9 ms raw vertical delta 39 (+4.5 ms) (device 0000000000000000)
+   9233.1 ms vertical delta 39 (+4.4 ms) keys 0
+   9240.9 ms raw vertical delta 40 (+8.0 ms) (device 0000000000000000)
+   9241.2 ms vertical delta 40 (+8.1 ms) keys 0
+   9250.3 ms raw vertical delta 40 (+9.5 ms) (device 0000000000000000)
+   9250.6 ms vertical delta 40 (+9.4 ms) keys 0
+   9257.0 ms raw vertical delta 39 (+6.7 ms) (device 0000000000000000)
+   9257.2 ms vertical delta 39 (+6.6 ms) keys 0
+   9293.5 ms raw vertical delta 97 (+36.5 ms) (device 0000000000000000)
+   9293.8 ms vertical delta 97 (+36.6 ms) keys 0
+   9309.3 ms raw vertical delta 45 (+15.9 ms) (device 0000000000000000)
+   9309.6 ms vertical delta 45 (+15.8 ms) keys 0
+   9325.2 ms raw vertical delta 30 (+15.9 ms) (device 0000000000000000)
+   9325.5 ms vertical delta 30 (+15.9 ms) keys 0
+   9341.2 ms raw vertical delta 27 (+16.0 ms) (device 0000000000000000)
+   9341.7 ms vertical delta 27 (+16.1 ms) keys 0
+   9357.1 ms raw vertical delta 17 (+15.9 ms) (device 0000000000000000)
+   9357.5 ms vertical delta 17 (+15.9 ms) keys 0
+   9372.8 ms raw vertical delta 14 (+15.8 ms) (device 0000000000000000)
+   9373.4 ms vertical delta 14 (+15.9 ms) keys 0
+   9388.8 ms raw vertical delta 4 (+15.9 ms) (device 0000000000000000)
+   9389.2 ms vertical delta 4 (+15.8 ms) keys 0
+   9404.9 ms raw vertical delta 5 (+16.2 ms) (device 0000000000000000)
+   9405.4 ms vertical delta 5 (+16.3 ms) keys 0
+  12364.4 ms raw vertical delta 136 (+2959.5 ms) (device 0000000000000000)
+  12364.9 ms vertical delta 136 (+2959.5 ms) keys 0
+  12372.9 ms raw vertical delta 27 (+8.5 ms) (device 0000000000000000)
+  12373.2 ms vertical delta 27 (+8.3 ms) keys 0
+  12380.4 ms raw vertical delta 31 (+7.5 ms) (device 0000000000000000)
+  12380.9 ms vertical delta 31 (+7.7 ms) keys 0
+  12388.7 ms raw vertical delta 30 (+8.2 ms) (device 0000000000000000)
+  12389.2 ms vertical delta 30 (+8.3 ms) keys 0
+  12397.5 ms raw vertical delta 31 (+8.9 ms) (device 0000000000000000)
+  12397.9 ms vertical delta 31 (+8.7 ms) keys 0
+  12404.3 ms raw vertical delta 40 (+6.8 ms) (device 0000000000000000)
+  12404.6 ms vertical delta 40 (+6.7 ms) keys 0
+  12412.9 ms raw vertical delta 35 (+8.6 ms) (device 0000000000000000)
+  12413.2 ms vertical delta 35 (+8.6 ms) keys 0
+  12422.8 ms raw vertical delta 40 (+9.9 ms) (device 0000000000000000)
+  12423.1 ms vertical delta 40 (+9.9 ms) keys 0
+  12428.5 ms raw vertical delta 40 (+5.7 ms) (device 0000000000000000)
+  12428.9 ms vertical delta 40 (+5.7 ms) keys 0
+  12436.8 ms raw vertical delta 44 (+8.3 ms) (device 0000000000000000)
+  12437.1 ms vertical delta 44 (+8.2 ms) keys 0
+  12443.7 ms raw vertical delta 44 (+6.8 ms) (device 0000000000000000)
+  12444.1 ms vertical delta 44 (+7.0 ms) keys 0
+  12451.7 ms raw vertical delta 44 (+8.0 ms) (device 0000000000000000)
+  12452.1 ms vertical delta 44 (+8.0 ms) keys 0
+  12459.9 ms raw vertical delta 44 (+8.3 ms) (device 0000000000000000)
+  12460.4 ms vertical delta 44 (+8.3 ms) keys 0
+  12467.6 ms raw vertical delta 49 (+7.6 ms) (device 0000000000000000)
+  12467.9 ms vertical delta 49 (+7.5 ms) keys 0
+  12475.2 ms raw vertical delta 44 (+7.6 ms) (device 0000000000000000)
+  12475.5 ms vertical delta 44 (+7.6 ms) keys 0
+  12483.8 ms raw vertical delta 48 (+8.6 ms) (device 0000000000000000)
+  12484.0 ms vertical delta 48 (+8.6 ms) keys 0
+  12491.8 ms raw vertical delta 49 (+8.0 ms) (device 0000000000000000)
+  12492.2 ms vertical delta 49 (+8.1 ms) keys 0
+  12501.5 ms raw vertical delta 48 (+9.7 ms) (device 0000000000000000)
+  12501.8 ms vertical delta 48 (+9.6 ms) keys 0
+  12507.3 ms raw vertical delta 49 (+5.9 ms) (device 0000000000000000)
+  12507.6 ms vertical delta 49 (+5.8 ms) keys 0
+  12516.4 ms raw vertical delta 44 (+9.0 ms) (device 0000000000000000)
+  12516.7 ms vertical delta 44 (+9.1 ms) keys 0
+  12524.0 ms raw vertical delta 48 (+7.7 ms) (device 0000000000000000)
+  12524.3 ms vertical delta 48 (+7.6 ms) keys 0
+  12531.9 ms raw vertical delta 44 (+7.8 ms) (device 0000000000000000)
+  12532.3 ms vertical delta 44 (+8.0 ms) keys 0
+  12540.0 ms raw vertical delta 44 (+8.2 ms) (device 0000000000000000)
+  12540.4 ms vertical delta 44 (+8.1 ms) keys 0
+  12548.0 ms raw vertical delta 40 (+7.9 ms) (device 0000000000000000)
+  12548.3 ms vertical delta 40 (+7.9 ms) keys 0
+  12558.8 ms raw vertical delta 40 (+10.9 ms) (device 0000000000000000)
+  12559.2 ms vertical delta 40 (+10.9 ms) keys 0
+  12573.6 ms raw vertical delta 39 (+14.8 ms) (device 0000000000000000)
+  12574.0 ms vertical delta 75 (+14.8 ms) keys 0
+  12574.2 ms raw vertical delta 36 (+0.6 ms) (device 0000000000000000)
+  12580.9 ms raw vertical delta 31 (+6.7 ms) (device 0000000000000000)
+  12581.3 ms vertical delta 31 (+7.2 ms) keys 0
+  12588.9 ms raw vertical delta 31 (+8.0 ms) (device 0000000000000000)
+  12589.2 ms vertical delta 31 (+8.0 ms) keys 0
+  12596.5 ms raw vertical delta 26 (+7.6 ms) (device 0000000000000000)
+  12597.0 ms vertical delta 26 (+7.7 ms) keys 0
+  12606.8 ms raw vertical delta 26 (+10.3 ms) (device 0000000000000000)
+  12607.2 ms vertical delta 26 (+10.2 ms) keys 0
+  12612.9 ms raw vertical delta 22 (+6.0 ms) (device 0000000000000000)
+  12613.2 ms vertical delta 22 (+6.0 ms) keys 0
+  12621.1 ms raw vertical delta 23 (+8.3 ms) (device 0000000000000000)
+  12621.5 ms vertical delta 23 (+8.3 ms) keys 0
+  12628.3 ms raw vertical delta 13 (+7.1 ms) (device 0000000000000000)
+  12628.6 ms vertical delta 13 (+7.2 ms) keys 0
+  12636.0 ms raw vertical delta 17 (+7.8 ms) (device 0000000000000000)
+  12636.3 ms vertical delta 17 (+7.7 ms) keys 0
+  12643.8 ms raw vertical delta 9 (+7.8 ms) (device 0000000000000000)
+  12644.0 ms vertical delta 9 (+7.7 ms) keys 0
+  12652.0 ms raw vertical delta 9 (+8.2 ms) (device 0000000000000000)
+  12652.3 ms vertical delta 9 (+8.3 ms) keys 0
+  12660.4 ms raw vertical delta 4 (+8.3 ms) (device 0000000000000000)
+  12660.7 ms vertical delta 4 (+8.4 ms) keys 0
+  12669.1 ms raw vertical delta 5 (+8.7 ms) (device 0000000000000000)
+  12669.3 ms vertical delta 5 (+8.7 ms) keys 0
+  15751.4 ms raw vertical delta 471 (+3082.4 ms) (device 0000000000000000)
+  15751.8 ms vertical delta 471 (+3082.5 ms) keys 0
+  15756.1 ms raw vertical delta 181 (+4.6 ms) (device 0000000000000000)
+  15756.4 ms vertical delta 181 (+4.6 ms) keys 0
+  15761.9 ms raw vertical delta 207 (+5.8 ms) (device 0000000000000000)
+  15762.2 ms vertical delta 207 (+5.8 ms) keys 0
+  15770.1 ms raw vertical delta 239 (+8.3 ms) (device 0000000000000000)
+  15770.4 ms vertical delta 239 (+8.2 ms) keys 0
+  15779.5 ms raw vertical delta 260 (+9.4 ms) (device 0000000000000000)
+  15779.9 ms vertical delta 260 (+9.4 ms) keys 0
+  15786.0 ms raw vertical delta 291 (+6.5 ms) (device 0000000000000000)
+  15786.3 ms vertical delta 291 (+6.5 ms) keys 0
+  15794.2 ms raw vertical delta 317 (+8.2 ms) (device 0000000000000000)
+  15794.5 ms vertical delta 317 (+8.2 ms) keys 0
+  15803.3 ms raw vertical delta 349 (+9.1 ms) (device 0000000000000000)
+  15803.8 ms vertical delta 349 (+9.3 ms) keys 0
+  15809.7 ms raw vertical delta 370 (+6.4 ms) (device 0000000000000000)
+  15810.1 ms vertical delta 370 (+6.3 ms) keys 0
+  15817.7 ms raw vertical delta 406 (+8.0 ms) (device 0000000000000000)
+  15818.1 ms vertical delta 406 (+8.0 ms) keys 0
+  15828.9 ms raw vertical delta 427 (+11.2 ms) (device 0000000000000000)
+  15829.4 ms vertical delta 427 (+11.3 ms) keys 0
+  15834.9 ms raw vertical delta 455 (+6.0 ms) (device 0000000000000000)
+  15835.2 ms vertical delta 455 (+5.8 ms) keys 0
+  15846.1 ms raw vertical delta 485 (+11.2 ms) (device 0000000000000000)
+  15846.5 ms vertical delta 485 (+11.3 ms) keys 0
+  15850.4 ms raw vertical delta 511 (+4.2 ms) (device 0000000000000000)
+  15850.7 ms vertical delta 511 (+4.2 ms) keys 0
+  15881.2 ms raw vertical delta 1142 (+30.8 ms) (device 0000000000000000)
+  15881.5 ms vertical delta 1142 (+30.8 ms) keys 0
+  15897.0 ms raw vertical delta 812 (+15.8 ms) (device 0000000000000000)
+  15897.5 ms vertical delta 812 (+16.0 ms) keys 0
+  15913.1 ms raw vertical delta 794 (+16.1 ms) (device 0000000000000000)
+  15913.6 ms vertical delta 794 (+16.1 ms) keys 0
+  15929.1 ms raw vertical delta 784 (+16.0 ms) (device 0000000000000000)
+  15929.5 ms vertical delta 784 (+15.8 ms) keys 0
+  15944.9 ms raw vertical delta 763 (+15.9 ms) (device 0000000000000000)
+  15945.2 ms vertical delta 763 (+15.8 ms) keys 0
+  15960.8 ms raw vertical delta 754 (+15.9 ms) (device 0000000000000000)
+  15961.2 ms vertical delta 754 (+16.0 ms) keys 0
+  15976.7 ms raw vertical delta 737 (+15.9 ms) (device 0000000000000000)
+  15977.0 ms vertical delta 737 (+15.8 ms) keys 0
+  15992.6 ms raw vertical delta 723 (+15.9 ms) (device 0000000000000000)
+  15993.0 ms vertical delta 723 (+15.9 ms) keys 0
+  16008.4 ms raw vertical delta 706 (+15.9 ms) (device 0000000000000000)
+  16008.7 ms vertical delta 706 (+15.8 ms) keys 0
+  16024.3 ms raw vertical delta 648 (+15.9 ms) (device 0000000000000000)
+  16024.6 ms vertical delta 648 (+15.9 ms) keys 0
+  16040.3 ms raw vertical delta 679 (+16.0 ms) (device 0000000000000000)
+  16040.7 ms vertical delta 679 (+16.0 ms) keys 0
+  16056.2 ms raw vertical delta 661 (+15.9 ms) (device 0000000000000000)
+  16056.8 ms vertical delta 661 (+16.1 ms) keys 0
+  16072.1 ms raw vertical delta 653 (+15.9 ms) (device 0000000000000000)
+  16072.5 ms vertical delta 653 (+15.8 ms) keys 0
+  16088.0 ms raw vertical delta 631 (+15.9 ms) (device 0000000000000000)
+  16088.3 ms vertical delta 631 (+15.8 ms) keys 0
+  16103.9 ms raw vertical delta 617 (+15.9 ms) (device 0000000000000000)
+  16104.3 ms vertical delta 617 (+16.0 ms) keys 0
+  16119.7 ms raw vertical delta 604 (+15.8 ms) (device 0000000000000000)
+  16120.0 ms vertical delta 604 (+15.7 ms) keys 0
+  16135.6 ms raw vertical delta 591 (+15.9 ms) (device 0000000000000000)
+  16135.9 ms vertical delta 591 (+15.9 ms) keys 0
+  16151.5 ms raw vertical delta 573 (+15.9 ms) (device 0000000000000000)
+  16151.9 ms vertical delta 573 (+16.0 ms) keys 0
+  16167.3 ms raw vertical delta 525 (+15.8 ms) (device 0000000000000000)
+  16167.6 ms vertical delta 525 (+15.6 ms) keys 0
+  16183.1 ms raw vertical delta 542 (+15.9 ms) (device 0000000000000000)
+  16183.5 ms vertical delta 542 (+16.0 ms) keys 0
+  16199.0 ms raw vertical delta 530 (+15.9 ms) (device 0000000000000000)
+  16199.3 ms vertical delta 530 (+15.8 ms) keys 0
+  16215.1 ms raw vertical delta 515 (+16.0 ms) (device 0000000000000000)
+  16215.6 ms vertical delta 515 (+16.2 ms) keys 0
+  16231.0 ms raw vertical delta 503 (+16.0 ms) (device 0000000000000000)
+  16231.4 ms vertical delta 503 (+15.8 ms) keys 0
+  16246.9 ms raw vertical delta 485 (+15.8 ms) (device 0000000000000000)
+  16247.2 ms vertical delta 485 (+15.8 ms) keys 0
+  16262.7 ms raw vertical delta 468 (+15.9 ms) (device 0000000000000000)
+  16263.2 ms vertical delta 468 (+16.0 ms) keys 0
+  16278.6 ms raw vertical delta 454 (+15.8 ms) (device 0000000000000000)
+  16279.0 ms vertical delta 454 (+15.8 ms) keys 0
+  16294.4 ms raw vertical delta 441 (+15.9 ms) (device 0000000000000000)
+  16294.7 ms vertical delta 441 (+15.7 ms) keys 0
+  16310.3 ms raw vertical delta 428 (+15.9 ms) (device 0000000000000000)
+  16310.7 ms vertical delta 428 (+16.0 ms) keys 0
+  16326.2 ms raw vertical delta 383 (+15.8 ms) (device 0000000000000000)
+  16326.5 ms vertical delta 383 (+15.8 ms) keys 0
+  16342.1 ms raw vertical delta 397 (+15.9 ms) (device 0000000000000000)
+  16342.4 ms vertical delta 397 (+15.9 ms) keys 0
+  16358.0 ms raw vertical delta 379 (+15.9 ms) (device 0000000000000000)
+  16358.4 ms vertical delta 379 (+16.0 ms) keys 0
+  16374.0 ms raw vertical delta 371 (+16.0 ms) (device 0000000000000000)
+  16374.5 ms vertical delta 371 (+16.0 ms) keys 0
+  16389.9 ms raw vertical delta 348 (+15.9 ms) (device 0000000000000000)
+  16390.3 ms vertical delta 348 (+15.9 ms) keys 0
+  16405.9 ms raw vertical delta 340 (+16.0 ms) (device 0000000000000000)
+  16406.3 ms vertical delta 340 (+16.0 ms) keys 0
+  16421.7 ms raw vertical delta 322 (+15.9 ms) (device 0000000000000000)
+  16422.2 ms vertical delta 322 (+15.9 ms) keys 0
+  16437.6 ms raw vertical delta 304 (+15.8 ms) (device 0000000000000000)
+  16438.5 ms vertical delta 304 (+16.3 ms) keys 0
+  16453.4 ms raw vertical delta 295 (+15.8 ms) (device 0000000000000000)
+  16453.7 ms vertical delta 295 (+15.2 ms) keys 0
+  16469.2 ms raw vertical delta 261 (+15.8 ms) (device 0000000000000000)
+  16469.6 ms vertical delta 261 (+15.8 ms) keys 0
+  16485.1 ms raw vertical delta 251 (+15.9 ms) (device 0000000000000000)
+  16485.5 ms vertical delta 251 (+15.9 ms) keys 0
+  16501.1 ms raw vertical delta 229 (+16.0 ms) (device 0000000000000000)
+  16501.5 ms vertical delta 229 (+16.0 ms) keys 0
+  16517.2 ms raw vertical delta 194 (+16.1 ms) (device 0000000000000000)
+  16517.6 ms vertical delta 194 (+16.2 ms) keys 0
+  16533.2 ms raw vertical delta 177 (+16.0 ms) (device 0000000000000000)
+  16534.8 ms vertical delta 177 (+17.2 ms) keys 0
+  16549.0 ms raw vertical delta 154 (+15.9 ms) (device 0000000000000000)
+  16549.4 ms vertical delta 154 (+14.5 ms) keys 0
+  16565.0 ms raw vertical delta 132 (+15.9 ms) (device 0000000000000000)
+  16565.3 ms vertical delta 132 (+15.9 ms) keys 0
+  16580.9 ms raw vertical delta 119 (+15.9 ms) (device 0000000000000000)
+  16581.2 ms vertical delta 119 (+15.9 ms) keys 0
+  16596.9 ms raw vertical delta 102 (+16.0 ms) (device 0000000000000000)
+  16597.3 ms vertical delta 102 (+16.2 ms) keys 0
+  16612.7 ms raw vertical delta 88 (+15.8 ms) (device 0000000000000000)
+  16613.2 ms vertical delta 88 (+15.9 ms) keys 0
+  16628.6 ms raw vertical delta 70 (+16.0 ms) (device 0000000000000000)
+  16629.2 ms vertical delta 70 (+15.9 ms) keys 0
+  16644.4 ms raw vertical delta 58 (+15.8 ms) (device 0000000000000000)
+  16644.9 ms vertical delta 58 (+15.7 ms) keys 0
+  16660.3 ms raw vertical delta 39 (+15.9 ms) (device 0000000000000000)
+  16660.8 ms vertical delta 39 (+15.9 ms) keys 0
+  16676.4 ms raw vertical delta 36 (+16.1 ms) (device 0000000000000000)
+  16676.7 ms vertical delta 36 (+15.9 ms) keys 0
+  16692.3 ms raw vertical delta 22 (+15.8 ms) (device 0000000000000000)
+  16692.6 ms vertical delta 22 (+15.9 ms) keys 0
+  16708.2 ms raw vertical delta 17 (+16.0 ms) (device 0000000000000000)
+  16708.6 ms vertical delta 17 (+16.0 ms) keys 0
+  16724.1 ms raw vertical delta 14 (+15.9 ms) (device 0000000000000000)
+  16724.4 ms vertical delta 14 (+15.8 ms) keys 0
+  16740.3 ms raw vertical delta 4 (+16.2 ms) (device 0000000000000000)
+  16740.8 ms vertical delta 4 (+16.4 ms) keys 0
+  16756.3 ms raw vertical delta 4 (+16.0 ms) (device 0000000000000000)
+  16756.6 ms vertical delta 4 (+15.8 ms) keys 0
+  20389.5 ms raw vertical delta 533 (+3633.3 ms) (device 0000000000000000)
+  20389.9 ms vertical delta 533 (+3633.3 ms) keys 0
+  20403.3 ms raw vertical delta 269 (+13.8 ms) (device 0000000000000000)
+  20403.6 ms vertical delta 269 (+13.7 ms) keys 0
+  20405.2 ms raw vertical delta 265 (+1.9 ms) (device 0000000000000000)
+  20405.6 ms vertical delta 265 (+2.0 ms) keys 0
+  20433.2 ms raw vertical delta 269 (+28.0 ms) (device 0000000000000000)
+  20433.5 ms vertical delta 533 (+27.9 ms) keys 0
+  20433.7 ms raw vertical delta 264 (+0.5 ms) (device 0000000000000000)
+  20434.1 ms raw vertical delta 269 (+0.5 ms) (device 0000000000000000)
+  20434.4 ms vertical delta 269 (+0.9 ms) keys 0
+  20436.0 ms raw vertical delta 265 (+1.8 ms) (device 0000000000000000)
+  20436.2 ms vertical delta 265 (+1.9 ms) keys 0
+  20446.9 ms raw vertical delta 264 (+10.9 ms) (device 0000000000000000)
+  20447.2 ms vertical delta 264 (+11.0 ms) keys 0
+  20455.6 ms raw vertical delta 269 (+8.7 ms) (device 0000000000000000)
+  20456.1 ms vertical delta 269 (+8.8 ms) keys 0
+  20461.0 ms raw vertical delta 265 (+5.5 ms) (device 0000000000000000)
+  20461.3 ms vertical delta 265 (+5.3 ms) keys 0
+  20472.3 ms raw vertical delta 269 (+11.3 ms) (device 0000000000000000)
+  20472.8 ms vertical delta 269 (+11.5 ms) keys 0
+  20475.5 ms raw vertical delta 265 (+3.1 ms) (device 0000000000000000)
+  20475.9 ms vertical delta 265 (+3.1 ms) keys 0
+  20486.3 ms raw vertical delta 264 (+10.8 ms) (device 0000000000000000)
+  20486.7 ms vertical delta 264 (+10.8 ms) keys 0
+  20492.5 ms raw vertical delta 269 (+6.2 ms) (device 0000000000000000)
+  20493.0 ms vertical delta 269 (+6.3 ms) keys 0
+  20500.3 ms raw vertical delta 265 (+7.8 ms) (device 0000000000000000)
+  20500.7 ms vertical delta 265 (+7.8 ms) keys 0
+  20509.5 ms raw vertical delta 269 (+9.2 ms) (device 0000000000000000)
+  20510.0 ms vertical delta 269 (+9.3 ms) keys 0
+  20517.9 ms raw vertical delta 264 (+8.4 ms) (device 0000000000000000)
+  20518.4 ms vertical delta 264 (+8.4 ms) keys 0
+  20524.8 ms raw vertical delta 265 (+6.9 ms) (device 0000000000000000)
+  20525.3 ms vertical delta 265 (+6.9 ms) keys 0
+  20533.8 ms raw vertical delta 269 (+8.9 ms) (device 0000000000000000)
+  20534.3 ms vertical delta 269 (+9.0 ms) keys 0
+  20547.0 ms raw vertical delta 269 (+13.2 ms) (device 0000000000000000)
+  20547.5 ms vertical delta 269 (+13.2 ms) keys 0
+  20549.4 ms raw vertical delta 264 (+2.5 ms) (device 0000000000000000)
+  20549.9 ms vertical delta 264 (+2.4 ms) keys 0
+  20558.1 ms raw vertical delta 265 (+8.7 ms) (device 0000000000000000)
+  20558.6 ms vertical delta 265 (+8.7 ms) keys 0
+  20567.5 ms raw vertical delta 269 (+9.3 ms) (device 0000000000000000)
+  20567.9 ms vertical delta 269 (+9.3 ms) keys 0
+  20573.5 ms raw vertical delta 265 (+6.0 ms) (device 0000000000000000)
+  20573.9 ms vertical delta 265 (+6.0 ms) keys 0
+  20607.0 ms raw vertical delta 815 (+33.5 ms) (device 0000000000000000)
+  20607.3 ms vertical delta 815 (+33.4 ms) keys 0
+  20622.9 ms raw vertical delta 503 (+15.9 ms) (device 0000000000000000)
+  20623.3 ms vertical delta 503 (+15.9 ms) keys 0
+  20638.6 ms raw vertical delta 485 (+15.7 ms) (device 0000000000000000)
+  20639.0 ms vertical delta 485 (+15.7 ms) keys 0
+  20654.5 ms raw vertical delta 472 (+15.9 ms) (device 0000000000000000)
+  20654.7 ms vertical delta 472 (+15.7 ms) keys 0
+  20670.3 ms raw vertical delta 459 (+15.9 ms) (device 0000000000000000)
+  20670.6 ms vertical delta 459 (+15.9 ms) keys 0
+  20686.2 ms raw vertical delta 414 (+15.9 ms) (device 0000000000000000)
+  20686.5 ms vertical delta 414 (+15.9 ms) keys 0
+  20702.1 ms raw vertical delta 428 (+15.8 ms) (device 0000000000000000)
+  20702.4 ms vertical delta 428 (+15.8 ms) keys 0
+  20718.0 ms raw vertical delta 414 (+15.9 ms) (device 0000000000000000)
+  20718.3 ms vertical delta 414 (+15.9 ms) keys 0
+  20733.9 ms raw vertical delta 402 (+15.9 ms) (device 0000000000000000)
+  20734.3 ms vertical delta 402 (+16.0 ms) keys 0
+  20749.8 ms raw vertical delta 379 (+15.9 ms) (device 0000000000000000)
+  20750.2 ms vertical delta 379 (+15.9 ms) keys 0
+  20765.9 ms raw vertical delta 370 (+16.1 ms) (device 0000000000000000)
+  20766.4 ms vertical delta 370 (+16.2 ms) keys 0
+  20781.8 ms raw vertical delta 353 (+15.9 ms) (device 0000000000000000)
+  20782.2 ms vertical delta 353 (+15.9 ms) keys 0
+  20797.8 ms raw vertical delta 340 (+16.0 ms) (device 0000000000000000)
+  20798.1 ms vertical delta 340 (+15.9 ms) keys 0
+  20813.7 ms raw vertical delta 326 (+15.9 ms) (device 0000000000000000)
+  20814.0 ms vertical delta 326 (+15.9 ms) keys 0
+  20829.6 ms raw vertical delta 309 (+15.9 ms) (device 0000000000000000)
+  20830.0 ms vertical delta 309 (+16.0 ms) keys 0
+  20845.5 ms raw vertical delta 295 (+15.9 ms) (device 0000000000000000)
+  20845.7 ms vertical delta 295 (+15.8 ms) keys 0
+  20861.4 ms raw vertical delta 278 (+16.0 ms) (device 0000000000000000)
+  20861.7 ms vertical delta 278 (+16.0 ms) keys 0
+  20877.4 ms raw vertical delta 251 (+16.0 ms) (device 0000000000000000)
+  20877.7 ms vertical delta 251 (+15.9 ms) keys 0
+  20893.4 ms raw vertical delta 230 (+16.0 ms) (device 0000000000000000)
+  20893.7 ms vertical delta 230 (+16.0 ms) keys 0
+  20909.4 ms raw vertical delta 207 (+16.0 ms) (device 0000000000000000)
+  20909.9 ms vertical delta 207 (+16.3 ms) keys 0
+  20925.4 ms raw vertical delta 167 (+16.1 ms) (device 0000000000000000)
+  20925.8 ms vertical delta 167 (+15.9 ms) keys 0
+  20941.3 ms raw vertical delta 155 (+15.9 ms) (device 0000000000000000)
+  20941.6 ms vertical delta 155 (+15.8 ms) keys 0
+  20957.1 ms raw vertical delta 136 (+15.7 ms) (device 0000000000000000)
+  20957.4 ms vertical delta 136 (+15.8 ms) keys 0
+  20973.0 ms raw vertical delta 120 (+15.9 ms) (device 0000000000000000)
+  20973.3 ms vertical delta 120 (+15.9 ms) keys 0
+  20988.9 ms raw vertical delta 105 (+15.9 ms) (device 0000000000000000)
+  20989.2 ms vertical delta 105 (+15.9 ms) keys 0
+  21004.7 ms raw vertical delta 84 (+15.8 ms) (device 0000000000000000)
+  21005.0 ms vertical delta 84 (+15.8 ms) keys 0
+  21020.6 ms raw vertical delta 75 (+15.9 ms) (device 0000000000000000)
+  21020.8 ms vertical delta 75 (+15.8 ms) keys 0
+  21036.5 ms raw vertical delta 62 (+16.0 ms) (device 0000000000000000)
+  21036.8 ms vertical delta 62 (+16.0 ms) keys 0
+  21052.4 ms raw vertical delta 48 (+15.9 ms) (device 0000000000000000)
+  21052.7 ms vertical delta 48 (+15.9 ms) keys 0
+  21068.3 ms raw vertical delta 31 (+15.8 ms) (device 0000000000000000)
+  21068.5 ms vertical delta 31 (+15.8 ms) keys 0
+  21084.3 ms raw vertical delta 27 (+16.1 ms) (device 0000000000000000)
+  21084.7 ms vertical delta 27 (+16.2 ms) keys 0
+  21100.1 ms raw vertical delta 17 (+15.8 ms) (device 0000000000000000)
+  21100.4 ms vertical delta 17 (+15.7 ms) keys 0
+  21116.0 ms raw vertical delta 14 (+16.0 ms) (device 0000000000000000)
+  21116.4 ms vertical delta 14 (+16.0 ms) keys 0
+  21132.1 ms raw vertical delta 4 (+16.0 ms) (device 0000000000000000)
+  21132.4 ms vertical delta 4 (+16.0 ms) keys 0
+  21148.1 ms raw vertical delta 4 (+16.0 ms) (device 0000000000000000)
+  21148.5 ms vertical delta 4 (+16.1 ms) keys 0
+  25172.3 ms raw vertical delta -194 (+4024.2 ms) (device 0000000000000000)
+  25173.2 ms vertical delta -194 (+4024.8 ms) keys 0
+  25174.3 ms raw vertical delta -39 (+2.0 ms) (device 0000000000000000)
+  25175.0 ms vertical delta -79 (+1.8 ms) keys 0
+  25175.3 ms raw vertical delta -40 (+1.0 ms) (device 0000000000000000)
+  25176.7 ms raw vertical delta -79 (+1.4 ms) (device 0000000000000000)
+  25177.3 ms vertical delta -79 (+2.3 ms) keys 0
+  25177.9 ms raw vertical delta -40 (+1.1 ms) (device 0000000000000000)
+  25178.4 ms vertical delta -40 (+1.0 ms) keys 0
+  25183.3 ms raw vertical delta -40 (+5.4 ms) (device 0000000000000000)
+  25184.1 ms vertical delta -40 (+5.7 ms) keys 0
+  25191.0 ms raw vertical delta -39 (+7.7 ms) (device 0000000000000000)
+  25191.5 ms vertical delta -39 (+7.4 ms) keys 0
+  25198.3 ms raw vertical delta -40 (+7.3 ms) (device 0000000000000000)
+  25198.8 ms vertical delta -40 (+7.3 ms) keys 0
+  25206.0 ms raw vertical delta -35 (+7.7 ms) (device 0000000000000000)
+  25206.5 ms vertical delta -35 (+7.7 ms) keys 0
+  25214.2 ms raw vertical delta -40 (+8.1 ms) (device 0000000000000000)
+  25214.6 ms vertical delta -40 (+8.1 ms) keys 0
+  25221.9 ms raw vertical delta -40 (+7.7 ms) (device 0000000000000000)
+  25222.4 ms vertical delta -40 (+7.8 ms) keys 0
+  25230.5 ms raw vertical delta -39 (+8.6 ms) (device 0000000000000000)
+  25231.0 ms vertical delta -39 (+8.6 ms) keys 0
+  25238.0 ms raw vertical delta -40 (+7.5 ms) (device 0000000000000000)
+  25238.5 ms vertical delta -40 (+7.5 ms) keys 0
+  25247.0 ms raw vertical delta -40 (+9.0 ms) (device 0000000000000000)
+  25247.5 ms vertical delta -40 (+9.0 ms) keys 0
+  25254.2 ms raw vertical delta -39 (+7.1 ms) (device 0000000000000000)
+  25254.6 ms vertical delta -39 (+7.1 ms) keys 0
+  25263.3 ms raw vertical delta -36 (+9.2 ms) (device 0000000000000000)
+  25263.7 ms vertical delta -36 (+9.1 ms) keys 0
+  25271.4 ms raw vertical delta -39 (+8.1 ms) (device 0000000000000000)
+  25271.8 ms vertical delta -39 (+8.0 ms) keys 0
+  25278.2 ms raw vertical delta -40 (+6.8 ms) (device 0000000000000000)
+  25278.8 ms vertical delta -40 (+7.0 ms) keys 0
+  25286.9 ms raw vertical delta -40 (+8.7 ms) (device 0000000000000000)
+  25287.4 ms vertical delta -40 (+8.6 ms) keys 0
+  25294.7 ms raw vertical delta -39 (+7.9 ms) (device 0000000000000000)
+  25295.2 ms vertical delta -39 (+7.8 ms) keys 0
+  25301.9 ms raw vertical delta -40 (+7.2 ms) (device 0000000000000000)
+  25302.4 ms vertical delta -40 (+7.2 ms) keys 0
+  25310.4 ms raw vertical delta -40 (+8.5 ms) (device 0000000000000000)
+  25310.9 ms vertical delta -40 (+8.5 ms) keys 0
+  25318.7 ms raw vertical delta -40 (+8.2 ms) (device 0000000000000000)
+  25319.1 ms vertical delta -40 (+8.2 ms) keys 0
+  25326.8 ms raw vertical delta -39 (+8.2 ms) (device 0000000000000000)
+  25327.3 ms vertical delta -39 (+8.2 ms) keys 0
+  25334.2 ms raw vertical delta -35 (+7.4 ms) (device 0000000000000000)
+  25334.7 ms vertical delta -35 (+7.4 ms) keys 0
+  25347.6 ms raw vertical delta -36 (+13.4 ms) (device 0000000000000000)
+  25348.2 ms vertical delta -36 (+13.5 ms) keys 0
+  25354.7 ms raw vertical delta -39 (+7.1 ms) (device 0000000000000000)
+  25355.2 ms vertical delta -39 (+7.0 ms) keys 0
+  25358.3 ms raw vertical delta -40 (+3.6 ms) (device 0000000000000000)
+  25358.6 ms vertical delta -40 (+3.4 ms) keys 0
+  25366.7 ms raw vertical delta -40 (+8.4 ms) (device 0000000000000000)
+  25366.9 ms vertical delta -40 (+8.4 ms) keys 0
+  25379.3 ms raw vertical delta -35 (+12.6 ms) (device 0000000000000000)
+  25379.6 ms vertical delta -35 (+12.7 ms) keys 0
+  25391.2 ms raw vertical delta -40 (+11.9 ms) (device 0000000000000000)
+  25391.6 ms vertical delta -79 (+11.9 ms) keys 0
+  25391.8 ms raw vertical delta -39 (+0.6 ms) (device 0000000000000000)
+  25398.7 ms raw vertical delta -45 (+6.9 ms) (device 0000000000000000)
+  25399.2 ms vertical delta -45 (+7.6 ms) keys 0
+  25428.3 ms raw vertical delta -88 (+29.6 ms) (device 0000000000000000)
+  25428.6 ms vertical delta -88 (+29.4 ms) keys 0
+  25444.2 ms raw vertical delta -53 (+15.9 ms) (device 0000000000000000)
+  25444.6 ms vertical delta -53 (+16.0 ms) keys 0
+  25460.2 ms raw vertical delta -44 (+16.0 ms) (device 0000000000000000)
+  25460.6 ms vertical delta -44 (+16.0 ms) keys 0
+  25476.1 ms raw vertical delta -31 (+15.9 ms) (device 0000000000000000)
+  25476.5 ms vertical delta -31 (+16.0 ms) keys 0
+  25492.1 ms raw vertical delta -26 (+16.1 ms) (device 0000000000000000)
+  25492.6 ms vertical delta -26 (+16.1 ms) keys 0
+  25507.9 ms raw vertical delta -13 (+15.7 ms) (device 0000000000000000)
+  25508.4 ms vertical delta -13 (+15.8 ms) keys 0
+  25523.8 ms raw vertical delta -14 (+15.9 ms) (device 0000000000000000)
+  25524.2 ms vertical delta -14 (+15.8 ms) keys 0
+  25539.6 ms raw vertical delta -4 (+15.8 ms) (device 0000000000000000)
+  25540.1 ms vertical delta -4 (+15.9 ms) keys 0
+  28458.7 ms raw horizontal delta -198 (+0.0 ms) (device 0000000000000000)
+  28459.2 ms horizontal delta -198 (+0.0 ms) keys 0
+  28467.0 ms raw horizontal delta -40 (+8.3 ms) (device 0000000000000000)
+  28467.4 ms horizontal delta -40 (+8.2 ms) keys 0
+  28474.7 ms raw horizontal delta -39 (+7.7 ms) (device 0000000000000000)
+  28475.0 ms horizontal delta -39 (+7.6 ms) keys 0
+  28481.9 ms raw horizontal delta -40 (+7.2 ms) (device 0000000000000000)
+  28482.2 ms horizontal delta -40 (+7.2 ms) keys 0
+  28490.3 ms raw horizontal delta -35 (+8.5 ms) (device 0000000000000000)
+  28490.6 ms horizontal delta -35 (+8.5 ms) keys 0
+  28506.6 ms raw horizontal delta -40 (+16.3 ms) (device 0000000000000000)
+  28507.1 ms horizontal delta -40 (+16.4 ms) keys 0
+  28507.5 ms raw horizontal delta -40 (+0.8 ms) (device 0000000000000000)
+  28507.8 ms horizontal delta -40 (+0.7 ms) keys 0
+  28533.4 ms raw horizontal delta -39 (+25.9 ms) (device 0000000000000000)
+  28533.8 ms horizontal delta -75 (+26.1 ms) keys 0
+  28534.0 ms raw horizontal delta -36 (+0.6 ms) (device 0000000000000000)
+  28534.5 ms raw horizontal delta -48 (+0.5 ms) (device 0000000000000000)
+  28534.7 ms horizontal delta -48 (+0.8 ms) keys 0
+  28538.3 ms raw horizontal delta -44 (+3.9 ms) (device 0000000000000000)
+  28538.6 ms horizontal delta -44 (+3.9 ms) keys 0
+  28546.3 ms raw horizontal delta -44 (+7.9 ms) (device 0000000000000000)
+  28546.6 ms horizontal delta -44 (+8.0 ms) keys 0
+  28553.8 ms raw horizontal delta -40 (+7.5 ms) (device 0000000000000000)
+  28554.1 ms horizontal delta -40 (+7.5 ms) keys 0
+  28562.4 ms raw horizontal delta -44 (+8.6 ms) (device 0000000000000000)
+  28562.7 ms horizontal delta -44 (+8.6 ms) keys 0
+  28570.4 ms raw horizontal delta -44 (+8.0 ms) (device 0000000000000000)
+  28570.7 ms horizontal delta -44 (+8.0 ms) keys 0
+  28579.3 ms raw horizontal delta -40 (+8.9 ms) (device 0000000000000000)
+  28579.8 ms horizontal delta -40 (+9.1 ms) keys 0
+  28588.0 ms raw horizontal delta -40 (+8.7 ms) (device 0000000000000000)
+  28588.5 ms horizontal delta -40 (+8.7 ms) keys 0
+  28595.7 ms raw horizontal delta -44 (+7.6 ms) (device 0000000000000000)
+  28596.1 ms horizontal delta -44 (+7.6 ms) keys 0
+  28603.8 ms raw horizontal delta -39 (+8.1 ms) (device 0000000000000000)
+  28604.1 ms horizontal delta -39 (+8.0 ms) keys 0
+  28611.6 ms raw horizontal delta -40 (+7.9 ms) (device 0000000000000000)
+  28612.0 ms horizontal delta -40 (+7.9 ms) keys 0
+  28619.4 ms raw horizontal delta -40 (+7.7 ms) (device 0000000000000000)
+  28620.2 ms horizontal delta -40 (+8.2 ms) keys 0
+  28627.9 ms raw horizontal delta -39 (+8.5 ms) (device 0000000000000000)
+  28628.5 ms horizontal delta -39 (+8.3 ms) keys 0
+  28636.0 ms raw horizontal delta -40 (+8.1 ms) (device 0000000000000000)
+  28636.4 ms horizontal delta -40 (+7.9 ms) keys 0
+  28643.2 ms raw horizontal delta -35 (+7.2 ms) (device 0000000000000000)
+  28643.6 ms horizontal delta -35 (+7.2 ms) keys 0
+  28652.3 ms raw horizontal delta -40 (+9.1 ms) (device 0000000000000000)
+  28652.7 ms horizontal delta -40 (+9.2 ms) keys 0
+  28658.8 ms raw horizontal delta -40 (+6.5 ms) (device 0000000000000000)
+  28659.2 ms horizontal delta -40 (+6.5 ms) keys 0
+  28666.9 ms raw horizontal delta -39 (+8.1 ms) (device 0000000000000000)
+  28667.2 ms horizontal delta -39 (+8.0 ms) keys 0
+  28674.9 ms raw horizontal delta -40 (+8.0 ms) (device 0000000000000000)
+  28675.4 ms horizontal delta -40 (+8.2 ms) keys 0
+  28682.4 ms raw horizontal delta -40 (+7.5 ms) (device 0000000000000000)
+  28682.9 ms horizontal delta -40 (+7.5 ms) keys 0
+  28691.0 ms raw horizontal delta -40 (+8.6 ms) (device 0000000000000000)
+  28691.5 ms horizontal delta -40 (+8.6 ms) keys 0
+  28698.5 ms raw horizontal delta -39 (+7.5 ms) (device 0000000000000000)
+  28699.0 ms horizontal delta -39 (+7.5 ms) keys 0
+  28712.0 ms raw horizontal delta -35 (+13.6 ms) (device 0000000000000000)
+  28712.5 ms horizontal delta -35 (+13.6 ms) keys 0
+  28714.9 ms raw horizontal delta -40 (+2.8 ms) (device 0000000000000000)
+  28715.3 ms horizontal delta -40 (+2.8 ms) keys 0
+  28722.7 ms raw horizontal delta -40 (+7.8 ms) (device 0000000000000000)
+  28723.2 ms horizontal delta -40 (+7.8 ms) keys 0
+  28756.9 ms raw horizontal delta -101 (+34.2 ms) (device 0000000000000000)
+  28757.2 ms horizontal delta -101 (+34.1 ms) keys 0
+  28772.7 ms raw horizontal delta -44 (+15.8 ms) (device 0000000000000000)
+  28773.0 ms horizontal delta -44 (+15.8 ms) keys 0
+  28788.8 ms raw horizontal delta -36 (+16.1 ms) (device 0000000000000000)
+  28789.4 ms horizontal delta -36 (+16.3 ms) keys 0
+  28804.5 ms raw horizontal delta -22 (+15.8 ms) (device 0000000000000000)
+  28804.8 ms horizontal delta -22 (+15.5 ms) keys 0
+  28820.4 ms raw horizontal delta -17 (+15.9 ms) (device 0000000000000000)
+  28820.7 ms horizontal delta -17 (+15.9 ms) keys 0
+  28836.5 ms raw horizontal delta -14 (+16.1 ms) (device 0000000000000000)
+  28836.8 ms horizontal delta -14 (+16.1 ms) keys 0
+  28852.2 ms raw horizontal delta -4 (+15.6 ms) (device 0000000000000000)
+  28852.5 ms horizontal delta -4 (+15.6 ms) keys 0
+  28868.4 ms raw horizontal delta -4 (+16.2 ms) (device 0000000000000000)
+  28868.9 ms horizontal delta -4 (+16.4 ms) keys 0
+vertical: 284 messages, deltas sum 44849 (373.74 notches added up), 309 notches counted per message (108 messages of a notch or more)
+horizontal: 41 messages, deltas sum -1763 (-14.69 notches added up), -1 notches counted per message (1 messages of a notch or more)
+raw vertical: 289 messages, deltas sum 44849 (373.74 notches added up), 309 notches counted per message (109 messages of a notch or more)
+raw horizontal: 42 messages, deltas sum -1763 (-14.69 notches added up), -1 notches counted per message (1 messages of a notch or more)
+raw touchpad reports: 0, pointer messages: 0, gestures: 0
