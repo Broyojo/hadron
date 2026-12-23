@@ -7014,20 +7014,20 @@ process, and memory is the watchdog's peak footprint.
 | Game | Scene | fps, software / TSO | CPU, software / TSO | Peak |
 |---|---|---|---|---|
 | Portal (D3D9, 32-bit) | menu and first room | 60 / 60 | 29% / 15% | 1.6 GB |
-| Half-Life (OpenGL, 32-bit) | tram ride | 55-60 / 55-60 | 34-35% / 33% | 2.0-2.4 GB |
-| Terraria (XNA, 32-bit) | menu | 60 / 60 | 32% / 32% | 4.9 GB |
+| Half-Life (OpenGL on Zink, 32-bit) | tram ride | 55-60 / 55-60 | 34-35% / 33% | 2.0-2.4 GB |
+| Terraria (XNA on D3D9, 32-bit) | menu | 60 / 60 | 32% / 32% | 4.9 GB |
 | Among Us (D3D11) | freeplay, the Skeld | 60 / 60 | 43-47% / 38% | 1.8-2.0 GB |
-| Geometry Dash (OpenGL, 32-bit) | Stereo Madness | 60 / 60 | 103% / 103% | 1.5 GB |
+| Geometry Dash (OpenGL on Zink) | Stereo Madness | 60 / 60 | 103% / 103% | 1.5 GB |
 | Kerbal Space Program (D3D11) | menu; Mun Orbit scenario | 60 / 60 | 66% / 65%; 121% / 115% | 5.0 GB |
 | Subnautica (D3D11) | menu | 56 / 56 | 62% / 63% | 2.0 GB |
 | SpaceEngine (OpenGL on Zink) | menu; Saturn | 60 / 60; 27 / 27 | 29% / 26%; 51% / 51% | 7.6 / 7.4 GB |
-| Teardown (OpenGL on Zink) | menu; Lee Chemicals sandbox spawn | 34 / 34; 40 / 40 | 37% / 38%; 51% / 48% | 4.9 / 4.7 GB |
+| Teardown (D3D12, vkd3d-proton) | menu; Lee Chemicals sandbox spawn | 34 / 34; 40 / 40 | 37% / 38%; 51% / 48% | 4.9 / 4.7 GB |
 
 No game was slower with TSO and none drew or behaved differently. Where the game is GPU-bound
 (Subnautica, SpaceEngine at Saturn, Teardown) or spins a core by design (Geometry Dash) the two are
 the same; where the CPU limits, TSO saves CPU (Portal halves it). The native-code cost #11
-suspected does not show in the games heaviest in native graphics code (SpaceEngine and Teardown
-through Zink and KosmicKrisp, Half-Life through Zink). Pathologic and White Knuckle were not
+suspected does not show in the games heaviest in native graphics code (SpaceEngine and Half-Life
+through Zink, Teardown through vkd3d-proton, all on KosmicKrisp). Pathologic and White Knuckle were not
 measured.
 
 Correctness: `tests/win/mp-litmus.c`, x86-64 and i386 builds, one fresh prefix, alternating the
