@@ -67,7 +67,7 @@ run as a command.
 
 | Setting | What it does |
 |---|---|
-| `HADRON_PRECISE_SCROLLING=0` | Sends a trackpad's scrolling as whole wheel notches. By default a trackpad scrolls smoothly, in fractions of a notch, as a touchpad does on Windows; a game that moves a fixed step per wheel message can then be too sensitive, and this setting calms it. A mouse wheel sends one notch per click either way. |
+| `HADRON_PRECISE_SCROLLING=1` | Sends a trackpad's scrolling in fractions of a wheel notch, as a precision touchpad does on Windows, so that a program that handles them scrolls smoothly. By default a trackpad's movement is added up into whole notches, which is what games count: with fractions, a game that reads each wheel message on its own does nothing for a slow swipe and jumps for a fast one. A mouse wheel sends one notch per click either way. |
 
 ### Logs
 
