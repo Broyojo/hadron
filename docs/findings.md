@@ -4770,7 +4770,7 @@ page reported `PAGE_WRITECOPY`. Every first write to a copy-on-write page now co
 on Windows: about 1,700 in Subnautica's start, not measured as time.
 
 **Open.** Point 2 of #232 (the GPU process presenting into another process's window) and point 3
-(Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate.
+(Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate; point 3 is #134.
 ## Retina mode doubled a 1x display: games drew four times its pixels (fixed, #118)
 
 The library round on the mac-mini (2026-12-13), whose display is 1920×1080 at one pixel per point,
@@ -6554,3 +6554,47 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## Code in a view of a section that is not an image took an execute fault (fixed, #134, issue #232)
+
+Warcraft II: Remastered (Battle.net, 32-bit) stopped at start with `"ClientSdk.dll" failed to
+initialize`: an execute fault (`info[0]=8`) at `ClientSdk+0xD11D`, inside its own `.text` (issue
+#232, point 3). The reporter traced it with `+virtual`: during its initialization the DLL unmaps
+its image and maps a copy of itself at the same address from a `SEC_COMMIT` section with
+`PAGE_EXECUTE_READ`, and runs on from that view.
+
+FEX translates code only from ranges it knows to be executable (`InvalidationTracker::XIntervals`,
+`QueryExecutableRange`), and raises an execute fault for the rest, as an x86 CPU with DEP does. It
+learns of executable ranges from the image views it is told about (`BTCpuNotifyMapViewOfSection`,
+`NotifyMapViewOfSection` on ARM64EC), allocations and changes of protection. Wine's WoW64 and
+ARM64EC layers called the map notification for images only and nothing else for other views, so
+any view mapped with execute access was not executable to FEX. FEX's map notification takes every
+range it gets as an image, so the protection notification is the one that fits.
+
+`tests/win/exec-section-view.c` (32 and 64 bits) runs code from such views. Windows 11 26300 on the
+VM, both builds: every case passes. Mac mini M4, macOS 27.2.1, a copy of the 0.4.2 candidate's
+runtime (`0.4.1-dev.d9d7b6a`), one scratch prefix per run:
+
+| Case | Before | Wine 0081 |
+|---|---|---|
+| a second view of a pagefile section, read-execute | **execute fault** | 42 |
+| a read-write-execute view, then rewritten in place | **execute fault** | 42, then 43 |
+| an allocation freed and a read-execute view mapped at its address (`ClientSdk.dll`'s pattern) | **execute fault** | 43 |
+| a view of a file (not an image), read-execute | **execute fault** | 42 |
+| a read-only view at the address of an executable one | execute fault, as on Windows | the same |
+| double mapping (read-write and read-execute views, as .NET 7's W^X does), rewritten and flushed | **execute fault** | 42, then 43 |
+
+The same in 32 and 64 bits. Wine 0081 reports an executable view of a section that is not an image
+to the emulator as a change of protection of its range. The section query this needs is now made for
+views mapped with execute access as well as for images, so other views cost nothing more.
+Unchanged with it: `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `writecopy-image` and
+`writecopy-file` (both architectures), `hello`.
+
+**Limit, not fixed.** Code rewritten through another view of the same memory without
+`FlushInstructionCache` runs stale under FEX (the test prints it, not counted): FEX finds writes to
+code by the address written, and a write through the alias has another address. An x86 CPU sees it.
+JITs that double-map call `FlushInstructionCache` after writing code, which FEX does handle. A fix
+would be FEX's.
+
+Not tested: Warcraft II itself (Battle.net needs an account, and the game is not owned). The
+reporter's experiment that notified the same way made it start and play.
