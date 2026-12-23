@@ -6178,14 +6178,122 @@ tripped; the mini was fine (one restart, nothing else lost). So the fault needs 
 one 11x37 16-bit image read through `imageSparseRead` faulted in a process of its own.
 
 What is known about it: an 11x37 image of a 16-bit format lies whole in the mip tail, which the test
-binds; the test leaves every other mip level unbound and reads residency and texels from a compute
-shader. A writable sparse image's residency is read through a read-only twin texture (0026), whose
+binds whole (it leaves every other level unbound only before the tail, so at this size none), and it
+reads residency and texels from a compute shader. A writable sparse image's residency is read through a read-only twin texture (0026), whose
 tail is mapped separately (`kk_queue_map_tail_page`, mapping only as many of the twin's tail pages as
 `kk_sparse_tail_pages` counts) and whose views 0097 made arrays. A read past what is mapped in a
 twin's tail, or of a twin view whose layout does not match its texture, would be a GPU page fault
 where an unbound tile of the texture itself reads zero. Not tried: the same test without
 `_nontemporal`, other formats at 11x37, and the 0.4.1 driver on the M4 (whether it is a regression
 from 0097 or the move, or the M4), each of which needs the GPU again.
+
+**Read on 2026-12-23, without the GPU.** The cause is narrowed to three candidates. Telling them
+apart needs the GPU. The lead above, a twin tail mapped short, is ruled out.
+
+*What the test does* (`vktSparseResourcesShaderIntrinsicsBase.cpp`, `...Storage.cpp`). The image
+is 11x37 `R16_SINT` with 6 levels, made for storage and transfer, with sparse residency. KosmicKrisp
+reports `imageMipTailFirstLod` 0, so no level gets an image bind: the only bind is one opaque bind
+of the tail (`imageMipTailSize` at `imageMipTailOffset`), and every texel should read as resident.
+The rule that leaves every other level unbound applies only to levels before the tail, so at this
+size nothing is unbound. The test copies data into every level. Then, per level, one compute
+dispatch reads the image through a one-level view with `OpImageSparseRead`, writes the value to a
+texel image, and writes resident or not resident (`OpImageSparseTexelsResident`) to a residency
+image. The failure says level 0 read as not resident.
+
+`_nontemporal` changes two things only: the SPIR-V version (1.6) and the `Nontemporal` image
+operand, which `nir_to_msl` does not act on. The plain `11_37_1` test never ran in either run (it
+sat further down other processes' case lists). So the fault is not shown to need `_nontemporal`:
+this was simply the first writable 11x37 sparse read to run.
+
+*The solo run, read again.* deqp-runner's first try (`r1`) ended normally in 2.0 s with the
+residency failure. It lost no device, so its command buffers completed. The restart came about a
+second later, while the retry (`r2`) of the same test was running; `r2` was killed with an empty
+log. Both reports name the same access: a read, `requestor` 174, `sideband` 73, `level` 0, at
+`0x10000AC4000` and `0x100012F4000` (16 KB aligned, just above 2^40). So the same test gave a wrong
+residency once and a fault once. That fits a read through a bad address that is sometimes mapped.
+
+*Mapping, ruled out.* The sparse bind code (`kk_queue.c`), the twin's creation
+(`kk_image_sparse_init`) and `kk_sparse_tail_pages` are unchanged between 0.4.1 (Mesa `b7f7684`
+with its queue, applied) and the candidate (diff of `src/kosmickrisp`). On the M4,
+`tools/metal-probes/sparse-twin-tail.m` (CPU only: it creates textures and views and runs nothing)
+gives, for both textures, an 11x37 R16 image whole in a one-page (64 KB) tail from level 0, and so
+for R8, R32, RG16 and RGBA16. RGBA32 is the exception: the writable texture's tail is two pages, the
+twin's one. The bind maps page 0 of both textures to the same heap page, so no twin page is left
+unmapped. Every one-level view, 2D or 2D-array, reports tier 2 and the same tail for the twin.
+
+*What changed on this path since 0.4.1:* only 0097. The twin view the residency is read from and
+the writable texture's view the value is read from are 2D-array views now, and the MSL declares
+`texture2d_array<..., access::read>` with layer 0 (`nir_opt_access` makes the never-written image
+`access::read`). 0096 matters only with null descriptors, and `nir_to_msl` is otherwise unchanged.
+The Mac changed too: `040-vk-full` ran on the M2 Pro (macOS 27.0), this run on the M4 (27.2.1).
+
+*What passes on the M4 in the same run:*
+
+- `2d_sparse_fetch` and `2d_array_sparse_fetch` at 11x37 in every format, plain and nontemporal.
+  These are sparse reads of read-only (tier 2) textures that lie whole in the tail, through 2D-array
+  views, with sample access and no twin.
+- `2d_sparse_read.r16i.512_256_1`: the twin path, with the tails from levels 2 and 3, through
+  2D-array views with `access::read`.
+
+So 2D-array views of sparse textures do work for sparse reads. Two things are unique to the
+failing case:
+
+- the twin's `access::read` sparse read of a texture whose whole chain is in its tail;
+- the plain read of a tier 1 texture whose whole chain is in its tail, through a 2D-array view.
+
+The fault's signature matches `sparse-residency-fault.m` (M2 Pro): `sparse_read` on a tier 1
+11x37 texture faults whether or not the tail is mapped.
+
+*The candidates*, each needing the GPU to decide:
+
+1. 0097's 2D-array view of the twin, read with `access::read`.
+2. The M4 or macOS 27.2.1 for the twin's read, which would fail with 0.4.1's driver too.
+3. The plain read of the tier 1 texture through its 2D-array view.
+
+*To run once the tripwire is cleared*, smallest and safest first, three times each (the fault came
+on the second try). Stop everything at the first trip.
+
+`tools/metal-probes/sparse-twin-read.m` is built on the mini as `~/hadron-probes/sparse131/sparse131`.
+`probe-run.sh` there runs it under `gpu.lock` and `scripts/gpu-tripwire guard` and exits 75 on a
+trip:
+
+```
+cd ~/hadron-probes/sparse131
+./probe-run.sh p1 VIEW=array ACCESS=sample MAINREAD=0   # the fetch tests' shape, passes in the CTS
+./probe-run.sh p2 VIEW=2d    ACCESS=read   MAINREAD=0   # 0.4.1's twin read
+./probe-run.sh p3 VIEW=array ACCESS=read   MAINREAD=0   # the candidate's twin read
+./probe-run.sh p4 VIEW=2d    RES=none                   # 0.4.1's plain read of the tier 1 texture
+./probe-run.sh p5 VIEW=array RES=none                   # the candidate's plain read
+./probe-run.sh p6 VIEW=array ACCESS=read COPY=1         # the whole candidate shape
+```
+
+Every level should print all texels resident and "error: none". Then the CTS, one test process
+(`~/hadron-probes/rc042/g/ctsjob.sh NAME BUILD CASELIST 1`, fresh shader cache; `d932` is
+0.4.1-dev on Mesa `b7f7684`, `rc` the candidate), with case lists of:
+
+- `2d_sparse_read.r16i.11_37_1`, then `r16i.11_37_1_nontemporal`, on `d932` and then on `rc`;
+- the other formats at 11x37 (`r32i`, `r8i`, `rg16i`, `rgba16i`, `rgba32i`, `.11_37_1`) on `rc`.
+
+How to read them:
+
+- p3 bad and p1 good: the fix declares the twin's handle with sample access, the shape the fetch
+  tests prove at this size. The twin's usage is read-only anyway.
+- p3 bad and p2 good, p1 bad too: the twin's view goes back to 2D for a shader's plain 2D image.
+  The 8 free bytes of each descriptor can hold a second residency view.
+- p5 bad: the same choice, for the writable texture's plain read.
+- p2 bad, or `d932` failing the CTS test: the M4 itself. Then writable images need residency from a
+  map the driver keeps, as buffers already do (0018).
+
+*Can Direct3D 12 games reach it?* vkd3d-proton (dxil-spirv) turns a typed UAV `Load` with a status
+operand into `OpImageSparseRead`, and an SRV `Sample` or `Load` with a status operand into sparse
+sampling or a sparse fetch; `CheckAccessFullyMapped` tests that status. Reserved textures created
+with `ALLOW_UNORDERED_ACCESS` are writable sparse images, so any status read of one goes through
+the twin. A shader reaches the faulting shape when it reads such a texture, or a level of it, that
+lies whole in the mip tail: at most about one 64 KB tile at level 0, for example 256x128 at 16 bits.
+That is a narrow case. Texture-streaming feedback in games mostly reads SRV-only reserved textures,
+which have no twin and match the fetch tests that pass. Not known for a game. vkd3d-proton's own
+`test_sparse_default_mapping` and `test_texture_feedback_instructions_*` do read status, at sizes
+not checked here.
 
 **Sparse off for games is not a way out.** vkd3d-proton reports feature level 12_0 only with Tiled
 Resources Tier 2 (`d3d12_device_determine_max_feature_level`, `libs/vkd3d/device.c`), and its tier

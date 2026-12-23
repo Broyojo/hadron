@@ -81,6 +81,16 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   fault does not depend on it
 - `sparse-twin.m`: mip tail layouts of read-only and writable sparse textures of one shape, and a
   read-only texture mapped to the same heap pages as a writable one reporting residency for it
+- `sparse-twin-tail.m`: CPU only, nothing runs on the GPU: the sparse tier, first mip in the tail
+  and tail size of KosmicKrisp's writable sparse texture, its read-only twin, and their one-level
+  2D and 2D-array views, for 11x37 and three larger sizes in eight formats (findings #131). On the
+  M4 an 11x37 image lies whole in a one-page tail in both textures (two pages in the writable one
+  for RGBA32)
+- `sparse-twin-read.m`: the residency read of a writable 11x37 sparse image as KosmicKrisp makes it
+  (value from the writable texture, residency from the twin, one dispatch per level through
+  one-level views), with the view type, the twin's access qualifier and each read chosen by
+  environment variables, to tell which of them faults the GPU (findings #131). Not run yet: it
+  needs the GPU, under `scripts/gpu-tripwire`
 - `sparse-mapping-order.m`: three `updateTextureMappings` calls in a row on one queue, mapping a
   read-only sparse texture, a writable one and the read-only one again, crash inside Metal
   (`EXC_BAD_ACCESS` in `updateTextureMappings`, with validation on and nothing reported); a signal,
