@@ -6348,6 +6348,64 @@ Resources Tier 2 (`d3d12_device_determine_max_feature_level`, `libs/vkd3d/device
 comes from the driver's sparse support. Without `sparse` in `MESA_KK_EXPERIMENTAL`, every Direct3D 12
 game that asks for 12_0, Teardown and Subnautica 2 among them, would fail to create its device.
 
+**The probes, run on 2026-12-23** on the mini (M4, macOS 27.2.1), after the user cleared the
+tripwire, in the order above, three times each, one process, under `gpu-tripwire guard`:
+
+| Probe | Shape | Result |
+|---|---|---|
+| p1 | array views, twin with sample access, no plain read | 3 pass |
+| p2 | 2D views, twin with `access::read`, no plain read | 3 pass |
+| p3 | array views, twin with `access::read`, no plain read | 3 pass |
+| p4 | 2D views, plain read of the tier 1 texture, no residency read | 3 pass |
+| p5 | array views, plain read of the tier 1 texture, no residency read | 3 pass |
+| p6 | array views, twin with `access::read` and the plain read, levels filled by blit first | **GPU restart on the first run** |
+
+p6's first run restarted the GPU at 10:59:33 ("BIF0 page fault", a read, `requestor` 174,
+`sideband` 73, `level` 0, `guilty_dm` 3, at `0x10000084000`, just above 2^40 like the CTS
+test's two; `gpuEvent-sparse131-2026-12-23-105933.ips`). Its command buffer failed
+(`MTL4CommandQueueErrorDomain` error 1) and no dispatch wrote anything. The tripwire stopped it
+within a second and is left tripped; one restart, WindowServer and the rest of the Mac were fine.
+Every passing level printed all texels resident and "error: none".
+
+So the fault needs no KosmicKrisp: a Metal 4 program of its own, the shape of the CTS test, faults.
+That does not make it a Metal bug (see "Evidence" in AGENTS.md): two textures of different usage,
+one of them writable and made with `allowGPUOptimizedContents`, are mapped to the same heap page,
+and whether Metal allows that for textures whose layouts may differ is not settled. It does put the
+cause below the driver's own code: none of #131's three candidates on its own (p2, p3, p5 pass).
+What p6 has that no passing probe has:
+
+- the blit copy into the tier 1 texture's levels (all in its tail) before the dispatches;
+- the residency read of the twin and the plain read of the tier 1 texture in one dispatch (p1 to
+  p3 leave out the plain read, p4 and p5 the residency read).
+
+The aliasing tests of #133 at 11x37 (1,696 runs without a restart) blit into such a texture and
+write it from a shader, but read it back only by blit, never from a shader, and have no twin; and
+`2d_sparse_read.r16i.512_256_1`, which passes, copies into a tier 1 texture whose first levels
+are bound by image binds, not into one that lies whole in its tail. One candidate, not tested:
+Apple's lossless compression. KosmicKrisp makes sparse images with `allowGPUOptimizedContents` when
+their tiling is optimal (`kk_image_layout_can_optimize` does not look at the sparse flags), a blit
+writes compressed data, and a compressed tail may need memory that the one mapped tail page does
+not cover. Nothing has shown this yet; if it holds, the fix is a sparse image without optimized
+contents, and its cost (bandwidth for sparse textures, which games stream) has to be measured.
+
+Not run, since the trip: the CTS single tests (`d932` and `rc`, the other formats) and everything
+after them. The probe takes `OPT=0` now (both textures without optimized contents), built on the
+mini as `sparse131-opt`; `probe-run.sh` runs it with `BIN=./sparse131-opt`. The next lines, each
+only after a person has cleared the tripwire, once each, stopping at the first trip:
+
+```
+cd ~/hadron-probes/sparse131
+BIN=./sparse131-opt ./probe-run.sh p11 VIEW=array ACCESS=read COPY=1 OPT=0   # p6 without compression
+BIN=./sparse131-opt ./probe-run.sh p10 VIEW=2d    ACCESS=read COPY=1         # p6 with 0.4.1's 2D views
+BIN=./sparse131-opt ./probe-run.sh p7  VIEW=array RES=none COPY=1            # blit, then the plain read only
+BIN=./sparse131-opt ./probe-run.sh p8  VIEW=array ACCESS=read MAINREAD=0 COPY=1   # blit, then the twin only
+BIN=./sparse131-opt ./probe-run.sh p9  VIEW=array ACCESS=read                # both reads, no blit
+```
+
+p11 passing would point at compression. p10 faulting would mean that 0.4.1's driver has the same
+fault and 0097 is not its cause, so it is not a 0.4.2 regression; the `d932` CTS run says the same
+for the whole driver. p7 to p9 tell which part of p6 it needs.
+
 
 ## KosmicKrisp's shader keys left out depth clip, depth bounds and the attachment maps (fixed, #132)
 

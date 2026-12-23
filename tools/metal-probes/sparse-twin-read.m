@@ -15,6 +15,8 @@
  *               sparse-residency-fault.m, run it last or not at all; none: no sparse read)
  *   MAINREAD=0  leave out the plain read of main
  *   COPY=1      fill main's levels by blit from a buffer first, as the test does
+ *   OPT=0       make both textures without allowGPUOptimizedContents (KosmicKrisp sets it
+ *               for optimal tiling, so it is on in the CTS test)
  *   FMT=r16i|r32i|r16ui  W=11 H=37
  * Prints the residency read of every texel of every level (expect all 1) and any command
  * buffer error. Run only under scripts/gpu-tripwire (findings #131 has the commands). */
@@ -24,7 +26,7 @@ int main(void)
    @autoreleasepool {
       const char *view = getenv_or("VIEW", "2d"), *access = getenv_or("ACCESS", "read"), *res = getenv_or("RES", "twin");
       const char *fmtn = getenv_or("FMT", "r16i");
-      int copy = atoi(getenv_or("COPY", "0")), mainread = atoi(getenv_or("MAINREAD", "1")), nores = !strcmp(res, "none");
+      int copy = atoi(getenv_or("COPY", "0")), opt = atoi(getenv_or("OPT", "1")), mainread = atoi(getenv_or("MAINREAD", "1")), nores = !strcmp(res, "none");
       unsigned W = atoi(getenv_or("W", "11")), H = atoi(getenv_or("H", "37"));
       int arr = !strcmp(view, "array");
       MTLPixelFormat fmt = !strcmp(fmtn, "r32i") ? MTLPixelFormatR32Sint : !strcmp(fmtn, "r16ui") ? MTLPixelFormatR16Uint : MTLPixelFormatR16Sint;
@@ -59,13 +61,13 @@ int main(void)
       MTLTextureDescriptor *d = [MTLTextureDescriptor new];
       d.textureType = MTLTextureType2D; d.pixelFormat = fmt; d.width = W; d.height = H; d.mipmapLevelCount = L;
       d.resourceOptions = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;
-      d.placementSparsePageSize = MTLSparsePageSize64; d.allowGPUOptimizedContents = YES;
+      d.placementSparsePageSize = MTLSparsePageSize64; d.allowGPUOptimizedContents = opt ? YES : NO;
       d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
       id<MTLTexture> mn = [dev newTextureWithDescriptor:d];
       d.usage = MTLTextureUsageShaderRead;
       id<MTLTexture> twin = [dev newTextureWithDescriptor:d];
-      printf("%s %ux%u %u levels VIEW=%s ACCESS=%s RES=%s MAINREAD=%d COPY=%d | main tier %ld tail %lu/%lu B, twin tier %ld tail %lu/%lu B\n",
-             fmtn, W, H, L, view, access, res, mainread, copy, (long)mn.sparseTextureTier, mn.firstMipmapInTail, mn.tailSizeInBytes,
+      printf("%s %ux%u %u levels VIEW=%s ACCESS=%s RES=%s MAINREAD=%d COPY=%d OPT=%d | main tier %ld tail %lu/%lu B, twin tier %ld tail %lu/%lu B\n",
+             fmtn, W, H, L, view, access, res, mainread, copy, opt, (long)mn.sparseTextureTier, mn.firstMipmapInTail, mn.tailSizeInBytes,
              (long)twin.sparseTextureTier, twin.firstMipmapInTail, twin.tailSizeInBytes);
       if (mn.firstMipmapInTail != 0 || twin.firstMipmapInTail != 0 || mn.tailSizeInBytes > 65536 || twin.tailSizeInBytes > 65536) {
          printf("not the shape under test (whole image in a one-page tail); stopping\n"); return 1;
