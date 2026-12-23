@@ -5219,7 +5219,7 @@ AAAA `fe80::1234` (was `::`).
 **Open:** the local-network prompt itself still appears once a game touches the network (it
 showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
 prompt corresponds to. Measuring the remaining launch stages against Windows is next.
-## Trackpad scrolling in fractions of a notch by default (#91)
+## Trackpad scrolling in fractions of a notch by default (#91; reverted by #135)
 
 Subnautica's lists scrolled in jerks with a trackpad. winemac added a trackpad's movement up into
 whole notches of WHEEL_DELTA (120), sending a full notch as soon as any movement came and then
@@ -6554,3 +6554,54 @@ the driver's alias flushes into device flushes gains Subnautica 2's menu about 5
 part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
 memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
 (checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## Teardown's trackpad scrolling did nothing, or jumped: fractions of a notch reach games that count notches (fixed, #135)
+
+**Symptom.** On the 0.4.2 candidate (d9d7b6a), on a MacBook's trackpad: "scrolling just does
+nothing, or I have to scroll a lot to move something, very inconsistent" (Teardown). A regression
+from 0.4.1: wine 0074 (#91) made the trackpad send fractions of WHEEL_DELTA by default.
+
+**What Windows does**, measured on a Windows 11 VM (build 26300) with `tests/win/wheel-log.c send` (SendInput,
+the window's thread taking messages as they come) and from Microsoft's documentation (outputs: `tests/win/reference/win11-26300-wheel-send.txt`, `hadron-wheel-send.txt`):
+
+- A wheel input is delivered as sent: a delta of 10 arrives as 10, in `WM_MOUSEWHEEL` and in raw
+  input (`RI_MOUSE_WHEEL`, `usButtonData`), with no adding up into notches.
+- Raw input gets every input on its own. `WM_MOUSEWHEEL` messages still queued are merged into
+  one with the sum (16 inputs sent at once arrived as 70 and 290; Wine's server does the same,
+  `merge_mousewheel`, and Hadron gave 360 for the same burst).
+- `SPI_GETWHEELSCROLLLINES` is 3 on both.
+- A precision touchpad sends "ultra-high precision" wheel messages by default, deltas down to 1
+  ("Windows precision touchpad devices", Compatibility Cookbook). A program opts out in its
+  manifest: `highResolutionScrollingAware` true gets multiples of 40, `ultraHighResolutionScrollingAware`
+  false whole notches of 120. Microsoft notes that programs not written for it "may either
+  over-scroll or not scroll correctly". Wine parses both settings (`ntdll/actctx.c`) and nothing
+  uses them.
+
+**What Teardown does.** It takes each message on its own, as whole notches: on the mini, in its
+mod manager's list, with scripted trackpad swipes (macagent `tscroll`), the candidate's fractions
+did not move the list for a 120-pixel swipe (20 messages of 24, 4 notches in all) or three
+30-pixel swipes (10 messages of 12 each), and the list jumped to its end for a fast 600-pixel
+swipe (10 messages of 240). With whole notches (`UsePreciseScrolling=n` in the prefix, which is
+what wine 0082 makes the default) the same swipes moved it 8 lines, 6 lines and to the end.
+`teardown.exe` declares neither manifest setting, so on a Windows laptop's precision touchpad it
+would get fractions too; on a Mac the trackpad is the usual way to scroll.
+
+`wheel-log.exe` on the mini, the same scripted swipes, what a program counting per message gets:
+
+| Swipe | Candidate (fractions) | Whole notches (0.4.1, wine 0082) |
+|---|---|---|
+| 30 px in 10 events | 10 × 12: 0 notches | 1 × 120 |
+| 8 px in 4 events | 4 × 8: 0 | 1 × 120 |
+| 120 px in 20 events | 20 × 24: 0 | 4 × 120 |
+| 600 px in 10 events | 10 × 240: 20 | 10 × 240: 20 |
+| 3 wheel clicks | 3 × 120 | 3 × 120 |
+
+**Fix** (wine 0082): a trackpad's movement is added up into whole notches by default again, as
+in 0.4.1 and as Windows sends them to a program that asks; `UsePreciseScrolling=y` or
+`HADRON_PRECISE_SCROLLING=1` sends the fractions. A mouse wheel was never affected.
+
+**Open.** This is not Windows' default: Windows sends fractions to every program that does not
+opt out. Hadron chooses notches because games count them and a Mac's trackpad is what most players
+scroll with. The manifest settings above are not read: a program that declares
+`highResolutionScrollingAware` could get multiples of 40 with them. What a
+precision touchpad sends for a given swipe (#91's open question) is still not measured.
