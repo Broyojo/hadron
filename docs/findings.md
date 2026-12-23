@@ -5656,6 +5656,38 @@ Open, for FEX (its ARM64EC module, not patched here: FEX takes no AI-written cod
 `tests/win/x87-xmm-registers.c` checks that the x87 fallbacks keep all of XMM0-15, MXCSR and the rest
 of the x87 stack; it passes (64- and 32-bit), which ruled that out on the way.
 
+**Against Windows (2026-12-22).** The sweep, run on the ghostty-win11 VM (Windows 11 build 26300,
+Haswell under KVM), compared bit for bit with Hadron 0.4.2's release candidate on the mini:
+
+- **SSE and SSE4.1:** every result is identical, with either FEX x87 setting.
+- **CRT:** the only differences are the sign of NaN, where Windows returns the negative default NaN
+  (`0xfff8...`) and Hadron the positive one, and a few results 1 ulp apart.
+- **x87, both settings:**
+  - FSIN, FCOS, FPTAN, FSINCOS and FPREM of 2^63 or more are as above;
+  - FPREM does the whole reduction in one step, with C2 clear;
+  - F2XM1 and FYL2XP1 give 0 for arguments below about 1e-16, and FYL2XP1(1e-10) is about 2 million
+    ulps off.
+- **Near multiples of pi:** the hardware's sines and tangents carry its 66-bit pi (FSIN(pi) gives
+  `0x3ca1a60000000000`), and FEX's exact ones differ from them.
+- **x87 with FEX_X87REDUCEDPRECISION=1, the 0.4.2 default:**
+  - FSIN, FCOS, FPTAN and FPATAN are 1 to 4 ulps off in about half the cases;
+  - FIST of a value out of range saturates (`0x7fffffff`) or wraps (16 bits), where Windows stores
+    the integer indefinite (`0x80000000`, `0x8000`);
+  - FYL2X(1) is not 0;
+  - FXTRACT of some denormals is wrong.
+
+  `x87-after-exception` then fails, because FSIN(0.5) comes back 1 ulp below Windows' result.
+
+The Windows run corrected two tests:
+
+- **`x87-xmm-registers`** failed on Windows. FPTAN and FSINCOS of 1e300 set C2 and push nothing,
+  so the test's next pop took the value below. The test now pushes 1.0 itself when C2 is set. It
+  passed under Hadron only because FEX always pushes.
+- **`math-sweep-check`**, built with clang -O1, had folded its directed-rounding references to round
+  to nearest. It flagged about 50,000 of Windows' own results (`floor(-tiny)` gives -1) until it got
+  `#pragma STDC FENV_ACCESS ON`. What it still flags on Windows is the x87 trigonometry above, and
+  a few CRT edge cases.
+
 ## Pathologic's post-processing failed to start: vkd3d-shader refused a `sampler` for a `sampler2D` parameter (fixed, #122)
 
 Pathologic Classic HD (384110, D3D9, 32-bit) logged 14 "Pixel shader error(...): E5005: Entry point

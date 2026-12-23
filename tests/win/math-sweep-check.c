@@ -12,6 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The references below change the rounding mode with fesetround(). Without this, clang (-O1 on
+ * the mini) folds nearbyint() and the conversions under round to nearest, and the checker flagged
+ * about 50,000 of real Windows' own results, such as floor(-tiny) = -1. */
+#pragma STDC FENV_ACCESS ON
+
 static uint64_t bits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 static double dbl(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
 static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
