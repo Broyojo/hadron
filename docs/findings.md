@@ -1210,6 +1210,7 @@ installed copy. Other Macs, startup cost, a fresh full engine packaging build, a
 notarized distribution were not tested.
 
 Switching tests used existing prefixes; first-run prefix initialization was not validated.
+
 ## Game launch activation and inactive fullscreen ordering (#35)
 
 Steam launches could assign Win32 focus without activating the native macOS game
@@ -1281,6 +1282,7 @@ on KosmicKrisp it would still fail, and that needs larger texel buffers in the d
 `tests/win/d3d12bigview.c` makes the same view over a 2 GB upload buffer and reads two words past
 element 2^28 in a compute shader: before, the process ended with the same assertion; after, both
 words read back as written, and vkd3d-proton logs the clamp. Not tried: the game itself, which is not installed here.
+
 ## Display modes: emulated, never switched (fixed, #39)
 
 Teardown in fullscreen on an external monitor (a BenQ RD280UG, 3840x2560 pixels at "looks like"
@@ -1318,6 +1320,7 @@ display's full pixel size is #71; fullscreen in its own Space is #72.
 
 The built-in display of an Apple silicon Mac has no EDID Wine can read, and the one Wine
 generates for it was named "Wine Monitor"; games now list it as "Built-in" (Wine 0031).
+
 ## .NET: mscoree was switched off for every game (fixed, #37)
 
 Fable Anniversary exited at once (issue #57): `Library mscoree.dll (which is needed by ... Fable
@@ -2209,6 +2212,7 @@ With FEX 0007 Subnautica loads a save in about 19 seconds ("LOADING FINISHED", `
 18.89 seconds`) and keeps its heartbeats going in the world. `tests/win/jit-unwind.c` (including
 the null check that now faults, #67), `mono-host.c` with Subnautica's Mono, `hello` (x86-64 and
 i386), `is-ec-code` and `thread-allocation` pass.
+
 ## Geometry Dash with Geode: FEX's call-ret stack pointer lost to Wine's NtContinue, and races in FEX's SMC handling (#80, issue #208)
 
 In short: Geometry Dash's failures (crashes with `invalid frame ...0008`, an x86 function run as host
@@ -2961,6 +2965,7 @@ Old numbers to new: 0001-0003 stay; 0010-0036 are now 0004-0030 (six less); 0038
 0031-0062 (seven less); 0070 is dropped; 0071-0082 are 0063-0074 (eight less); 0084-0086 are
 0075-0077; 0088 is 0078. 0079 is new. The documents now use the new numbers; the few dated notes
 that name a range of the queue as it was then say so.
+
 ## Node and Electron stopped with "open EBADF" when their output was a pipe (fixed, #70)
 
 Riot Client, and any Node or Electron program, stopped at once with `open EBADF` when Hadron logged
@@ -3268,6 +3273,7 @@ returned pointer says.
 
 Not tested: the games from Steam, Portal 2 and UCN, and a 32-bit program that asks for memory in
 another process with such a requirement (left as it was).
+
 ## vkd3d-proton moved to 3.1 (#72, issue #125)
 
 vkd3d-proton is pinned to the v3.1 tag (2026-10-28) instead of v3.0.1. Patches 0005 and 0006 were
@@ -3313,6 +3319,7 @@ not monotonic.
 
 Not tested yet: a game. Teardown, the D3D12 game installed here, and Jurassic World Evolution 2
 (the big structured view of #36) are the ones to run before this ships.
+
 ## mtld3d 0.15.5: a windowed resize stopped the picture for good (fixed, #69, issue #177)
 
 Portal 2 changing its windowed resolution, and Call of Duty: World at War picking its native one,
@@ -3373,6 +3380,7 @@ it loses focus is #178's question (Windows minimizes it); this run did not settl
 Not tested here: games (FNaF fullscreen at 16:9 and its focus loss #178 and office edges #135,
 Portal 2's resolution change, Ultimate Custom Night, ROAM for #88), 0004's `Reset` that keeps
 fullscreen, an external display.
+
 ## DXMT moved to upstream main; its geometry shaders drop strips restarted at odd positions (open, #68)
 
 The DXMT pin moved from e86484e to upstream main, 25ea28f (2026-11-23), 163 commits. Eleven of
@@ -3924,7 +3932,6 @@ and the vertex shader a copy of the other stages': about 3 GB for Subnautica 2's
 matters within 16 GB. Then the sparse buffer store guard (Subnautica 2 creates one sparse buffer,
 so for it the guard is live), custom border colours and null descriptors.
 
-
 ## KosmicKrisp kept 6 GB of shader source text in Subnautica 2; it now keeps it compressed (fixed in part, #101, issue #61)
 
 KosmicKrisp keeps every shader's MSL after its pipelines are built: to serialize it into pipeline
@@ -4471,6 +4478,7 @@ alternating sessions; at full size 16.9 and 16.9 against 16.7. The query CTS giv
 The command-buffer timestamps cost the rest: about 3 fps at 25%. Taking all of a command buffer's
 timestamps at its end would remove most of them, but every pair in one command list would then
 measure 0, and Unreal's dynamic resolution and GPU profiler time passes within one.
+
 ## Retina mode at 192 DPI, and a fullscreen game's pixels 1:1 (#85, issue #210)
 
 Since #45 a program sees a Retina display at its backing pixels (3024×1964 for a 14" MacBook Pro's
@@ -4771,6 +4779,7 @@ on Windows: about 1,700 in Subnautica's start, not measured as time.
 
 **Open.** Point 2 of #232 (the GPU process presenting into another process's window) and point 3
 (Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate; point 3 is #134.
+
 ## Retina mode doubled a 1x display: games drew four times its pixels (fixed, #118)
 
 The library round on the mac-mini (2026-12-13), whose display is 1920×1080 at one pixel per point,
@@ -4833,6 +4842,7 @@ d3d9ex `test_wndproc` 3107 pass, and no other site moves. On the mini, FNaF goes
 when another app takes the focus, and comes back fullscreen and drawing when restored from it.
 The white strip at the notch that #178 also describes came when the small window was clicked
 again; that path is gone, but it wasn't checked on a Mac with a notch.
+
 ## WiX installers spun on the test build, and `scripts/stop` left some of them running (#116)
 
 Teardown's first launch on the mini's test build (0.4.1-dev.932d0f8, 2026-12-13) never started the
@@ -4889,6 +4899,7 @@ the bundle's first process stayed, idle, until killed. In one upgrade the older 
 started by the 2022 one to remove it, spun in translated x86 code until killed. Neither happened in
 18 runs with the first 0061, whose 15 s waits change the timing, nor in 8 runs with `+process`. A
 race until shown otherwise; not caught live yet.
+
 ## Steam's beta moved the tool name, and NotProton read it anyway (fixed, #115, issue #265)
 
 Steam 1796769581 crashed before sign-in for a reporter with Hadron set up; without Hadron it
@@ -5043,6 +5054,7 @@ tests keep the few failures they have on 0.4.1). No KosmicKrisp change.
 
 The rest of the run, 52 tests that fail the same way on 0.4.1's driver, is the list to work through
 next; the one closed so far is #108.
+
 ## Calls from x64 code into Wine spent most of their time switching FEX's floating-point mode (fixed, #107)
 
 FEX runs translated x86 code with FPCR.AH and FPCR.NEP set (Arm's alternate floating-point
@@ -5093,6 +5105,7 @@ out (the process heap, "blocked by 0000", and the loader lock) and then went on 
 more launches, five per build alternating and two per build with FEX's disk cache off, logged none,
 and the four earlier Half-Life logs on the mini have none. The cause is not known; that launch was
 also the one that wrote the new disk cache.
+
 ## A moment of critical memory pressure stopped Subnautica 2 while it loaded its menu (fixed, #106)
 
 With KosmicKrisp's shader cache warm, Subnautica 2 on the 16 GB mini stays at 2.5 GB for two minutes
@@ -5108,6 +5121,7 @@ only once critical pressure has lasted 3 seconds (`critical_grace_s` in
 critical sample. The other limits (swap growth and footprint in a checkout, free disk) are
 unchanged. `tests/mac/test-watchdog-policy.sh` replays the recorded sequence: critical for 3
 samples continues, for 4 stops, and any lower sample in between starts the count again.
+
 ## A program's own TLS callbacks are told about process exit (#94, issue #133)
 
 Issue #133 is Portal 2 sometimes showing Source's "Illegal termination of worker thread" assert when
@@ -5136,6 +5150,7 @@ flushes or frees something there never did (upstream Wine 12.0-rc1 does the same
 calls them in `LdrShutdownProcess`, after `process_detach` has told every DLL, which is the order
 Windows uses. With it the test logs the DLL's detach and then the program's in all 50 runs, 32- and
 64-bit, with the DLL loaded or imported, as on Windows. Portal 2 starts and quits with it.
+
 ## Wine's 16-bit OpenGL pixel formats could not be drawn to (fixed, #93)
 
 Half-Life's log showed `color_format_from_pfd Unsupported format type 8235 bits 5/6/5/0` and
@@ -5163,6 +5178,7 @@ desktop) lists 220 pixel formats and no 16-bit window format; a VM without a GPU
 formats, none 16-bit either. So a game that asks `ChoosePixelFormat` for 16 bits gets a 32-bit
 format there and can get 5/6/5 under Wine, and would then draw in 16-bit colour. Half-Life doesn't
 (above). Whether Wine should list them is a question for its format list, not for this patch.
+
 ## Every launch waited 35 s for the Mac's own name over multicast DNS (fixed, #92, issue #238)
 
 On the mac-mini a game took about 47 s from Play to its process starting (Subnautica: window at
@@ -5219,6 +5235,7 @@ AAAA `fe80::1234` (was `::`).
 **Open:** the local-network prompt itself still appears once a game touches the network (it
 showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
 prompt corresponds to. Measuring the remaining launch stages against Windows is next.
+
 ## Trackpad scrolling in fractions of a notch by default (#91; reverted by #139)
 
 Subnautica's lists scrolled in jerks with a trackpad. winemac added a trackpad's movement up into
@@ -5238,6 +5255,7 @@ Subnautica moves further per notch and feels fast. What a Windows touchpad sends
 swipe is not measured: the Windows VM has no touchpad, and Windows cannot inject touchpad input.
 A measurement on a Windows laptop (a slow two-finger swipe of known length, logged by a probe)
 would settle it.
+
 ## Mouse moves: a window-server query per move, and AppKit merged them (#90, issue #218)
 
 DevSeldron's diagnosis: `handleMouseMove:` asked the window server which window is under the
@@ -5263,6 +5281,7 @@ posting about 780 moves a second for 5 s, three runs each, idle window server, 1
 Plain moves now arrive like drags. `windowNumberAtPoint:` itself measured mean 41 us, p99 90 us,
 max 4.2 ms idle; its cost under a game's presentation load, which the report is about, was not
 measured here.
+
 ## Alpha cursors and Dock icons were drawn darker at their soft edges (#89, issue #55)
 
 winemac turns a Windows cursor or icon frame into a `CGImage` by drawing it with `DrawIconEx`
@@ -5280,6 +5299,7 @@ dark fringe, now gone. Whether this is what #55 reported ("artifacts") still nee
 
 **Fix** (wine 0055): declare the buffer premultiplied. Upstream winemac has the same code. The
 same function makes Dock and status-item icons from a program's icon, so those get the fix too.
+
 ## Opening installers, batch files and shortcuts like a double-click (#88, issue #209)
 
 Hadron opened only `.exe` files. Windows opens an `.msi` with Windows Installer, a `.bat` or `.cmd`
@@ -5303,6 +5323,7 @@ Windows exit code over 255 is in a Mac process status.
 
 **Not yet run end to end through `program-run`**: the watchdog stopped every test launch because
 free disk had fallen under 5 GB (my scratch prefixes); `play` alone returned the right codes.
+
 ## A window tool's tile left a maximized window maximized (fixed, #85)
 
 A Mac window tool that tiles a maximized window, such as Rectangle, left it maximized as far as the
@@ -6168,7 +6189,6 @@ and so does an application's own `VkPipelineCache`; only the disk cache case was
 
 The fix is upstream KosmicKrisp code; 0087 fixed the same kind of gap for vertex shaders.
 
-
 ## The 0.4.2 candidate's Vulkan run restarted the GPU in the sparse list: one sparse read test (open, #131)
 
 `scripts/cts.sh vk-full --name rc042-vk-0102` on the mini (M4, macOS 27.2.1; rc-0.4.2 at 098762a,
@@ -6405,7 +6425,6 @@ BIN=./sparse131-opt ./probe-run.sh p9  VIEW=array ACCESS=read                # b
 p11 passing would point at compression. p10 faulting would mean that 0.4.1's driver has the same
 fault and 0097 is not its cause, so it is not a 0.4.2 regression; the `d932` CTS run says the same
 for the whole driver. p7 to p9 tell which part of p6 it needs.
-
 
 ## KosmicKrisp's shader keys left out depth clip, depth bounds and the attachment maps (fixed, #132)
 
@@ -7033,6 +7052,77 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
+
+## 32-bit programs could hang when a thread suspended another inside a memory call: FEX's WoW64 lock (fixed, #143)
+
+This bug was found while looking for the cause of Terraria's occasional stall at start, but it is
+not that stall's cause (see Open below). Terraria (105600, XNA under Wine Mono, 32-bit) stopped at
+start in about one launch in three on the 0.4.2 release candidate (`d9d7b6a`, Mac mini M4,
+2026-12-23): no window, the process idle at 0% CPU, its log ending just after Wine Mono loaded
+`Microsoft.Xna.Framework.Xact.dll`. The stalls were all in Steam launches where the game started its
+own wineserver (3 of 7 such launches, 0 of 9 that joined the one Steam's install-script helper had
+started). A 32-bit Mono program can hang the way described below, which is what this entry fixes.
+
+FEX's WoW64 frontend (`Source/Windows/WOW64/Module.cpp`) takes its `ThreadCreationMutex` in the
+"before" memory notifications that Wine's wow64 calls around `NtAllocateVirtualMemory`,
+`NtProtectVirtualMemory`, `NtFreeVirtualMemory` and `NtUnmapViewOfSection`, and lets it go in the
+"after" ones, so it holds it across the syscall; other callbacks (image maps, instruction cache
+flushes, thread start and end) hold it while they run. None of that is translated code, so
+`InSimulation` is 0, and Wine (`usr1_handler` in `signal_arm64.c`) suspends such a thread at once:
+inside the syscall, or in the callback. A thread that suspends another and then allocates, as a
+garbage collector stopping the world does (Mono's SGen calls `SuspendThread`, `GetThreadContext`,
+and allocates), then waits for the mutex the suspended thread holds, and never resumes it. Every
+other thread that touches memory, or makes FEX translate, waits behind it.
+
+`tests/win/suspend-alloc-race.c` does that: two threads change the protection of their pages and
+allocate and free, a third suspends one of them, reads its context, allocates, frees and resumes it.
+`sample` of a hang shows the suspended worker in `NtFreeVirtualMemory` → `_sigtramp` → the wait for
+the server's resume, and the suspender and the other worker in `NtWaitForAlertByThreadId` (FEX's
+`std::mutex`). Results (12 s runs, a hang is 5 s without progress):
+
+| Build | 32-bit (WoW64) | 64-bit (ARM64EC) |
+|---|---|---|
+| 0.4.1 release | 3 of 3 hang | |
+| 0.4.2 RC (`d9d7b6a`) | 10 of 10 hang, within the first ten suspensions | 2 of 2 ok, ~200,000 suspensions |
+| with FEX 0014 | 10 of 10 ok, 33,000-178,000 suspensions | |
+| Windows 11 (x64 VM) | 2 of 2 ok, ~200,000 suspensions | |
+
+A Mono program shows it through the collector itself: `tests/win/gc-suspend-stress.cs` (four
+threads allocate managed garbage and call `VirtualAlloc`, `VirtualProtect` and `VirtualFree` through
+P/Invoke, with `MONO_GC_PARAMS=nursery-size=64k` in the prefix's environment so that collections are
+frequent) hung in 6 of 6 20-second runs on the installed candidate and 2 of 2 on 0.4.1, and ran in 6
+of 6 with FEX 0014 (67,000-103,000 collections each). On Windows (.NET Framework, x86) it ran.
+
+So 0.4.1 has the same bug; FEX did not change between the two (0013 is ARM64EC only).
+
+The fix (FEX 0014) marks the thread as in a syscall callback (`InSyscallCallback`, a count kept in
+the thread's frontend data) for as long as it holds the mutex outside translated code, as FEX's
+ARM64EC callbacks already do. Wine then rings the doorbell instead of suspending the thread there,
+and the thread suspends itself once it has let go: at once through `NtContinue` when the count
+drops to zero, as Wine's `leave_syscall_callback` does for ARM64EC, since it may be on its way into
+a syscall that waits. A review (given the code, not this conclusion) found that the first version
+did not take the pending suspension when the count dropped, that `BTCpuThreadInit` was left
+unmarked, and asked for the count to live outside the `BOOLEAN`; the version committed does all
+three. Finding the thread's data through `ThreadState()` instead of the CPU area made every run
+hang at start (BTCpuThreadTerm frees the thread state it leaves in the TEB); it is found from the
+CPU area, which BTCpuThreadTerm clears.
+
+Cost: two stores and a compare per memory notification. Risk: a thread can now be suspended a
+little later than it was asked, after its memory call; `GetThreadContext` waits for that, as on
+Windows for a thread in the kernel.
+
+Open:
+- **Terraria's stall at the Xact stage is a different bug, still open.** A sample of a stalled
+  Terraria start, taken later, shows no suspended thread, so it is not this deadlock, and FEX 0014
+  is not expected to fix it. Its cause is not known; it happens with hardware TSO on and off (#145).
+- Before that sample, Terraria was not seen to stall in tests of this fix, before or after. In one
+  launch with the fix and the 64k nursery (`gcf-1b`), Terraria stopped after `steamclient.dll` loaded,
+  its main thread in a loop of timed `NtWaitForAlertByThreadId` and `NtSetEvent`; the same launch
+  without the fix was not made, so it isn't known whether that is this change or the forced nursery.
+- A Mono program sometimes doesn't exit (1 in 20 of `xactprobe`): after `NtTerminateProcess(0)`
+  killed the other threads, the last one waits in FEX's `CompileBlock` for `CodeInvalidationMutex`,
+  which a killed thread held. FEX's `BTCpuProcessTerm` is empty; it should stop the other threads
+  where they hold no FEX lock, as `BTCpuThreadTerm` does for one.
 
 ## Hardware TSO on by default: equal or faster in every game measured (#145)
 
