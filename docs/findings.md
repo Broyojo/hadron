@@ -7155,3 +7155,37 @@ Three things seen on the way, all older than this and left open (the third is Ha
   B5G6R5 among them, which the Metal WSI can't present (it takes BGRA8, RGBA16F and the two 10-bit
   formats). That is a likely reason, not yet read from the driver: which format DDLC's two failing
   drawables ask for is still to be checked (WINEDEBUG=+wgl lists the pixel formats).
+
+## Half-Life's menu ran at 10 fps: each quad drawn ended KosmicKrisp's render pass (fixed, #149)
+
+The library sweep found Half-Life's main menu at 10 fps with 96 ms of GPU time a frame on the mini.
+It looked like a cost of the 2x display's 3840×2160 drawable, but the same menu at 1x on a
+1920×1080 display took 95 ms as well. The game draws into a 1920×1080 framebuffer with 4x
+multisampling (Wine's framebuffer surface for the window).
+
+A Metal System Trace of three seconds: about 3,600 render encoders from the game in 22 command
+buffers, one command buffer a frame, so some 160 render passes a frame. Almost every pass took
+between 0.5 and 1 ms (0.78 ms on average), and together they make up the 95 ms; the vertex work
+was 7 ms a second. That is what loading and storing a 4x multisampled 1920×1080 attachment
+costs, once per pass.
+
+Counting where passes end in a local build of Zink and KosmicKrisp (an experiment, not
+committed): Zink ends only three a frame (its clears, the framebuffer change and the resolve
+blit). The rest end in KosmicKrisp's `cs_get_compute`, which closes the render encoder when a draw
+needs compute work first. None of those draws were triangle fans, 8-bit indices, primitive
+restart or flat shading, the cases KosmicKrisp unrolls with a compute pass. They were quads:
+Zink draws `GL_QUADS` through a geometry shader of its own when the driver has triangle fans and
+geometry shaders, and KosmicKrisp runs geometry shaders as compute work before the draw. GoldSrc
+draws its menu, text and HUD as quads, one small draw each.
+
+Mesa patch 0105 makes Zink treat KosmicKrisp as a driver without triangle fans, as it does
+for a portability driver that lacks them (MoltenVK). Mesa's front end then turns quads, quad
+strips, polygons and fans into triangle lists before Zink, and no draw of them needs compute work.
+Half-Life's menu with it: 3.5 ms of GPU time a frame instead of 95, about six render passes a
+frame; the frame interval is now about 20 ms, no longer set by the GPU. KosmicKrisp's emulation of fans stays for
+programs that use Vulkan directly.
+
+Cost: the conversion of quads and fans runs on the CPU, in the front end, as on every driver
+without them. An indexed fan whose indices are in a buffer object is converted by mapping that
+buffer, which can wait for the GPU. Lines with stipple or smoothing, edge flags and wide points
+still take Zink's geometry shader on KosmicKrisp, with the same cost per draw.

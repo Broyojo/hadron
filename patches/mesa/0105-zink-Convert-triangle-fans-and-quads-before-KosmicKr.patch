@@ -1,0 +1,37 @@
+From 6fafc8310f85d25ceb39e957634e924e87feb829 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 21:17:40 -0500
+Subject: [PATCH] zink: Convert triangle fans and quads before KosmicKrisp
+
+KosmicKrisp has no native triangle fans and runs geometry shaders as
+compute work, so a fan draw, and a quad draw through zink's quad
+geometry shader, ends the Metal render pass and starts a new one. With
+an old OpenGL game that draws its menu as quads, that is over a hundred
+passes a frame, each loading and storing the whole framebuffer:
+Half-Life's menu spent 95 ms of GPU time a frame, 3.5 ms with this.
+
+Treat KosmicKrisp like a driver without triangle fans, as zink does for
+a portability driver that lacks them, so that both are converted to
+triangle lists before they reach it.
+
+Generated-by: LLM
+---
+ src/gallium/drivers/zink/zink_screen.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index e98d3ecc616..596e292dfc3 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -4036,6 +4036,11 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+       screen->have_triangle_fans = (VK_TRUE == screen->info.portability_subset_feats.triangleFans);
+    }
+ #endif // VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
++   /* KosmicKrisp draws triangle fans, and the geometry shader that quads would take here, with
++    * compute work, and Metal ends the render pass for it at each such draw. Converting them
++    * to triangle lists before the driver keeps the pass whole. */
++   if (zink_driverid(screen) == VK_DRIVER_ID_MESA_KOSMICKRISP)
++      screen->have_triangle_fans = false;
+ 
+    check_base_requirements(screen);
+    util_live_shader_cache_init(&screen->shaders, zink_create_gfx_shader_state, zink_delete_shader_state);
