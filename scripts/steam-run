@@ -98,9 +98,11 @@ apply_profile() {  # <file>
 }
 apply_profile "$HADRON_SUPPORT/games.conf"
 apply_profile "$ROOT/config/games.conf"
-# HADRON_MSYNC=1 (scripts/play): wineserver takes it from the first Wine process of the prefix,
-# which may be a prefix update or a helper started here, so it is exported before any of them.
-[ "${HADRON_MSYNC:-}" = 1 ] && export WINEMSYNC=1
+# msync (scripts/play, on unless HADRON_MSYNC is something other than 1): wineserver takes it from
+# the first Wine process of the prefix, which may be a prefix update or a helper started here, so
+# it is exported before any of them, and play gets the same setting.
+export HADRON_MSYNC="${HADRON_MSYNC:-1}"
+if [ "$HADRON_MSYNC" = 1 ]; then export WINEMSYNC=1; else export WINEMSYNC=0; fi
 
 log="$STEAM_COMPAT_DATA_PATH/hadron-run.log"
 mkdir -p "$STEAM_COMPAT_DATA_PATH"

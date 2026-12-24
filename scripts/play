@@ -29,9 +29,10 @@
 # D3D12 runs through vkd3d-proton on KosmicKrisp (docs/findings.md #22); HADRON_D3D12=wine uses
 # Wine's own d3d12 instead, for comparisons.
 # OpenGL runs on Zink, Mesa's OpenGL on Vulkan, on KosmicKrisp.
-# HADRON_MSYNC=1 keeps events, semaphores and mutexes in memory shared with wineserver, so waits
-# and signals do not go through it (WINEMSYNC=1, docs/findings.md #144). wineserver reads it when
-# it starts: it applies to a prefix whose Wine processes all start with it.
+# msync keeps events, semaphores and mutexes in memory shared with wineserver, so waits and
+# signals do not go through it (WINEMSYNC=1, docs/findings.md #144). It is on unless HADRON_MSYNC
+# is set to something other than 1. wineserver reads it when it starts: it applies to a prefix
+# whose Wine processes all start with the same setting.
 # HADRON_GPU_TRIPWIRE=1, for test runs: the game does not start while scripts/gpu-tripwire has
 # tripped or after a GPU restart in the last 10 minutes, and the first GPU restart stops it.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -303,7 +304,7 @@ fi
 for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|FOSSILIZE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA|VK)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
     case "$var" in
         VK_DRIVER_FILES|VK_ICD_FILENAMES|VK_ADD_DRIVER_FILES) continue ;;
-        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_X87REDUCEDPRECISION|FEX_BLOCKJITNAMING) continue ;;
+        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINEMSYNC|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_X87REDUCEDPRECISION|FEX_BLOCKJITNAMING) continue ;;
         VKD3D_SHADER_CACHE_PATH) [ -n "${vkd3d_cache:-}" ] && continue ;;
         VKD3D_SWAPCHAIN_MIN_LATENCY_FRAMES) continue ;;
     esac
@@ -361,6 +362,8 @@ fi
 # Hardware TSO is on unless the user sets HADRON_HARDWARE_TSO to something other than 1: it was as
 # fast or faster in every game measured, with no reordering in tests/win/mp-litmus.c (#145).
 HADRON_HARDWARE_TSO="${HADRON_HARDWARE_TSO:-1}"
+# msync is on unless HADRON_MSYNC is something other than 1 (#144); WINEMSYNC takes only 1 as on.
+HADRON_MSYNC="${HADRON_MSYNC:-1}"
 if [ "${HADRON_HARDWARE_TSO:-}" = 1 ] && [ -z "${FEX_DISKCACHEPATH:-}" ]; then
     set -- "FEX_DISKCACHEPATH=C:\\users\\$USER\\AppData\\Local\\fex-emu\\DiskCache-HardwareTSO\\" "$@"
 fi
@@ -405,7 +408,8 @@ exec env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:
     FEX_DISKCACHEMAXFILESIZE="${FEX_DISKCACHEMAXFILESIZE:-4294967296}" \
     FEX_X87REDUCEDPRECISION="${FEX_X87REDUCEDPRECISION:-1}" \
     WINE_LARGE_ADDRESS_AWARE="${HADRON_LARGE_ADDRESS_AWARE:-1}" \
-    ${HADRON_MSYNC:+WINEMSYNC=$HADRON_MSYNC} \
+    WINEMSYNC="$([ "$HADRON_MSYNC" = 1 ] && echo 1 || echo 0)" \
+    HADRON_MSYNC="$HADRON_MSYNC" \
     MTLD3D_NO_CRASH_HANDLER=1 \
     MTLD3D_CONFIG="$mtld3d_config" \
     ${dxmt_config:+DXMT_CONFIG=$dxmt_config} \

@@ -102,7 +102,7 @@ clear` in a checkout). A GPU that keeps restarting can freeze the whole Mac. Its
 
 | Setting | What it does |
 |---|---|
-| `HADRON_MSYNC=1` | Experimental, off by default. Lets a game's threads signal and wait for each other without asking Wine's server each time, as Proton does on Linux with ntsync. Games whose threads hand work to each other many times a frame (most Unity games) use less CPU and can run smoother. It applies when the game's Wine starts: quit the game and wait a few seconds before starting it with or without the setting. If a game hangs or misbehaves with it, remove it and tell us which game. |
+| `HADRON_MSYNC=0` | Turns off msync, which is on by default. msync lets a game's threads signal and wait for each other without asking Wine's server each time, as Proton does on Linux with ntsync; games whose threads hand work to each other many times a frame (most Unity games) use less CPU. It applies when the game's Wine starts: quit the game and wait a few seconds before starting it with or without the setting. For checking whether msync is behind a problem: if a game runs better with it off, tell us which game. |
 
 ### Compatibility
 
