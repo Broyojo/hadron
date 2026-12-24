@@ -6734,6 +6734,23 @@ and a windowed Direct3D 9 device gave a black thumbnail. With the fix, both thum
 window's content, and the window came back with its content and at its rect (100,100-900,700) when
 restored.
 
+**A deadlock in the first version** (found 2026-12-23 in rc-0.4.2's second round, fixed in 0083
+itself). The flush asked win32u for the style (`NtUserGetWindowLongW`, which takes win32u's user
+lock), and win32u calls the flush with the surface's mutex held; `apply_window_pos` holds the user
+lock and takes that mutex to set a layered window's shape. So a thread that flushes surfaces
+(`flush_window_surfaces` from `PeekMessage`) and a thread that fades a layered window in deadlocked
+each other: `tests/win/layered-splash-race.c` hung, and with it any Unreal Engine splash screen
+(#141 has the stacks and the counts). Now the surface keeps a minimized flag that the flush reads
+without a lock: winemac sets it when it makes or reuses a surface (win32u sets `WS_MINIMIZE` before
+it moves the window to its minimized rect, so the style already says so then) and in
+`WindowPosChanged`. The client surface's own check stays: it runs under win32u's client surface
+lock, where upstream already calls win32u. After the fix minimize-thumbnail with `mac` showed the
+content in the Dock for GDI and Direct3D 9 again, and the window came back at 100,100-900,700. A
+review (given the code) found no lock cycle left, and three narrow cases where the thumbnail can still
+be wrong, all from the first version: a shape change while a small window whose surface is reused
+is minimized is not sent; a GL or Vulkan client surface made again while minimized hides the view
+that holds the last frame; a game that keeps presenting while minimized may show its smaller frame.
+
 ## Portal's italic captions lost the bottom left of their letters: Wine's A and B widths for a simulated italic (fixed, #138)
 
 Reported on 0.4.2's candidate (M2 Pro, Portal fullscreen at 3024×1964): "the caption font in portal
@@ -6952,6 +6969,23 @@ path but an atomic load.
 Not yet checked: Brick Rigs itself with the fix, which needs it in a runtime Steam starts (the
 runtime link was not changed for this). The fix is general (any program with a layered window on one
 thread and window creation on another), and worth sending upstream.
+
+**A second inversion, from Wine 0083** (rc-0.4.2, 2026-12-23, second round). The release candidate
+at `9f9a10e` still hung in layered-splash-race: one run of three in a row, and run in pairs at the
+same time, 7 of 8 with hardware TSO (now the default) and 1 of 8 with `HADRON_HARDWARE_TSO=0`.
+`114bc65`'s runtime hung 2 of 8 with TSO off, so it was there before; hardware TSO only changes the
+timing, and the round's three serial passes had missed it. A sample of a hung process (symbols from
+a build of the same source):
+
+- the main thread: `NtUserPeekMessage` → `flush_window_surfaces` → `window_surface_flush`, holding
+  the surface's mutex, → `macdrv_surface_flush` → `NtUserGetWindowLongW` → `user_lock`, waiting;
+- the splash thread: `NtUserSetLayeredWindowAttributes` → `update_window_state` →
+  `apply_window_pos`, holding the user lock, → `window_surface_set_shape` → the surface's mutex,
+  waiting. wineserver was idle.
+
+The call was 0083's minimized check (#137): a flush must not call into win32u at all, since win32u
+can hold its user lock around one. 0083 now reads a flag on the surface. With it, 32 runs (8 pairs
+with TSO on, 8 with it off) all passed.
 
 ## Steam DRM (CEG) games waited for a start handshake nobody answered (fixed, #142, issue #214)
 
