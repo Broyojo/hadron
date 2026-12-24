@@ -7044,8 +7044,12 @@ The fix (Wine 0092) keeps a queued `KEY_RELEASE` when the window is destroyed, a
 queue of the thread that had the last key press: a release that comes with no `WineWindow` is posted
 there with no window, and win32u sends it to the focus window, as Windows sends a release to
 whichever window has the focus. A release for a destroyed window carries its old hwnd, which
-wineserver ignores for keyboard input (it uses the focus). The noted queue is retained; if its
-thread has exited, a release posted there is never read, which costs one small event. With the fix,
+wineserver ignores for keyboard input (it uses the focus). The noted queue is retained and let go
+when its thread unregisters it (a queue holds global hot keys until it is freed). A review of the
+patch (given the code, not this entry) found no race or lifetime problem; it pointed out that queue,
+fixed as above, and that a press and its release both still queued when the window goes keep only
+the release, a stray key-up that programs ignore. Modifier releases come through `flagsChanged:` on
+a window and are not covered when no Wine window is left, as before. With the fix,
 Ren'Py's switch shows the 1920x1080 fullscreen at 60 fps and comes back to its 1280x720 window.
 
 Two things seen on the way, both older than this and left open:

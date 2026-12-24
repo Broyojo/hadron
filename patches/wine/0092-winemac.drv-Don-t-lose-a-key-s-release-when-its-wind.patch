@@ -28,10 +28,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
 ---
  dlls/winemac.drv/cocoa_app.h    |  2 ++
- dlls/winemac.drv/cocoa_app.m    | 10 ++++++++++
+ dlls/winemac.drv/cocoa_app.m    | 21 +++++++++++++++++++++
  dlls/winemac.drv/cocoa_window.h |  1 +
  dlls/winemac.drv/cocoa_window.m | 22 +++++++++++++++++++++-
- 4 files changed, 34 insertions(+), 1 deletion(-)
+ 4 files changed, 45 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
 index db335d886f..a234e9a22d 100644
@@ -54,7 +54,7 @@ index db335d886f..a234e9a22d 100644
      - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged;
      - (void) windowWillOrderOut:(WineWindow*)window;
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 106bf06f11..582c6af293 100644
+index 106bf06f11..39a303285b 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
 @@ -200,6 +200,7 @@ - (id) init
@@ -65,7 +65,25 @@ index 106bf06f11..582c6af293 100644
          [cursor release];
          [screenFrameCGRects release];
          [applicationIcon release];
-@@ -1416,6 +1417,13 @@ - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed
+@@ -345,6 +346,17 @@ - (void) unregisterEventQueue:(WineEventQueue*)queue
+         [eventQueuesLock lock];
+         [eventQueues removeObjectIdenticalTo:queue];
+         [eventQueuesLock unlock];
++
++        /* Let the queue go with its thread: it holds global hot keys until it is freed. */
++        [queue retain];
++        OnMainThreadAsync(^{
++            if (keyPressQueue == queue)
++            {
++                [keyPressQueue release];
++                keyPressQueue = nil;
++            }
++            [queue release];
++        });
+     }
+ 
+     - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptime:(uint64_t)uptime_ns
+@@ -1416,6 +1428,13 @@ - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed
              pressedKeyCodes[index] &= ~mask;
      }
  
@@ -79,7 +97,7 @@ index 106bf06f11..582c6af293 100644
      - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged
      {
          if (dragged)
-@@ -2045,6 +2053,8 @@ - (BOOL) handleEvent:(NSEvent*)anEvent
+@@ -2045,6 +2064,8 @@ - (BOOL) handleEvent:(NSEvent*)anEvent
                  [self noteKey:keyCode pressed:FALSE];
                  if ([window isKindOfClass:[WineWindow class]])
                      [window postKeyEvent:anEvent];
