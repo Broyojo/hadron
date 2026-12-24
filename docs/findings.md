@@ -7112,9 +7112,9 @@ little later than it was asked, after its memory call; `GetThreadContext` waits 
 Windows for a thread in the kernel.
 
 Open:
-- **Terraria's stall at the Xact stage is a different bug, still open.** A sample of a stalled
-  Terraria start, taken later, shows no suspended thread, so it is not this deadlock, and FEX 0014
-  is not expected to fix it. Its cause is not known; it happens with hardware TSO on and off (#145).
+- **Terraria's stall at the Xact stage is a different bug**, fixed in #150: no thread is
+  suspended there, so it is not this deadlock. Its main thread deadlocks on itself, in FEX's
+  decoder, on a page that is only reserved.
 - Before that sample, Terraria was not seen to stall in tests of this fix, before or after. In one
   launch with the fix and the 64k nursery (`gcf-1b`), Terraria stopped after `steamclient.dll` loaded,
   its main thread in a loop of timed `NtWaitForAlertByThreadId` and `NtSetEvent`; the same launch
@@ -7464,3 +7464,80 @@ the 2 known failures, 4.2 (compatibility) 10,954, ES 3.1 35,078, ES 3 42,494 wit
 Cost: the conversion of quads runs on the CPU, in the front end, as on every driver without them.
 Lines with stipple or smoothing, edge flags and wide points still take Zink's geometry shader on
 KosmicKrisp, with the same cost per draw.
+
+## Terraria stalled at start: FEX counted reserved memory as code and deadlocked on itself in its decoder (fixed, #150)
+
+Terraria (105600, XNA under Wine Mono, 32-bit) stopped at start in about half of all cold launches
+on the 0.4.2 release candidate (`069d535`, Mac mini M4): no window, 0% CPU, its log ending after
+`Microsoft.Xna.Framework.Xact.dll` loaded (#143 has the first reports). `sample` showed the main
+thread, FEX's disk cache writer and Mono's SGen worker in `NtWaitForAlertByThreadId` and nothing
+suspended; the last two are idle there in a good start too.
+
+Neither `sample` nor winedbg (its attach failed with error 998) shows the Windows side of a WoW64
+thread, and suspending the main thread to read its context never returned. A small ARM64 program
+(`stackdump64`, scratch, not committed) read each thread's state without suspending it: Wine's
+syscall frame at TEB+0x378, the 64-bit stack above it, and the x86 context in the WoW64 CPU area.
+In every stall read this way the main thread was inside FEX, not in the game:
+
+    CompileBlock -> CompileCode -> GenerateIR -> Decoder::DecodeLoop
+      -> access violation, read, at 0x26280000 (or 0x26570000)
+      -> Wow64PrepareForException -> BTCpuResetToConsistentStateImpl (takes ThreadCreationMutex)
+      -> InvalidationTracker::HandleRWXAccessViolation -> CodeInvalidationMutex.lock() -> WaitOnAddress
+
+`CompileBlock` holds `CodeInvalidationMutex` shared while it decodes. The decoder read a byte of guest
+code on a page that could not be read, and FEX's fault handler took the read for a write to a page
+it had write-protected for self-modifying code detection, since the address lay in a range it
+tracks as writable and executable. It then waited for the same mutex exclusively, which this thread
+holds: a deadlock on itself, and with `ThreadCreationMutex` held, every other thread that touches
+memory waits behind it. The fault address was a 64 KB boundary each time, the start of the next
+allocation after a block of code.
+
+FEX learns which ranges hold code from the memory notifications. `BTCpuNotifyMemoryAlloc` recorded an
+allocation's protection whether it was committed or only reserved, so `VirtualAlloc(MEM_RESERVE,
+PAGE_EXECUTE_READWRITE)` made the whole reservation executable and writable to FEX although none of
+it can be touched until it is committed. The decoder, following both ways of a conditional branch,
+checks that a page is executable before reading from it; for a reserved page FEX said yes.
+
+`tests/win/reserved-code-neighbour.c` does that alone: it reserves 128 KB, commits the first 64 KB,
+and runs `test ecx, ecx; jnz` back into the committed part from the last four bytes, so that the
+never-taken fall-through is the first reserved page. On Windows the call returns.
+
+| Build | reserved `PAGE_EXECUTE_READWRITE` | reserved `PAGE_EXECUTE_READ` | reserved `PAGE_NOACCESS` |
+|---|---|---|---|
+| 0.4.2 RC (`069d535`), 32-bit | hangs | crashes (exit 5) | returns |
+| with FEX 0015, 32-bit | returns | returns | returns |
+| 0.4.2 RC (`069d535`), 64-bit (ARM64EC) | hangs | crashes (exit 5) | returns |
+| with FEX 0015, 64-bit (ARM64EC) | returns | returns | not run |
+
+FEX 0015 is upstream FEX's ba800514b2 ("wow64/arm64ec: Stop tracking reserve only allocations",
+2026-11-17), picked back: a notification for a reservation without `MEM_COMMIT` no longer adds
+anything, in the WoW64 and ARM64EC frontends; the later commit, with its protection, does. Upstream
+made it to save work; here it is what keeps the decoder off reserved pages.
+
+Cold Terraria starts through the Steam launch path (fresh clones of the game's prefix, so each
+starts its own wineserver, `HADRON_GPU_TRIPWIRE=1`), alternating, the base being a clone of the
+installed runtime and the fix the same clone with FEX 0015 (12 pairs, alternating which went first):
+
+| Build | Cold starts | Stalled |
+|---|---|---|
+| 0.4.2 RC (`069d535`) | 12 | 4 |
+| with FEX 0015 | 12 | 0 |
+
+Before the pairs, 15 more cold starts on the base stalled 7 times. Eight stalls were read with
+`stackdump64` once it could find FEX's frames; all eight had that stack, and the seven whose exception
+record it printed had faulted at one of the same two addresses. Each start with the fix presented
+frames (`present_composited` in its log).
+
+Why it hit cold starts more than warm ones (#143) is not known; where Mono's allocations land
+depends on what ran before.
+
+The test programs of the same area give the same results with FEX 0015 as without it:
+`suspend-alloc-race` (32- and 64-bit), `smc-rewrite`, `smc-hook-race`, `exec-section-view` (32 and
+64), `writecopy-image`, `-race`, `-random`, `-file-view` and `-replies`, and the Mono GC stress test
+of #143 with a 64 KB nursery.
+
+Cost: none; one compare per allocation notification. Still possible: the fault handler treats any
+access violation in a writable executable range as a write, so a read fault there while compiling
+(code memory decommitted or freed by another thread while it is being compiled) would still
+deadlock the same way; checking the access type in `HandleRWXAccessViolation` would turn that into
+a crash, which is what Windows would give for the same program anyway.
