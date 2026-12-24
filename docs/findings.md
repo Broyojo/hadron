@@ -7000,7 +7000,7 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
 
-## A crashed game stayed "running" in Steam behind Wine's crash dialog (fixed, #143)
+## A crashed game stayed "running" in Steam behind Wine's crash dialog (fixed, #146)
 
 **Symptom.** On the 0.4.2 candidate (`d9d7b6a`) on the mini, Half-Life 2: Deathmatch (320, the
 64-bit `hl2mp_win64.exe`, D3D9 on mtld3d) quit from its menu after a map left Wine's "Program
@@ -7022,7 +7022,7 @@ Proton's `loader/wine.inf.in` sets that value in its `[Debugger]` section, and N
 script set it with `reg add`; Hadron's `steam-run`, which replaced that script, did not carry it
 over. On Windows a crashed game's process ends and Windows Error Reporting handles the report.
 
-**Fix** (wine 0092): Proton's line in `wine.inf.in`. `[Debugger]` is part of `BaseInstall`, so a
+**Fix** (wine 0091): Proton's line in `wine.inf.in`. `[Debugger]` is part of `BaseInstall`, so a
 prefix gets the value when it is made and existing prefixes at the next `wineboot --update`, which
 steam-run runs once after every Wine build. `winedbg --auto` still runs on a crash and still writes
 what it can to the session log. Tested with the value set in the game's prefix by hand
