@@ -7052,7 +7052,13 @@ the release, a stray key-up that programs ignore. Modifier releases come through
 a window and are not covered when no Wine window is left, as before. With the fix,
 Ren'Py's switch shows the 1920x1080 fullscreen at 60 fps and comes back to its 1280x720 window.
 
-Two things seen on the way, both older than this and left open:
+Half-Life (70, GoldSrc, Zink) through 114bc65 + 0092, in a copy of its prefix: switching from
+fullscreen to windowed in Options > Video remade the window once (no repeated switching), but the
+1920x1080 window on the mini's 1920x1080 screen (its caption above the screen, at y -32) stayed
+black. Started windowed through 114bc65 itself, the same window is black too, so that is older than
+0092 and still open; Half-Life also logs the two swapchain failures described below.
+
+Three things seen on the way, all older than this and left open (the third is Half-Life's above):
 
 - **Each switch leaks.** `gl-mode-toggle auto 40` (40 switches in 20 s, no key involved) grew from
   about 630 MB to 1,050 MB through 114bc65 + 0092 and from 600 MB to 1,120 MB through 0.4.1: roughly
