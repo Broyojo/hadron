@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 20:01:39 -0500
+Subject: [PATCH] winemac.drv: Don't lose a key's release when its window is
+ destroyed.
+
+A key pressed in a window whose program destroys it in answer, as a
+game does that makes a new window to switch between windowed and
+fullscreen, never had its release reach win32u. The release was lost in
+one of two places: macdrv_destroy_cocoa_window discarded every event
+queued for the window, the KEY_RELEASE among them, and a keyUp that
+AppKit delivered after the window had closed had no WineWindow to be
+posted through. The key then stayed down for wineserver, which went on
+repeating it.
+
+Doki Doki Literature Club (Ren'Py, SDL 2) remakes its window on each
+press of F, and SDL forgets the keyboard state when its window goes
+away, so each repeat looked like a new press: the game switched between
+windowed and fullscreen about 15 times a second for as long as it ran.
+
+Keep a queued KEY_RELEASE when the window is destroyed. Note the queue
+of the thread that had the last key press, and post a release that
+comes with no WineWindow there, with no window; win32u then sends it to
+the focus window, as Windows sends a release to whichever window has
+the focus.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/cocoa_app.h    |  2 ++
+ dlls/winemac.drv/cocoa_app.m    | 21 +++++++++++++++++++++
+ dlls/winemac.drv/cocoa_window.h |  1 +
+ dlls/winemac.drv/cocoa_window.m | 22 +++++++++++++++++++++-
+ 4 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index db335d886f..a234e9a22d 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -59,6 +59,7 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     NSEvent* lastFlagsChanged;
+     BOOL inputSourceIsInputMethod;
+     uint32_t pressedKeyCodes[128 / 32];
++    WineEventQueue* keyPressQueue;      /* queue of the thread that had the last key press */
+ 
+     CGFloat primaryScreenHeight;
+     BOOL primaryScreenHeightValid;
+@@ -122,6 +123,7 @@ - (void) windowGotFocus:(WineWindow*)window;
+     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
+ 
+     - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed;
++    - (void) noteKeyPressQueue:(WineEventQueue*)queue;
+ 
+     - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged;
+     - (void) windowWillOrderOut:(WineWindow*)window;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 106bf06f11..39a303285b 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -200,6 +200,7 @@ - (id) init
+     - (void) dealloc
+     {
+         [windowsBeingDragged release];
++        [keyPressQueue release];
+         [cursor release];
+         [screenFrameCGRects release];
+         [applicationIcon release];
+@@ -345,6 +346,17 @@ - (void) unregisterEventQueue:(WineEventQueue*)queue
+         [eventQueuesLock lock];
+         [eventQueues removeObjectIdenticalTo:queue];
+         [eventQueuesLock unlock];
++
++        /* Let the queue go with its thread: it holds global hot keys until it is freed. */
++        [queue retain];
++        OnMainThreadAsync(^{
++            if (keyPressQueue == queue)
++            {
++                [keyPressQueue release];
++                keyPressQueue = nil;
++            }
++            [queue release];
++        });
+     }
+ 
+     - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptime:(uint64_t)uptime_ns
+@@ -1416,6 +1428,13 @@ - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed
+             pressedKeyCodes[index] &= ~mask;
+     }
+ 
++    - (void) noteKeyPressQueue:(WineEventQueue*)queue
++    {
++        if (queue == keyPressQueue) return;
++        [keyPressQueue release];
++        keyPressQueue = [queue retain];
++    }
++
+     - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged
+     {
+         if (dragged)
+@@ -2045,6 +2064,8 @@ - (BOOL) handleEvent:(NSEvent*)anEvent
+                 [self noteKey:keyCode pressed:FALSE];
+                 if ([window isKindOfClass:[WineWindow class]])
+                     [window postKeyEvent:anEvent];
++                else if (keyPressQueue)
++                    [WineWindow postKeyRelease:anEvent toQueue:keyPressQueue];
+             }
+         }
+ 
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index ef51f9155b..f2fb90a0a7 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -110,6 +110,7 @@ - (NSInteger) minimumLevelForActive:(BOOL)active;
+     - (void) updateFullscreen;
+ 
+     - (void) postKeyEvent:(NSEvent *)theEvent;
++    + (void) postKeyRelease:(NSEvent*)theEvent toQueue:(WineEventQueue*)queue;
+     - (void) postBroughtForwardEvent;
+ 
+     - (WineWindow*) ancestorWineWindow;
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 89ebe90fba..65e41bd210 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2092,6 +2092,22 @@ - (void) postKey:(uint16_t)keyCode
+         macdrv_release_event(event);
+ 
+         [controller noteKey:keyCode pressed:pressed];
++        if (pressed) [controller noteKeyPressQueue:queue];
++    }
++
++    /* Post the release of a key whose window has closed since the key was pressed (see
++     * macdrv_destroy_cocoa_window), with no window, to the queue of the thread that had the
++     * press: win32u sends it to the focus window, as Windows does. */
++    + (void) postKeyRelease:(NSEvent*)theEvent toQueue:(WineEventQueue*)queue
++    {
++        WineApplicationController* controller = [WineApplicationController sharedController];
++        macdrv_event* event = macdrv_create_event(KEY_RELEASE, nil);
++
++        event->key.keycode   = [theEvent keyCode];
++        event->key.modifiers = adjusted_modifiers_for_settings([theEvent modifierFlags]);
++        event->key.time_ms   = [controller ticksForEventTime:[theEvent timestamp]];
++        [queue postEvent:event];
++        macdrv_release_event(event);
+     }
+ 
+     - (void) postKeyEvent:(NSEvent *)theEvent
+@@ -3260,7 +3276,11 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
+         [window doOrderOut];
+         [window close];
+     });
+-    [window.queue discardEventsMatchingMask:-1 forWindow:window];
++    /* Keep the release of a key pressed in the window: the press may make the program destroy the
++     * window before the release is processed, as a game does that makes a new window to change
++     * modes. Windows sends the release to whichever window has the focus then. Discarded, it
++     * would leave the key down, and wineserver would repeat it. */
++    [window.queue discardEventsMatchingMask:~event_mask_for_type(KEY_RELEASE) forWindow:window];
+     [window release];
+ }
+ }
