@@ -7124,7 +7124,7 @@ Open:
   which a killed thread held. FEX's `BTCpuProcessTerm` is empty; it should stop the other threads
   where they hold no FEX lock, as `BTCpuThreadTerm` does for one.
 
-## Events, semaphores and mutexes in memory shared with wineserver: msync (experimental, #144, issue #148)
+## Events, semaphores and mutexes in memory shared with wineserver: msync (on by default since 0.4.2, #144, issue #148)
 
 On macOS every wait on, and every signal of, an event, semaphore or mutex is a request to
 wineserver: about 13 µs for a `SetEvent` and `ResetEvent` pair from x86-64 code under FEX on the
@@ -7193,13 +7193,80 @@ over 30 s (100% is one core) and Metal HUD; msync's shared mapping checked in wi
 Subnautica's menu is GPU-bound at 24 to 25 ms a frame either way, and the frame rate did not
 change in these menus; the saving is CPU time, which matters most where a game is CPU-bound.
 
-Known limits, as with ntsync: a thread killed by `TerminateThread` in the middle of a wait can
-leave its wait half done; a timeout given as an absolute time does not follow a change of the
+Known limits, as with ntsync: a timeout given as an absolute time does not follow a change of the
 wall clock; a wake scans all waiters (fine at the thread counts of games). A process killed while
 it holds the lock can leave one object half updated.
 
 Cost: nothing when off. When on, one 37 MB shared mapping per prefix (32 MB of it objects, touched only as they are made),
 and the lock is shared by every thread of every process of the prefix.
+
+**On by default (24 Dec).** The user decided that 0.4.2 ships with msync on. `scripts/play` and
+`scripts/steam-run` set `WINEMSYNC=1` unless `HADRON_MSYNC` is something other than `1`, so
+`HADRON_MSYNC=0` turns it off; `tests/mac/test-play-msync.sh` checks both scripts. Tested on the
+candidate with msync on:
+- the regression programs, 41 runs: `layered-splash-race` passed 16 of 16 in pairs, and
+  `suspend-alloc-race` and `steam-drm-start` in 32 and 64-bit; wineserver mapped the region in
+  every run;
+- `ntdll:sync`, `om` and `thread`, 32 and 64-bit: 0 failures in both modes;
+- the game round in the round-5 ledger.
+
+Not tested: kernel32's tests again, games outside that round, and any Mac other than the M4 mini.
+
+**A killed process's thread took a mutex after it was abandoned (fixed).**
+
+*Symptom.* A new test, `tests/win/msync-abandoned.c`, kills a child that holds a named mutex.
+- Parts 1 and 2, a wait during the kill and one after it, returned `WAIT_ABANDONED` as on Windows.
+- Part 3 runs rounds of a child whose four threads take and release the mutex, and kills it at a
+  random moment. It hung in its first round in 32 and 64-bit: the parent's wait never got the
+  mutex.
+- With the server's sync, part 3 passed: all but a few rounds were abandoned.
+
+*Cause.* wineserver abandons a terminated thread's mutexes at once, but the unix thread runs on
+until the SIGQUIT, or its process's SIGKILL, lands. With msync that thread could take the mutex
+again in shared memory, without a request that the server would refuse. The mutex then stayed
+owned by a dead thread id.
+
+*Proof.* A scratch hook left the SIGQUIT out, so the killed threads ran on for about a second.
+- With msync, part 3 then hung in 6 of 6 runs. No round was abandoned before the hang: the killed
+  threads took the abandoned mutex and cleared its state.
+- With the server's sync it passed, 195 of 200 rounds abandoned.
+
+*Fix, in 0090.*
+- wineserver marks the terminated thread's alert object under the lock before it abandons the
+  thread's mutexes and drops its wait. The alert object is one per thread and already in the
+  region.
+- Every msync wait checks its own thread's mark under the lock before it takes anything or
+  registers. A thread that finds the mark ends itself as the SIGQUIT would (`abort_thread`).
+- A wait that wineserver took back ends the thread the same way, but only if the mark is set.
+- The alert id is fetched when the thread starts, outside any lock, because a terminated thread's
+  server call ends it.
+
+*How it got there.* The first version checked only waits that took a mutex at once, and it still
+hung in 6 of 6 runs with the hook: a killed thread could register a wait and then be handed the
+mutex by the thread that released it. Four independent read-only reviews, one per version, gave
+the rest:
+- the check covers every wait, so a killed thread can't consume an event or a semaphore either;
+- the alert fetch moved out of the wait;
+- the fetch takes no lock;
+- only the server's mark can end a thread.
+
+*Results with the fix, 200 rounds a part.*
+- With the hook, part 3 passed in every run, in 32 and 64-bit.
+- Without the hook, parts 1 to 6 pass with msync on and off, in 32 and 64-bit:
+  - part 4 is `ExitThread` with the mutex held: abandoned, as on Windows;
+  - part 5 runs rounds of `TerminateThread` on four threads of the same process that take a mutex;
+  - part 6 interrupts a live thread's mutex wait with a user APC (`WAIT_IO_COMPLETION`), a timed
+    wait and 20 suspend and resume cycles. The thread then gets the mutex and exits normally,
+    before the fix as after it, and with the server's sync.
+- `ntdll:sync`, `om` and `thread` still pass in both modes.
+- The benchmark is unchanged: 0.63 to 0.66 µs for the cases in the table above, and 0.64 µs for
+  an uncontended mutex wait and release.
+
+*Left as they are.*
+- A killed thread can still signal an event or release a semaphore in that moment. Wine lets it
+  write memory then too.
+- Waiter slots are freed by unix pid when a process is killed, so a live thread of a new process
+  with the same pid would see a spurious timeout, as before. It would not end.
 
 ## Hardware TSO on by default: equal or faster in every game measured (#145)
 

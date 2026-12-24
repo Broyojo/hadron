@@ -1,4 +1,4 @@
-From 82c04f5c26ae8158ae3ed769fc7e233426f8aae4 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 23 Dec 2026 12:37:14 -0500
 Subject: [PATCH] ntdll, server: Keep in-process sync objects in shared memory
@@ -21,7 +21,14 @@ the region, so wait-any and wait-all are atomic; the signaling side
 acquires objects for the waiters it satisfies, oldest wait first, so
 PulseEvent wakes the threads waiting at that moment; mutexes keep their
 owner, recursion count and abandoned state, and wineserver abandons
-them when their thread dies; the alert object of alertable waits is
+them when their thread dies. A terminated thread can still run until
+the signal that ends it arrives, and could take a mutex again after
+that: wineserver marks the thread's alert object under the lock before
+it abandons the thread's mutexes and drops its wait, and every wait
+checks its own thread's mark under the lock before it takes an object
+or sleeps; a thread that finds it ends itself, as a terminated thread's
+requests fail with the server's sync. The alert object's id is fetched
+when the thread starts. The alert object of alertable waits is
 handled as with ntsync. Waiters sleep on a word of their own slot with
 os_sync_wait_on_address( OS_SYNC_WAIT_ON_ADDRESS_SHARED ), which the SDK
 documents for processes that share memory.
@@ -36,29 +43,29 @@ changing can then be left half done.
 
 Off by default.
 ---
- dlls/ntdll/unix/server.c       |   1 +
- dlls/ntdll/unix/sync.c         | 425 ++++++++++++++++++++++++++++
+ dlls/ntdll/unix/server.c       |   3 +
+ dlls/ntdll/unix/sync.c         | 466 ++++++++++++++++++++++++++++++
  dlls/ntdll/unix/thread.c       |   2 +
- dlls/ntdll/unix/unix_private.h |   3 +
+ dlls/ntdll/unix/unix_private.h |   4 +
  dlls/ntdll/unix/virtual.c      |   2 +
  include/Makefile.in            |   1 +
- include/wine/msync.h           | 491 +++++++++++++++++++++++++++++++++
+ include/wine/msync.h           | 506 +++++++++++++++++++++++++++++++++
  include/wine/server_protocol.h |   6 +-
- server/inproc_sync.c           | 331 ++++++++++++++++++++++
- server/object.h                |   2 +
+ server/inproc_sync.c           | 349 +++++++++++++++++++++++
+ server/object.h                |   3 +
  server/process.c               |   1 +
  server/protocol.def            |   2 +
  server/request_handlers.h      |   4 +-
  server/request_trace.h         |   2 +
- server/thread.c                |   1 +
- 15 files changed, 1271 insertions(+), 3 deletions(-)
+ server/thread.c                |   2 +
+ 15 files changed, 1350 insertions(+), 3 deletions(-)
  create mode 100644 include/wine/msync.h
 
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
-index 2f4c04c824..7f0ffd2a24 100644
+index 2f4c04c824..c02d8d5adf 100644
 --- a/dlls/ntdll/unix/server.c
 +++ b/dlls/ntdll/unix/server.c
-@@ -1696,6 +1696,7 @@ void server_init_process( struct thread_data *data )
+@@ -1696,12 +1696,14 @@ void server_init_process( struct thread_data *data )
              {
                  inproc_device_fd = wine_server_receive_fd( &handle );
                  assert( handle == reply->inproc_device );
@@ -66,8 +73,23 @@ index 2f4c04c824..7f0ffd2a24 100644
              }
          }
      }
+     SERVER_END_REQ;
+ 
+     if (ret) server_protocol_error( "init_first_thread failed with status %x\n", ret );
++    init_inproc_thread();
+ 
+     if (!supported_machines_count)
+         fatal_error( "'%s' is a 64-bit installation, it cannot be used with a 32-bit wineserver.\n",
+@@ -1798,6 +1800,7 @@ void server_init_thread( struct thread_data *data )
+         data->suspend = reply->suspend;
+     }
+     SERVER_END_REQ;
++    init_inproc_thread();
+ 
+     if (data->teb)
+     {
 diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
-index 269990c93e..490705717a 100644
+index 269990c93e..7730fccbf7 100644
 --- a/dlls/ntdll/unix/sync.c
 +++ b/dlls/ntdll/unix/sync.c
 @@ -311,6 +311,10 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
@@ -81,7 +103,7 @@ index 269990c93e..490705717a 100644
  static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
  {
      if (ioctl( obj, NTSYNC_IOC_SEM_RELEASE, &count ) < 0)
-@@ -450,8 +454,415 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
+@@ -450,8 +454,438 @@ static NTSTATUS linux_wait_objs( int device, DWORD count, const int *objs, WAIT_
      return errno_to_status( errno );
  }
  
@@ -406,6 +428,15 @@ index 269990c93e..490705717a 100644
 +            }
 +        }
 +
++        /* nothing taken now, or given to this wait later, may go to a thread that wineserver
++         * terminated: its alert object tells (msync_thread_killed()), fetched when the thread
++         * started (init_inproc_thread()) */
++        if (data->alert_fd > 0 && msync_thread_killed( msync_shm, data->alert_fd ))
++        {
++            msync_leave( &sigset );
++            abort_thread( 0 );  /* what the signal on its way would do */
++        }
++
 +        if ((result = msync_wait_check( msync_shm, &local )) >= 0)
 +        {
 +            msync_wait_take( msync_shm, &local, result );
@@ -469,7 +500,9 @@ index 269990c93e..490705717a 100644
 +    {
 +        msync_enter( &sigset );
 +        if (w->tid != tid || w->gen != data->msync_waiter_gen)
-+            ret = STATUS_TIMEOUT;  /* wineserver took the slot back: the thread is being terminated */
++            /* wineserver took the slot back; it ends the thread only if it marked it terminated */
++            ret = data->alert_fd > 0 && msync_thread_killed( msync_shm, data->alert_fd ) ?
++                  STATUS_THREAD_IS_TERMINATING : STATUS_TIMEOUT;
 +        else if (__atomic_load_n( &w->state, __ATOMIC_RELAXED ) == MSYNC_WAITER_WAITING)
 +        {
 +            msync_unregister( msync_shm, w );
@@ -478,10 +511,22 @@ index 269990c93e..490705717a 100644
 +        }
 +        else ret = STATUS_PENDING;  /* satisfied meanwhile */
 +        msync_leave( &sigset );
++        if (ret == STATUS_THREAD_IS_TERMINATING) abort_thread( 0 );
 +        if (ret != STATUS_PENDING) return ret;
 +    }
 +
-+    if (w->tid != tid || w->gen != data->msync_waiter_gen) return STATUS_TIMEOUT;
++    if (w->tid != tid || w->gen != data->msync_waiter_gen)
++    {
++        /* wineserver took the slot back, and abandoned a mutex it had given it: the thread ends
++         * if wineserver marked it terminated, as it does before it takes a thread's slot back */
++        BOOL killed;
++
++        msync_enter( &sigset );
++        killed = data->alert_fd > 0 && msync_thread_killed( msync_shm, data->alert_fd );
++        msync_leave( &sigset );
++        if (killed) abort_thread( 0 );
++        return STATUS_TIMEOUT;
++    }
 +    result = w->result;
 +    local.abandoned = w->abandoned;
 +    __atomic_store_n( &w->state, MSYNC_WAITER_IDLE, __ATOMIC_RELAXED );
@@ -497,7 +542,7 @@ index 269990c93e..490705717a 100644
  static NTSTATUS linux_release_semaphore_obj( int obj, ULONG count, ULONG *prev_count )
  {
      return STATUS_NOT_IMPLEMENTED;
-@@ -631,11 +1042,15 @@ static void release_inproc_sync( struct inproc_sync *sync )
+@@ -631,11 +1065,15 @@ static void release_inproc_sync( struct inproc_sync *sync )
  {
      /* save the fd now; as soon as the refcount hits 0 we cannot
       * access the cache anymore */
@@ -513,7 +558,7 @@ index 269990c93e..490705717a 100644
  }
  
  static struct inproc_sync *get_cached_inproc_sync( HANDLE handle )
-@@ -676,8 +1091,13 @@ static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync
+@@ -676,8 +1114,13 @@ static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync
          {
              obj_handle_t fd_handle;
              sync->refcount = 1;
@@ -527,7 +572,7 @@ index 269990c93e..490705717a 100644
              sync->access = reply->access;
              sync->type = reply->type;
              sync->closed = 0;
-@@ -885,8 +1305,13 @@ static int get_inproc_alert_fd(void)
+@@ -885,8 +1328,13 @@ static int get_inproc_alert_fd(void)
          {
              if (!server_call_unlocked( req ))
              {
@@ -541,6 +586,31 @@ index 269990c93e..490705717a 100644
              }
          }
          SERVER_END_REQ;
+@@ -897,6 +1345,24 @@ static int get_inproc_alert_fd(void)
+     return fd;
+ }
+ 
++/* a new thread, before it runs any code */
++void init_inproc_thread(void)
++{
++#if defined(__APPLE__) && !defined(NTSYNC_IOC_EVENT_READ)
++    /* msync: the alert object tells a wait whether wineserver terminated the thread. Fetched now
++     * and not in a wait, and without fd_cache_mutex (no fd comes with it): a terminated thread's
++     * server call fails and ends the thread, which must not hold a lock then. */
++    struct thread_data *data = get_thread_data();
++
++    if (inproc_device_fd < 0) return;
++    SERVER_START_REQ( get_inproc_alert_fd )
++    {
++        if (!wine_server_call( req ) && reply->obj) data->alert_fd = reply->obj;
++    }
++    SERVER_END_REQ;
++#endif
++}
++
+ static NTSTATUS inproc_wait( DWORD count, const HANDLE *handles, WAIT_TYPE type,
+                              BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
 diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
 index 23e2263ea4..28dcb619e1 100644
 --- a/dlls/ntdll/unix/thread.c
@@ -556,7 +626,7 @@ index 23e2263ea4..28dcb619e1 100644
      close( data->wait_fd[1] );
      close( data->reply_fd );
 diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
-index 9671f128eb..b9483b8779 100644
+index 9671f128eb..8df8e61366 100644
 --- a/dlls/ntdll/unix/unix_private.h
 +++ b/dlls/ntdll/unix/unix_private.h
 @@ -117,6 +117,8 @@ struct thread_data
@@ -568,11 +638,12 @@ index 9671f128eb..b9483b8779 100644
      DWORD        tid;               /* thread id */
      BOOL         allow_writes;      /* ThreadAllowWrites flags */
      BOOL         suspend;           /* suspend on startup */
-@@ -229,6 +231,7 @@ extern USHORT supported_machines[8];
+@@ -229,6 +231,8 @@ extern USHORT supported_machines[8];
  extern BOOL process_exiting;
  extern HANDLE keyed_event;
  extern int inproc_device_fd;
 +extern void init_inproc_device(void);
++extern void init_inproc_thread(void);
  extern timeout_t server_start_time;
  extern sigset_t server_block_set;
  extern pthread_mutex_t fd_cache_mutex;
@@ -603,10 +674,10 @@ index 793a296efb..13ad2bcc91 100644
  	wine/orpc.idl \
 diff --git a/include/wine/msync.h b/include/wine/msync.h
 new file mode 100644
-index 0000000000..38d81e72e8
+index 0000000000..8987de51b7
 --- /dev/null
 +++ b/include/wine/msync.h
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,506 @@
 +/*
 + * In-process synchronization objects in memory shared with wineserver (macOS)
 + *
@@ -711,7 +782,7 @@ index 0000000000..38d81e72e8
 +    unsigned int waiters;   /* registered waits; they keep the slot after the server object is gone */
 +    union
 +    {
-+        struct { unsigned int manual, signaled; } event;
++        struct { unsigned int manual, signaled, killed; } event;  /* killed: see msync_thread_killed() */
 +        struct { unsigned int count, max; } sem;
 +        struct { unsigned int owner, count, ownerdead; } mutex;
 +        unsigned int raw[3];
@@ -775,6 +846,21 @@ index 0000000000..38d81e72e8
 +    if (obj->type == MSYNC_FREE || !obj->alive) return NULL;
 +    if ((obj->gen & MSYNC_GEN_MASK) != id >> MSYNC_INDEX_BITS) return NULL;
 +    return obj;
++}
++
++/* whether wineserver terminated the thread whose alert object is alert_id. The thread may still run
++ * for a moment after that, until the signal that ends it arrives: wineserver marks the alert object
++ * and then abandons the thread's mutexes and drops its wait, under the lock, so a thread that finds
++ * the mark unset under the lock may take an object or wait for one (and be given it by the thread
++ * that signals it), and one that finds it set must do neither. An alert object that is gone
++ * belongs to a thread object that is gone. */
++static inline int msync_thread_killed( struct msync_header *h, unsigned int alert_id )
++{
++    struct msync_object *obj;
++    unsigned int index;
++
++    if (!(obj = msync_lookup( h, alert_id, &index ))) return 1;
++    return obj->type != MSYNC_EVENT || obj->u.event.killed;
 +}
 +
 +static inline void msync_pause(void)
@@ -1129,10 +1215,10 @@ index 8c21538caf..651d2a1386 100644
  
  #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
 diff --git a/server/inproc_sync.c b/server/inproc_sync.c
-index 522d9a4e32..edaf95e928 100644
+index 522d9a4e32..cf3bf6cfa7 100644
 --- a/server/inproc_sync.c
 +++ b/server/inproc_sync.c
-@@ -80,6 +80,15 @@ int get_inproc_sync_fd( struct inproc_sync *sync )
+@@ -80,6 +80,19 @@ int get_inproc_sync_fd( struct inproc_sync *sync )
      return sync->fd;
  }
  
@@ -1145,10 +1231,14 @@ index 522d9a4e32..edaf95e928 100644
 +{
 +}
 +
++void inproc_thread_killed( struct inproc_sync *alert )
++{
++}
++
  struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
  {
      struct ntsync_event_args args = {.signaled = signaled, .manual = manual};
-@@ -223,6 +232,317 @@ static int get_obj_inproc_sync( struct object *obj, int *type )
+@@ -223,6 +236,327 @@ static int get_obj_inproc_sync( struct object *obj, int *type )
      return fd;
  }
  
@@ -1377,6 +1467,16 @@ index 522d9a4e32..edaf95e928 100644
 +    free( closed );
 +}
 +
++/* the thread is terminated, but may run for a moment more: from now on it must not take an object
++ * or wait for one (msync_thread_killed()). Called before its mutexes are abandoned. */
++void inproc_thread_killed( struct inproc_sync *alert )
++{
++    if (!msync_shm || !alert || !alert->index) return;
++    msync_lock( msync_shm, getpid() );
++    msync_object( msync_shm, alert->index )->u.event.killed = 1;
++    msync_unlock( msync_shm );
++}
++
 +static void abandon_msync_mutex( unsigned int index, thread_id_t tid, struct msync_wake_list *wake )
 +{
 +    struct msync_object *obj = msync_object( msync_shm, index );
@@ -1466,7 +1566,7 @@ index 522d9a4e32..edaf95e928 100644
  #else /* NTSYNC_IOC_EVENT_READ */
  
  int get_inproc_device_fd(void)
-@@ -235,6 +555,15 @@ int get_inproc_sync_fd( struct inproc_sync *sync )
+@@ -235,6 +569,19 @@ int get_inproc_sync_fd( struct inproc_sync *sync )
      return -1;
  }
  
@@ -1479,10 +1579,14 @@ index 522d9a4e32..edaf95e928 100644
 +{
 +}
 +
++void inproc_thread_killed( struct inproc_sync *alert )
++{
++}
++
  struct inproc_sync *create_inproc_internal_sync( int manual, int signaled )
  {
      return NULL;
-@@ -274,6 +603,7 @@ static int get_obj_inproc_sync( struct object *obj, int *type )
+@@ -274,6 +621,7 @@ static int get_obj_inproc_sync( struct object *obj, int *type )
  
  #endif /* NTSYNC_IOC_EVENT_READ */
  
@@ -1490,21 +1594,22 @@ index 522d9a4e32..edaf95e928 100644
  DECL_HANDLER(get_inproc_sync_fd)
  {
      struct object *obj;
-@@ -288,3 +618,4 @@ DECL_HANDLER(get_inproc_sync_fd)
+@@ -288,3 +636,4 @@ DECL_HANDLER(get_inproc_sync_fd)
  
      release_object( obj );
  }
 +#endif
 diff --git a/server/object.h b/server/object.h
-index 3c19d1500c..efd83a037d 100644
+index 3c19d1500c..5dbce4be66 100644
 --- a/server/object.h
 +++ b/server/object.h
-@@ -263,6 +263,8 @@ extern void abandon_d3dkmt_mutexes( struct thread *thread );
+@@ -263,6 +263,9 @@ extern void abandon_d3dkmt_mutexes( struct thread *thread );
  struct inproc_sync;
  extern int get_inproc_device_fd(void);
  extern int get_inproc_sync_fd( struct inproc_sync *sync );
 +extern unsigned int get_inproc_sync_obj( struct inproc_sync *sync );
 +extern void inproc_process_killed( unsigned int unix_pid );
++extern void inproc_thread_killed( struct inproc_sync *alert );
  extern struct inproc_sync *create_inproc_internal_sync( int manual, int signaled );
  extern struct inproc_sync *create_inproc_event_sync( int manual, int signaled );
  extern struct inproc_sync *create_inproc_semaphore_sync( unsigned int initial, unsigned int max );
@@ -1578,10 +1683,18 @@ index 399bdb6435..87734335ee 100644
  
  static void dump_d3dkmt_object_create_request( const struct d3dkmt_object_create_request *req )
 diff --git a/server/thread.c b/server/thread.c
-index 986cf5d2bc..c11dec0216 100644
+index 986cf5d2bc..9c3a6da0f6 100644
 --- a/server/thread.c
 +++ b/server/thread.c
-@@ -2395,6 +2395,7 @@ DECL_HANDLER(get_inproc_alert_fd)
+@@ -1598,6 +1598,7 @@ void kill_thread( struct thread *thread, int violent_death )
+         violent_death = 0;
+     }
+     kill_console_processes( thread, 0 );
++    inproc_thread_killed( thread->alert_sync );
+     abandon_mutexes( thread );
+     signal_sync( thread->sync );
+     if (violent_death) send_thread_signal( thread, SIGQUIT );
+@@ -2395,6 +2396,7 @@ DECL_HANDLER(get_inproc_alert_fd)
  {
      int fd;
  
@@ -1589,3 +1702,6 @@ index 986cf5d2bc..c11dec0216 100644
      if ((fd = get_inproc_sync_fd( current->alert_sync )) < 0) set_error( STATUS_INVALID_PARAMETER );
      else
      {
+-- 
+2.54.0 (Apple Git-157)
+
