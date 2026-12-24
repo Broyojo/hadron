@@ -1,4 +1,4 @@
-From d9cd7bbfb9df9847a2c3c8c696391c6acb6179c5 Mon Sep 17 00:00:00 2001
+From 82c04f5c26ae8158ae3ed769fc7e233426f8aae4 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 23 Dec 2026 12:37:14 -0500
 Subject: [PATCH] ntdll, server: Keep in-process sync objects in shared memory
@@ -41,6 +41,7 @@ Off by default.
  dlls/ntdll/unix/thread.c       |   2 +
  dlls/ntdll/unix/unix_private.h |   3 +
  dlls/ntdll/unix/virtual.c      |   2 +
+ include/Makefile.in            |   1 +
  include/wine/msync.h           | 491 +++++++++++++++++++++++++++++++++
  include/wine/server_protocol.h |   6 +-
  server/inproc_sync.c           | 331 ++++++++++++++++++++++
@@ -50,7 +51,7 @@ Off by default.
  server/request_handlers.h      |   4 +-
  server/request_trace.h         |   2 +
  server/thread.c                |   1 +
- 14 files changed, 1270 insertions(+), 3 deletions(-)
+ 15 files changed, 1271 insertions(+), 3 deletions(-)
  create mode 100644 include/wine/msync.h
 
 diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
@@ -576,10 +577,10 @@ index 9671f128eb..b9483b8779 100644
  extern sigset_t server_block_set;
  extern pthread_mutex_t fd_cache_mutex;
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index 25992549a4..384f5a1483 100644
+index 66266bb7c3..6806bce33e 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -4314,6 +4314,8 @@ static struct thread_data *init_thread_data( void *ptr )
+@@ -4349,6 +4349,8 @@ static struct thread_data *init_thread_data( void *ptr )
      data->wait_fd[0] = -1;
      data->wait_fd[1] = -1;
      data->alert_fd   = -1;
@@ -588,6 +589,18 @@ index 25992549a4..384f5a1483 100644
  #ifdef VALGRIND_STACK_REGISTER
      VALGRIND_STACK_REGISTER( (char *)data + signal_stack_mask + 1, (char *)data + kernel_stack_size );
  #endif
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 793a296efb..13ad2bcc91 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1138,6 +1138,7 @@ SOURCES = \
+ 	wine/mmsystem16.h \
+ 	wine/mscvpdb.h \
+ 	wine/mssign.h \
++	wine/msync.h \
+ 	wine/nsi.h \
+ 	wine/opengl_driver.h \
+ 	wine/orpc.idl \
 diff --git a/include/wine/msync.h b/include/wine/msync.h
 new file mode 100644
 index 0000000000..38d81e72e8
@@ -1576,6 +1589,3 @@ index 986cf5d2bc..c11dec0216 100644
      if ((fd = get_inproc_sync_fd( current->alert_sync )) < 0) set_error( STATUS_INVALID_PARAMETER );
      else
      {
--- 
-2.54.0 (Apple Git-157)
-
