@@ -6999,3 +6999,66 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
+
+## Doki Doki Literature Club flipped between windowed and fullscreen without end: a key's release was lost with its window (fixed, #147)
+
+Pressing F in Doki Doki Literature Club (698780, Ren'Py 6.99 on SDL 2, OpenGL on Zink) on the 0.4.2
+release candidate (114bc65, Mac mini M4, macOS 27.2.1, 2026-12-23) seemed not to switch to
+fullscreen, and each try added about 1.7 GB of footprint (0.96, 2.2, 3.9, 5.3 GB). Ren'Py's own
+`log.txt` showed what happened: 255 OpenGL starts in 26 s, alternating `Fullscreen mode.` and
+`Windowed mode.`, 10 to 20 a second. Each switch is a new window and context: Ren'Py's
+`set_mode` calls `pygame.display.quit()` and `init()`. The game was switching, all the time.
+
+The cause is in winemac. A key's press reaches Wine, Ren'Py answers it by destroying the window, and
+the key's release is lost in one of two places:
+
+- `macdrv_destroy_cocoa_window` discards every event queued for the window, a `KEY_RELEASE` that
+  arrived while the thread was busy remaking its display among them;
+- a `keyUp` AppKit delivers after the window has closed has no window, or no `WineWindow`, and
+  `-[WineApplicationController handleEvent:]` posted a release only through a `WineWindow`.
+
+The key then stays down for wineserver (`GetAsyncKeyState('F')` reads `0x8000` from then on), and
+its repeats each look like a new press to SDL, which forgets its keyboard state when its window
+goes away (`SDL_SetKeyboardFocus(NULL)`); Ren'Py's keymap ignores only SDL's own repeats. With +key
+the session showed one `key press` for F, no `key release`, and the switching went on until the
+game was stopped (5.4 GB after 40 s).
+
+`tests/win/gl-mode-toggle.c` switches an OpenGL window the same way: in `key` mode, a captioned
+800x600 window or a borderless popup the size of the screen, new window and context on each press
+of F, with every key message and the key's async state logged. One press must give one switch and
+one key-up. Pressed once through macagent (key down, 30 ms, key up):
+
+| build | key-ups after presses | F after the presses | DDLC after one F |
+|---|---|---|---|
+| 0.4.1 (622a5fb) | 0 of 1 (the next press read as a repeat) | down | 101 switches in 10 s, 2.7 GB |
+| d9d7b6a | not run | | 97 switches in 10 s, 2.4 GB |
+| 114bc65 (RC) | 0 of 1 | down | 236 switches in 15 s, 5.4 GB |
+| 114bc65 + Wine 0092 | 6 of 6 | up | 6 presses, 6 switches, ends windowed, 1.1 GB |
+
+So it is not a regression: 0.4.1 and d9d7b6a do the same, and earlier sessions had just never
+pressed F. A first version of the fix, which sent a window-less release through the frontmost Wine
+window, still lost it when the press went from the fullscreen popup back to a window (no Wine window
+was on screen yet); the one committed doesn't need a window.
+
+The fix (Wine 0092) keeps a queued `KEY_RELEASE` when the window is destroyed, and notes the event
+queue of the thread that had the last key press: a release that comes with no `WineWindow` is posted
+there with no window, and win32u sends it to the focus window, as Windows sends a release to
+whichever window has the focus. A release for a destroyed window carries its old hwnd, which
+wineserver ignores for keyboard input (it uses the focus). The noted queue is retained; if its
+thread has exited, a release posted there is never read, which costs one small event. With the fix,
+Ren'Py's switch shows the 1920x1080 fullscreen at 60 fps and comes back to its 1280x720 window.
+
+Two things seen on the way, both older than this and left open:
+
+- **Each switch leaks.** `gl-mode-toggle auto 40` (40 switches in 20 s, no key involved) grew from
+  about 630 MB to 1,050 MB through 114bc65 + 0092 and from 600 MB to 1,120 MB through 0.4.1: roughly
+  10 to 15 MB per window and context made and destroyed, and DDLC grew about 45 MB per switch. With
+  the fix that is per press instead of 15 times a second. Where it leaks (Wine's drawables, winemac's
+  client views, or Zink's per-layer display targets) is not yet measured.
+- **Two `CreateSwapchainKHR failed with VK_ERROR_FORMAT_NOT_SUPPORTED` per OpenGL start** on the
+  game's window, followed by a drawable that works (the same two lines in every DDLC session since
+  12-13). Kopper creates the swapchain in the format of the EGL config without checking the
+  surface's formats, and Mesa 0030 gives every pbuffer visual the window bit, R16G16B16A16_UNORM and
+  B5G6R5 among them, which the Metal WSI can't present (it takes BGRA8, RGBA16F and the two 10-bit
+  formats). That is a likely reason, not yet read from the driver: which format DDLC's two failing
+  drawables ask for is still to be checked (WINEDEBUG=+wgl lists the pixel formats).
