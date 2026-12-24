@@ -7049,3 +7049,69 @@ Subnautica), Teardown 57 and 27 MB. Every existing prefix starts the TSO cache e
 first start after the update translates its code again. Terraria's occasional stall at start
 (about one launch in three, after `Microsoft.Xna.Framework.Xact.dll` loads) happened in both modes
 and is not TSO's.
+
+## Half-Life windowed at the screen's size was black: winemac's menu bar hiding looped (fixed, #148)
+
+Half-Life (70, GoldSrc on SDL 2, OpenGL on Zink) windowed at 1920x1080 on the mini's 1920x1080
+screen showed a black window, started windowed (`-windowed -w 1920 -h 1080`) or switched from
+fullscreen in Options > Video; fullscreen and windowed 1280x720 were fine. 114bc65 (the 0.4.2
+candidate) showed it, so it is older than 0.4.2's changes.
+
+It is not OpenGL. With `WINEDEBUG=+wgl` the game set up its drawable and swapped twice (at 640x480,
+then 1920x1080), and then never again; `sample` of the game showed its Cocoa main thread busy in
+`-[NSApplication _setPresentationOptions:]`, called from a window-frame notification inside AppKit's
+`-[NSWindow _displayChangedSoAdjustWindows:]`, inside another `_setPresentationOptions` (winemac's
+`-[WineApplicationController updateMenuBarHiding]`, through `adjustWindowLevels` from
+`-[WineWindow updateFullscreen]`). With `+macdrv,+event` the game's thread handled 3,401
+`REASSERT_WINDOW_POSITION` events in about 20 s, for its window and its IME window, and nothing
+else. It is the shape of the loop #116 fixed, by another way in.
+
+SDL makes a 640x480 captioned window with its client area at (0,0); Cocoa moves it below the menu
+bar, and its title bar in the menu bar's strip hides the menu bar (Wine 0061, #86). SDL then sizes
+it so that its client area covers the screen, with the caption above it. That window is
+fullscreen by its Cocoa frame, and `updateMenuBarHiding` leaves fullscreen windows out, so the menu
+bar comes back; Cocoa re-places the window for the new layout, where it is no longer fullscreen,
+and now it counts as reaching into the menu bar (on its Wine frame), which hides the menu bar; Wine
+puts the window back, and so on. The function decided on where Wine put a window (`wineFrame`,
+because of #116) except for this one test, on the Cocoa frame.
+
+Wine 0093 leaves out a window whose Wine frame has a client area covering a screen
+(`wineFrameCoversScreen`), so the decision no longer follows Cocoa's moves. A window that covers the
+screen stays fullscreen as before (above the menu bar while the app is active).
+
+`tests/win/gl-window-sizes.c` draws green and a red triangle in a window of a given size and
+style; `grow 0 0 20 -4 -30` does what SDL does. The loop shows as `REASSERT_WINDOW_POSITION` with
+`WINEDEBUG=+event` (the test keeps drawing through it; Half-Life starves). On the mini, scratch
+runtime of 114bc65 with and without 0093's `winemac.so`, started in the desktop session:
+
+| Case | 114bc65 | + 0093 |
+|---|---|---|
+| `grow 0 0 20 -4 -30` | 3,439 reasserts in 20 s | 5 |
+| Half-Life `-windowed -w 1920 -h 1080` | black, 3,401 reasserts, 2 frames | main menu drawn, 4 reasserts |
+| Half-Life `-windowed -w 1280 -h 720` | menu | menu |
+| Half-Life `-full -w 1920 -h 1080` | menu | menu |
+| `caption 1280 720`, `popup 0 0`, `caption 0 0` | drawn | drawn (caption 0 0: 0 reasserts before, too) |
+
+A captioned window created at the screen's size without the 640x480 step (`caption 0 0`) did not
+loop on 114bc65 either, so the order matters: the menu bar has to be hidden first.
+
+Seen on the way, left as they were:
+
+- **The two `CreateSwapchainKHR failed with VK_ERROR_FORMAT_NOT_SUPPORTED` at each OpenGL start**
+  come from the two windows SDL makes while it probes WGL, which take pixel format 128: 5/6/5 with
+  a 16-bit depth buffer (`ChoosePixelFormat` for SDL's defaults), double-buffered, flagged
+  `PFD_DRAW_TO_WINDOW`. Kopper makes the swapchain in the config's format without checking the
+  surface's, and the Metal WSI takes only BGRA8, RGBA16F and the 10-bit formats. The game window
+  takes format 110 (8/8/8/8, depth 24) and works. Two layers give the window bit to every format:
+  Mesa 0030 (all of the surfaceless platform's visuals) and win32u's `describe_egl_config`, which
+  adds `EGL_WINDOW_BIT` to every config on `EGL_PLATFORM_SURFACELESS_MESA`, where upstream draws a
+  window through a framebuffer object. Windows lists no 16-bit window format (#93, NVIDIA and
+  software); 16/16/16/16 UNORM was not checked there. Dropping the window bit for formats the
+  surface can't present needs both layers and changes which format `ChoosePixelFormat` returns for
+  every OpenGL program, so it is left for after 0.4.2. It is not why the window was black.
+- A first version of the test, whose window `CreateWindow` kept to 1920x1048 below the menu bar,
+  went see-through partway through in three of its first four runs on 114bc65 (after about 7, 10
+  and 16 s; screenshots, the desktop behind), once with presenting stopped, twice with the program
+  still drawing 60 frames a second; there were 2 reasserts, no loop. It was not seen in the two
+  runs after that (114bc65 and + 0093), nor with the window at the screen's size. Not understood,
+  not shown to be the menu bar's, and a race until shown otherwise.
