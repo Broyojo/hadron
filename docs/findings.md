@@ -7015,7 +7015,10 @@ without a map exits cleanly. The engine unloads its own DLLs on the main thread 
 executes address 0: `Unhandled page fault on execute access to 0000000000000000`. Whose pointer
 it is is open: winedbg could not attach to the x86-64 process (error 998), so there is no
 backtrace, and the same quit has not been tried on Windows. Nothing is lost by it; the game has
-saved its settings by then.
+saved its settings by then. Half-Life Deathmatch: Source (360, `hl1mp_win64.exe`) does the same on the
+newer candidate (`114bc65`): the same DLLs unloaded in the same order, then address 0, then the
+same dialog. Both are Valve's 64-bit Source multiplayer builds, so it is their shared engine's
+shutdown, or Wine under it, not one game's.
 
 **Why the dialog.** winedbg shows it unless `HKCU\Software\Wine\WineDbg\ShowCrashDialog` is 0.
 Proton's `loader/wine.inf.in` sets that value in its `[Debugger]` section, and NotProton's run
