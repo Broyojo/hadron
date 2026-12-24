@@ -7507,7 +7507,7 @@ never-taken fall-through is the first reserved page. On Windows the call returns
 | 0.4.2 RC (`069d535`), 32-bit | hangs | crashes (exit 5) | returns |
 | with FEX 0015, 32-bit | returns | returns | returns |
 | 0.4.2 RC (`069d535`), 64-bit (ARM64EC) | hangs | crashes (exit 5) | returns |
-| with FEX 0015, 64-bit (ARM64EC) | returns | returns | not run |
+| with FEX 0015, 64-bit (ARM64EC) | returns | returns | returns |
 
 FEX 0015 is upstream FEX's ba800514b2 ("wow64/arm64ec: Stop tracking reserve only allocations",
 2026-11-17), picked back: a notification for a reservation without `MEM_COMMIT` no longer adds
