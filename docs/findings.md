@@ -7191,6 +7191,9 @@ stay native, then, and KosmicKrisp still unrolls each fan draw with a compute pa
 render pass; a game that draws many fans pays for that until KosmicKrisp unrolls fans without
 compute work (the indices of a fan drawn without an index buffer are known on the CPU).
 
+The OpenGL suites on the mini with it match the release candidate's: OpenGL 4.6 15,303 pass and
+the 2 known failures, 4.2 (compatibility) 10,954, ES 3.1 35,078, ES 3 42,494 with its 5 warnings.
+
 Cost: the conversion of quads runs on the CPU, in the front end, as on every driver without them.
 Lines with stipple or smoothing, edge flags and wide points still take Zink's geometry shader on
 KosmicKrisp, with the same cost per draw.
