@@ -14,7 +14,7 @@ Root causes found while bringing up Hadron, and what fixed them. Most affect eve
 | 8 | New prefixes can't run 32-bit programs | wineboot's 32-bit step runs before FEX is registered | Install FEX as `xtajit.dll`/`xtajit64.dll`, Wine's default emulator names |
 | 9 | Portal stutters, then crashes out of memory | Wine's WoW64 OpenGL shadow-copies every mapped buffer into 32-bit memory (profiled: ~50% of wined3d's render thread in `memmove`) | D3D9 via mtld3d (Metal) |
 | 10 | Portal freezes on mtld3d | mtld3d's crash reporter calls `dladdr()` on every SIGSEGV; under FEX faults are routine | `MTLD3D_NO_CRASH_HANDLER=1` |
-| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in only; limit it to emulated code later (a toggle costs ~0.27us) |
+| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in at first; the slowness was software-ordered cache blocks (#128), and with a cache per mode TSO is on by default (#145) |
 | 12 | Steam bridge hangs ("Timed out waiting for game mapping") | Mac Steam only serves games it launched | Needs Steam Play integration |
 | 13 | Portal black screen on mtld3d without `-novid`, later a crash | (a) A GDI paint of the game window before the intro hides the client view that mtld3d/DXMT present into, for good; (b) with the Steam bridge off, every retry of `SteamAPI_Init` loads and unloads Windows `steamclient.dll`, leaking a 32 MB reservation, and Source retries every frame during the intro | Keep external Metal views visible (Wine 0012); `scripts/play` disables Windows `steamclient.dll` when the bridge is off |
 | 14 | Portal lag spike every few seconds | W^X flips on FEX's JIT code (two faults and two `mprotect`s per write/run alternation on a 16K page), triggered in bulk whenever FEX loads or links lots of code | MAP_JIT code buffers that FEX toggles itself (Wine 0011, FEX 0005) |
@@ -6999,3 +6999,53 @@ Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate
   the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
   running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
   a `.bind` section) to its warning screen. None logged a request.
+
+## Hardware TSO on by default: equal or faster in every game measured (#145)
+
+Findings #11 made hardware TSO (`HADRON_HARDWARE_TSO=1`, Apple silicon's x86 memory ordering for a
+thread) opt-in after Portal became "unplayably slow" with it, and #128 found that those runs most
+likely loaded code FEX's disk cache had built for software ordering. With a cache for each mode
+(#128), the question was measured again: every game below was run in both modes through Steam on
+the 0.4.2 candidate (`0.4.1-dev.d9d7b6a-1c0f36a9`), Mac mini M4, macOS 27.2.1, 1920x1080, with the
+GPU tripwire on. Each mode had a warm cache of its own (a first start filled it, a second
+measured), the scene was the same in both, CPU is `top`'s average over 15 to 20 s for the game's
+process, and memory is the watchdog's peak footprint.
+
+| Game | Scene | fps, software / TSO | CPU, software / TSO | Peak |
+|---|---|---|---|---|
+| Portal (D3D9, 32-bit) | menu and first room | 60 / 60 | 29% / 15% | 1.6 GB |
+| Half-Life (OpenGL on Zink, 32-bit) | tram ride | 55-60 / 55-60 | 34-35% / 33% | 2.0-2.4 GB |
+| Terraria (XNA on D3D9, 32-bit) | menu | 60 / 60 | 32% / 32% | 4.9 GB |
+| Among Us (D3D11) | freeplay, the Skeld | 60 / 60 | 43-47% / 38% | 1.8-2.0 GB |
+| Geometry Dash (OpenGL on Zink) | Stereo Madness | 60 / 60 | 103% / 103% | 1.5 GB |
+| Kerbal Space Program (D3D11) | menu; Mun Orbit scenario | 60 / 60 | 66% / 65%; 121% / 115% | 5.0 GB |
+| Subnautica (D3D11) | menu | 56 / 56 | 62% / 63% | 2.0 GB |
+| SpaceEngine (OpenGL on Zink) | menu; Saturn | 60 / 60; 27 / 27 | 29% / 26%; 51% / 51% | 7.6 / 7.4 GB |
+| Teardown (D3D12, vkd3d-proton) | menu; Lee Chemicals sandbox spawn | 34 / 34; 40 / 40 | 37% / 38%; 51% / 48% | 4.9 / 4.7 GB |
+
+No game was slower with TSO and none drew or behaved differently. Where the game is GPU-bound
+(Subnautica, SpaceEngine at Saturn, Teardown) or spins a core by design (Geometry Dash) the two are
+the same; where the CPU limits, TSO saves CPU (Portal halves it). The native-code cost #11
+suspected does not show in the games heaviest in native graphics code (SpaceEngine and Half-Life
+through Zink, Teardown through vkd3d-proton, all on KosmicKrisp). Pathologic and White Knuckle were not
+measured.
+
+Correctness: `tests/win/mp-litmus.c`, x86-64 and i386 builds, one fresh prefix, alternating the
+modes three times: 0 reorderings in all 12 runs (60 to 126 M reads each), each mode in its own
+cache folder. The same with the new default (variable unset) against `HADRON_HARDWARE_TSO=0`: 0 in
+12 runs, and the i386 build ran about twice as fast with TSO (0.27-0.32 s against 0.56 s).
+
+Coverage: the Wine side (patch 0006) sets the mode in ntdll's unix side at process and thread
+start, which 64-bit and WoW64 (32-bit) processes share, and FEX's TSO handler (FEX 0004) keeps FEX
+from emitting ordering once the Mach call succeeds; both act only when the variable is exactly `1`.
+So `scripts/play` now sets `HADRON_HARDWARE_TSO=1` unless the user set it, and passes it on as
+before; `HADRON_HARDWARE_TSO=0` (or any value other than `1`) is the opt-out and keeps FEX's own
+`DiskCache`. `tests/mac/test-play-hardware-tso.sh` checks the default, the opt-out, the return to
+the default and a user's own `FEX_DISKCACHEPATH`.
+
+Costs: a prefix run in both modes keeps two caches, each up to FEX's 4 GiB per file. Terraria
+fills that in each mode, 8 GB in all; most games stay near 100 MB per mode (Among Us, KSP,
+Subnautica), Teardown 57 and 27 MB. Every existing prefix starts the TSO cache empty, so each game's
+first start after the update translates its code again. Terraria's occasional stall at start
+(about one launch in three, after `Microsoft.Xna.Framework.Xact.dll` loads) happened in both modes
+and is not TSO's.
