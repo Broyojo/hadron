@@ -7124,6 +7124,83 @@ Open:
   which a killed thread held. FEX's `BTCpuProcessTerm` is empty; it should stop the other threads
   where they hold no FEX lock, as `BTCpuThreadTerm` does for one.
 
+## Events, semaphores and mutexes in memory shared with wineserver: msync (experimental, #144, issue #148)
+
+On macOS every wait on, and every signal of, an event, semaphore or mutex is a request to
+wineserver: about 13 µs for a `SetEvent` and `ResetEvent` pair from x86-64 code under FEX on the
+M4, 18 µs for one thread waking another and being woken back. Proton on Linux keeps these objects
+in the kernel (ntsync), where Wine 11 has a framework for it: `dlls/ntdll/unix/sync.c` keeps a
+cache of in-process objects per handle and calls `linux_*_obj` functions for them, and
+`server/inproc_sync.c` creates them for the server's objects and signals them. macOS has no ntsync.
+
+Wine patch 0090 puts ntsync's object model in memory that wineserver shares with every process of
+the prefix (`WINEMSYNC=1`, `HADRON_MSYNC=1` in `scripts/play` and from Steam). It replaces the
+framework's ntsync calls, so what is shared with upstream stays as it is:
+
+- One POSIX shared-memory region per wineserver (`include/wine/msync.h`): 2^20 objects (type,
+  generation, state) and 16,384 waiter slots, one per thread that waits. Objects are named by
+  index and generation; the server sends that number where ntsync sends a file descriptor.
+- One lock over all of it, taken with signals blocked. Its word holds the holder's pid; a waiter
+  that finds it held for 100 ms checks that process (`proc_pidinfo`) and takes the lock over from
+  a dead or zombie one, so a process killed inside the lock does not hang the prefix.
+- A signal does the waits it satisfies at once, oldest first (each waiter has a sequence number),
+  the way ntsync does: the waiter wakes with its objects already acquired and its result set.
+  Waiters sleep in `os_sync_wait_on_address` (macOS 14.4) with the `SHARED` flag; the wake is
+  sent before the signaller unblocks its signals.
+- Mutexes keep their owner's thread id; when a thread ends, wineserver abandons the mutexes it
+  owns and frees its waiter slot (`abandon_inproc_mutexes`), and frees the slots of a killed
+  process. A mutex whose last handle is closed while a thread waits on it is kept until then, so
+  that the waiter still sees it abandoned (kernel32's `sync.c` tests this).
+- Alerts (APCs) use the thread's alert event as on Linux: a wait that ends on it goes to the
+  server for the APCs.
+- Objects are reused in FIFO order, so a stale number of a freed object is not soon valid again.
+
+Wine's conformance tests in a scratch prefix, the patched runtime with `WINEMSYNC` 0 and 1, three
+runs each of the latter: `ntdll:sync` (433 tests, 0 failures), `ntdll:om` (7,745 in 64-bit and
+5,055 in 32-bit, 0 failures), `ntdll:thread`, and kernel32's `sync`, `thread` and `process` in
+64 and 32-bit with the same failures in both modes. Those are the cross-process tests that fail
+in this prefix with the server too (`test_apc_deadlock`, `CreateRemoteThread` with error 998), not
+this patch's.
+Again on a clean configure and build of the queue through 0090 (the first version left the new
+header out of `include/Makefile.in`): `ntdll:sync` and `ntdll:om` in 64 and 32-bit pass in both
+modes, and kernel32's `sync` fails only in `test_apc_deadlock`'s lines, in both.
+
+A benchmark (x86-64 under FEX, µs per operation, the server's path against msync):
+
+| Operation | Server | msync |
+|---|---|---|
+| `SetEvent` + `ResetEvent` | 13.07 | 0.65 |
+| `ReleaseSemaphore` + `WaitForSingleObject(0)` | 14.24 | 0.65 |
+| `WaitForMultipleObjects`, any of 64 | 8.68 | 0.63 |
+| Ping-pong between two threads, one round | 17.98 | 7.14 |
+| A frame of 8 jobs handed to worker threads | 90.80 | 24.19 |
+
+A stress test of four processes with six threads each, sharing a mutex, a semaphore and events
+for 60 s, one process killed while it held the mutex: 19.0 million operations against 4.2 million
+through the server, no thread ever saw the mutex held by another, the kill seen as one abandoned
+mutex. With five processes and four of them killed with SIGKILL during 90 s: five abandonments,
+no hang. The lock takeover from a dead holder has not been seen to happen in a test.
+
+Games on the mini, started the way Steam starts them, in the same menu scene each way, CPU time
+over 30 s (100% is one core) and Metal HUD; msync's shared mapping checked in wineserver:
+
+| Game (scene) | Game process, off / on | wineserver, off / on |
+|---|---|---|
+| Kerbal Space Program (main menu) | 90% / 72% | 16% / 1% |
+| Subnautica (main menu) | 84% / 68% | 8% / 1% |
+| Among Us (main menu) | 59% / 57% | 3% / 2% |
+
+Subnautica's menu is GPU-bound at 24 to 25 ms a frame either way, and the frame rate did not
+change in these menus; the saving is CPU time, which matters most where a game is CPU-bound.
+
+Known limits, as with ntsync: a thread killed by `TerminateThread` in the middle of a wait can
+leave its wait half done; a timeout given as an absolute time does not follow a change of the
+wall clock; a wake scans all waiters (fine at the thread counts of games). A process killed while
+it holds the lock can leave one object half updated.
+
+Cost: nothing when off. When on, one 37 MB shared mapping per prefix (32 MB of it objects, touched only as they are made),
+and the lock is shared by every thread of every process of the prefix.
+
 ## Hardware TSO on by default: equal or faster in every game measured (#145)
 
 Findings #11 made hardware TSO (`HADRON_HARDWARE_TSO=1`, Apple silicon's x86 memory ordering for a

@@ -29,6 +29,9 @@
 # D3D12 runs through vkd3d-proton on KosmicKrisp (docs/findings.md #22); HADRON_D3D12=wine uses
 # Wine's own d3d12 instead, for comparisons.
 # OpenGL runs on Zink, Mesa's OpenGL on Vulkan, on KosmicKrisp.
+# HADRON_MSYNC=1 keeps events, semaphores and mutexes in memory shared with wineserver, so waits
+# and signals do not go through it (WINEMSYNC=1, docs/findings.md #144). wineserver reads it when
+# it starts: it applies to a prefix whose Wine processes all start with it.
 # HADRON_GPU_TRIPWIRE=1, for test runs: the game does not start while scripts/gpu-tripwire has
 # tripped or after a GPU restart in the last 10 minutes, and the first GPU restart stops it.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -402,6 +405,7 @@ exec env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:
     FEX_DISKCACHEMAXFILESIZE="${FEX_DISKCACHEMAXFILESIZE:-4294967296}" \
     FEX_X87REDUCEDPRECISION="${FEX_X87REDUCEDPRECISION:-1}" \
     WINE_LARGE_ADDRESS_AWARE="${HADRON_LARGE_ADDRESS_AWARE:-1}" \
+    ${HADRON_MSYNC:+WINEMSYNC=$HADRON_MSYNC} \
     MTLD3D_NO_CRASH_HANDLER=1 \
     MTLD3D_CONFIG="$mtld3d_config" \
     ${dxmt_config:+DXMT_CONFIG=$dxmt_config} \
