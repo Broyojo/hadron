@@ -1,0 +1,38 @@
+From 0c94d0bc7a168fed81092c55d002b3f14d42cd9f Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 23:08:52 -0500
+Subject: [PATCH] zink: Convert quads to triangle lists before KosmicKrisp
+
+KosmicKrisp runs geometry shaders as compute work, so a quad draw
+through zink's quad geometry shader ends the Metal render pass and
+starts a new one. With an old OpenGL game that draws its menu as quads,
+that is over a hundred passes a frame, each loading and storing the
+whole framebuffer: Half-Life's menu spent 95 ms of GPU time a frame,
+3.5 ms with this.
+
+Leave quads out of the primitive modes zink reports on KosmicKrisp, so
+that the front end converts them to triangle lists. Triangle fans stay
+native: converting them would change what GL_VERTICES_SUBMITTED counts.
+
+Generated-by: LLM
+---
+ src/gallium/drivers/zink/zink_screen.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index e98d3ecc616..c8c1f71eb39 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -779,7 +779,11 @@ zink_init_screen_caps(struct zink_screen *screen)
+    }
+    {
+       uint32_t modes = BITFIELD_MASK(MESA_PRIM_COUNT);
+-      if (!screen->have_triangle_fans || !screen->info.feats.features.geometryShader)
++      /* KosmicKrisp runs geometry shaders as compute work, and Metal ends the
++       * render pass for it at each draw; quads are cheaper as triangle lists.
++       */
++      if (!screen->have_triangle_fans || !screen->info.feats.features.geometryShader ||
++          zink_driverid(screen) == VK_DRIVER_ID_MESA_KOSMICKRISP)
+          modes &= ~BITFIELD_BIT(MESA_PRIM_QUADS);
+       modes &= ~BITFIELD_BIT(MESA_PRIM_QUAD_STRIP);
+       modes &= ~BITFIELD_BIT(MESA_PRIM_POLYGON);

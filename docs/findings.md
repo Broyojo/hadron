@@ -7178,14 +7178,19 @@ Zink draws `GL_QUADS` through a geometry shader of its own when the driver has t
 geometry shaders, and KosmicKrisp runs geometry shaders as compute work before the draw. GoldSrc
 draws its menu, text and HUD as quads, one small draw each.
 
-Mesa patch 0105 makes Zink treat KosmicKrisp as a driver without triangle fans, as it does
-for a portability driver that lacks them (MoltenVK). Mesa's front end then turns quads, quad
-strips, polygons and fans into triangle lists before Zink, and no draw of them needs compute work.
-Half-Life's menu with it: 3.5 ms of GPU time a frame instead of 95, about six render passes a
-frame; the frame interval is now about 20 ms, no longer set by the GPU. KosmicKrisp's emulation of fans stays for
-programs that use Vulkan directly.
+Mesa patch 0105 leaves quads out of the primitive modes Zink reports on KosmicKrisp, so Mesa's
+front end turns them into triangle lists, as on every driver without quads, and no quad draw
+needs compute work. Half-Life's menu with it: 4.3 ms of GPU time a frame instead of 95, and 60 fps
+(the display's rate) instead of 10.
 
-Cost: the conversion of quads and fans runs on the CPU, in the front end, as on every driver
-without them. An indexed fan whose indices are in a buffer object is converted by mapping that
-buffer, which can wait for the GPU. Lines with stipple or smoothing, edge flags and wide points
-still take Zink's geometry shader on KosmicKrisp, with the same cost per draw.
+A first version also treated KosmicKrisp as a driver without triangle fans, which took the menu to
+3.5 ms. It failed one OpenGL 4.6 conformance test that passes without it,
+`pipeline_statistics_query_tests_ARB.functional_primitives_vertices_submitted_and_clipping_input_output_primitives`:
+a fan of 7 vertices converted to a list submits 15, and `GL_VERTICES_SUBMITTED` must count 7. Fans
+stay native, then, and KosmicKrisp still unrolls each fan draw with a compute pass that ends the
+render pass; a game that draws many fans pays for that until KosmicKrisp unrolls fans without
+compute work (the indices of a fan drawn without an index buffer are known on the CPU).
+
+Cost: the conversion of quads runs on the CPU, in the front end, as on every driver without them.
+Lines with stipple or smoothing, edge flags and wide points still take Zink's geometry shader on
+KosmicKrisp, with the same cost per draw.
