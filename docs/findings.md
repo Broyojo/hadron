@@ -7422,3 +7422,45 @@ Seen on the way, left as they were:
   still drawing 60 frames a second; there were 2 reasserts, no loop. It was not seen in the two
   runs after that (114bc65 and + 0093), nor with the window at the screen's size. Not understood,
   not shown to be the menu bar's, and a race until shown otherwise.
+
+## Half-Life's menu ran at 10 fps: each quad drawn ended KosmicKrisp's render pass (fixed, #149)
+
+The library sweep found Half-Life's main menu at 10 fps with 96 ms of GPU time a frame on the mini.
+It looked like a cost of the 2x display's 3840×2160 drawable, but the same menu at 1x on a
+1920×1080 display took 95 ms as well. The game draws into a 1920×1080 framebuffer with 4x
+multisampling (Wine's framebuffer surface for the window).
+
+A Metal System Trace of three seconds: about 3,600 render encoders from the game in 22 command
+buffers, one command buffer a frame, so some 160 render passes a frame. Almost every pass took
+between 0.5 and 1 ms (0.78 ms on average), and together they make up the 95 ms; the vertex work
+was 7 ms a second. That is what loading and storing a 4x multisampled 1920×1080 attachment
+costs, once per pass.
+
+Counting where passes end in a local build of Zink and KosmicKrisp (an experiment, not
+committed): Zink ends only three a frame (its clears, the framebuffer change and the resolve
+blit). The rest end in KosmicKrisp's `cs_get_compute`, which closes the render encoder when a draw
+needs compute work first. None of those draws were triangle fans, 8-bit indices, primitive
+restart or flat shading, the cases KosmicKrisp unrolls with a compute pass. They were quads:
+Zink draws `GL_QUADS` through a geometry shader of its own when the driver has triangle fans and
+geometry shaders, and KosmicKrisp runs geometry shaders as compute work before the draw. GoldSrc
+draws its menu, text and HUD as quads, one small draw each.
+
+Mesa patch 0105 leaves quads out of the primitive modes Zink reports on KosmicKrisp, so Mesa's
+front end turns them into triangle lists, as on every driver without quads, and no quad draw
+needs compute work. Half-Life's menu with it: 4.3 ms of GPU time a frame instead of 95, and 60 fps
+(the display's rate) instead of 10.
+
+A first version also treated KosmicKrisp as a driver without triangle fans, which took the menu to
+3.5 ms. It failed one OpenGL 4.6 conformance test that passes without it,
+`pipeline_statistics_query_tests_ARB.functional_primitives_vertices_submitted_and_clipping_input_output_primitives`:
+a fan of 7 vertices converted to a list submits 15, and `GL_VERTICES_SUBMITTED` must count 7. Fans
+stay native, then, and KosmicKrisp still unrolls each fan draw with a compute pass that ends the
+render pass; a game that draws many fans pays for that until KosmicKrisp unrolls fans without
+compute work (the indices of a fan drawn without an index buffer are known on the CPU).
+
+The OpenGL suites on the mini with it match the release candidate's: OpenGL 4.6 15,303 pass and
+the 2 known failures, 4.2 (compatibility) 10,954, ES 3.1 35,078, ES 3 42,494 with its 5 warnings.
+
+Cost: the conversion of quads runs on the CPU, in the front end, as on every driver without them.
+Lines with stipple or smoothing, edge flags and wide points still take Zink's geometry shader on
+KosmicKrisp, with the same cost per draw.
