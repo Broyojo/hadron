@@ -7037,6 +7037,9 @@ runs each of the latter: `ntdll:sync` (433 tests, 0 failures), `ntdll:om` (7,745
 64 and 32-bit with the same failures in both modes. Those are the cross-process tests that fail
 in this prefix with the server too (`test_apc_deadlock`, `CreateRemoteThread` with error 998), not
 this patch's.
+Again on a clean configure and build of the queue through 0090 (the first version left the new
+header out of `include/Makefile.in`): `ntdll:sync` and `ntdll:om` in 64 and 32-bit pass in both
+modes, and kernel32's `sync` fails only in `test_apc_deadlock`'s lines, in both.
 
 A benchmark (x86-64 under FEX, µs per operation, the server's path against msync):
 
@@ -7053,6 +7056,18 @@ for 60 s, one process killed while it held the mutex: 19.0 million operations ag
 through the server, no thread ever saw the mutex held by another, the kill seen as one abandoned
 mutex. With five processes and four of them killed with SIGKILL during 90 s: five abandonments,
 no hang. The lock takeover from a dead holder has not been seen to happen in a test.
+
+Games on the mini, started the way Steam starts them, in the same menu scene each way, CPU time
+over 30 s (100% is one core) and Metal HUD; msync's shared mapping checked in wineserver:
+
+| Game (scene) | Game process, off / on | wineserver, off / on |
+|---|---|---|
+| Kerbal Space Program (main menu) | 90% / 72% | 16% / 1% |
+| Subnautica (main menu) | 84% / 68% | 8% / 1% |
+| Among Us (main menu) | 59% / 57% | 3% / 2% |
+
+Subnautica's menu is GPU-bound at 24 to 25 ms a frame either way, and the frame rate did not
+change in these menus; the saving is CPU time, which matters most where a game is CPU-bound.
 
 Known limits, as with ntsync: a thread killed by `TerminateThread` in the middle of a wait can
 leave its wait half done; a timeout given as an absolute time does not follow a change of the
