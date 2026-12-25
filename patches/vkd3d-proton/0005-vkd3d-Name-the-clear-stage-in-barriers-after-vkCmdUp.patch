@@ -1,0 +1,115 @@
+From 0af71a916d8193e9017524fd6d8c11a7e09e4831 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 11:57:53 -0500
+Subject: [PATCH] vkd3d: Name the clear stage in barriers after
+ vkCmdUpdateBuffer.
+
+vkCmdUpdateBuffer is a clear command and executes in
+VK_PIPELINE_STAGE_2_CLEAR_BIT, not in VK_PIPELINE_STAGE_2_COPY_BIT.
+The barrier after the query list upload, and the transfer tracking
+that WriteBufferImmediate's updates go through, named only the copy
+stage, so a driver that keeps the two stages apart did not order the
+updates before the shaders that read them. On KosmicKrisp, whose
+barriers follow the stages named since its barrier rework, the query
+gather shader read stale query lists and the GPU hung.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libs/vkd3d/command.c       | 21 +++++++++++++++++----
+ libs/vkd3d/vkd3d_private.h |  6 +++++-
+ 2 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c6f6ee85..f0584f56 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -5455,9 +5455,10 @@ static bool d3d12_command_list_gather_pending_queries(struct d3d12_command_list
+                 sizeof(struct query_entry) * count, &query_list[i]));
+     }
+ 
++    /* vkCmdUpdateBuffer is a clear command, it executes in the CLEAR stage. */
+     memset(&vk_barrier, 0, sizeof(vk_barrier));
+     vk_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+-    vk_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
++    vk_barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+     vk_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+     vk_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+     vk_barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+@@ -7212,6 +7213,7 @@ static void d3d12_command_list_reset_internal_state(struct d3d12_command_list *l
+     list->transfer_batch.batch_type = VKD3D_BATCH_TYPE_NONE;
+     list->transfer_batch.write_after_read_hazard_stages = VK_PIPELINE_STAGE_NONE;
+     list->transfer_batch.read_after_write_hazard_stages = VK_PIPELINE_STAGE_NONE;
++    list->transfer_batch.read_after_write_hazard_clear = false;
+     list->transfer_batch.shader_resource_execution_stages_are_idle = VK_PIPELINE_STAGE_NONE;
+     list->wbi_batch.batch_len = 0;
+     list->query_resolve_count = 0;
+@@ -11590,8 +11592,12 @@ static void d3d12_command_list_end_transfer_batch(struct d3d12_command_list *lis
+         dep_info.pMemoryBarriers = &vk_memory_barrier;
+ 
+         vk_memory_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+-        /* We only do magic inside COPY_BIT stage. RESOLVES are different beasts. */
++        /* We only do magic inside COPY_BIT stage. RESOLVES are different beasts.
++         * WriteBufferImmediate writes with vkCmdUpdateBuffer, in the CLEAR stage. */
+         vk_memory_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
++        if (list->transfer_batch.read_after_write_hazard_clear)
++            vk_memory_barrier.srcStageMask |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
++        list->transfer_batch.read_after_write_hazard_clear = false;
+         vk_memory_barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+         vk_memory_barrier.dstStageMask = list->transfer_batch.read_after_write_hazard_stages;
+         vk_memory_barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+@@ -11646,6 +11652,10 @@ static void d3d12_command_list_end_wbi_batch(struct d3d12_command_list *list)
+                 d3d12_command_list_mark_copy_buffer_write(list, list->wbi_batch.buffers[first],
+                     list->wbi_batch.offsets[first], (next - first) * sizeof(uint32_t), true);
+ 
++                /* vkCmdUpdateBuffer is a clear command, not a copy. */
++                list->transfer_batch.vk_stages |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
++                list->transfer_batch.read_after_write_hazard_clear = true;
++
+                 /* Need to explicitly block resume here since WriteBufferImmediate() can
+                  * normally be called inside a render pass and doesn't get the automatic
+                  * validation that would flag this. AMD_buffer_marker should bypass
+@@ -13655,9 +13665,11 @@ static void d3d12_command_list_merge_copy_tracking(struct d3d12_command_list *li
+         {
+             /* If we're doing a transfer barrier, fuse in any lingering COPY -> RESOURCE barrier. */
+             d3d12_command_list_barrier_batch_add_global_transition(list, batch,
+-                   VK_PIPELINE_STAGE_2_COPY_BIT, 0,
++                   VK_PIPELINE_STAGE_2_COPY_BIT |
++                   (list->transfer_batch.read_after_write_hazard_clear ? VK_PIPELINE_STAGE_2_CLEAR_BIT : 0), 0,
+                    list->transfer_batch.read_after_write_hazard_stages, VK_ACCESS_2_SHADER_READ_BIT);
+             list->transfer_batch.read_after_write_hazard_stages = 0;
++            list->transfer_batch.read_after_write_hazard_clear = false;
+         }
+ 
+         if (list->transfer_batch.write_after_read_hazard_stages)
+@@ -17557,7 +17569,8 @@ static void d3d12_command_list_resolve_binary_occlusion_queries(struct d3d12_com
+ 
+     /* If there are any overlapping copy writes, handle them here since we're
+      * doing a transfer barrier anyways. dst_buffer is in COPY_DEST state */
+-    vk_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
++    vk_barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT |
++            (list->transfer_batch.vk_stages & VK_PIPELINE_STAGE_2_CLEAR_BIT);
+     vk_barrier.srcAccessMask = list->transfer_batch.tracked_copy_buffer_count || list->transfer_batch.tracked_copy_texture_count ?
+             VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_NONE;
+     vk_barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 3586901e..19f1f665 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -3132,9 +3132,13 @@ struct d3d12_transfer_batch_state
+     struct d3d12_tracked_texture_copy tracked_copy_textures[VKD3D_TRACKED_TEXTURE_COPY_COUNT];
+     unsigned int tracked_copy_texture_count;
+ 
+-    /* COPY and RESOLVE are relevant here. */
++    /* COPY and RESOLVE are relevant here, and CLEAR for WriteBufferImmediate's vkCmdUpdateBuffer. */
+     VkPipelineStageFlags2 vk_stages;
+ 
++    /* vkCmdUpdateBuffer is a clear command, so a pending COPY_DEST -> RESOURCE barrier
++     * must name the CLEAR stage once WriteBufferImmediate has written through it. */
++    bool read_after_write_hazard_clear;
++
+     /* We defer RESOURCE -> COPY_DEST barriers. The layouts for these are always the common layout,
+      * so there is very little danger in doing so. This allows us to avoid really terrible ping-pong
+      * patterns with repeat(RESOURCE -> COPY_DEST -> COPY -> RESOURCE) patterns in the wild, which completely
+-- 
+2.54.0 (Apple Git-157)
+

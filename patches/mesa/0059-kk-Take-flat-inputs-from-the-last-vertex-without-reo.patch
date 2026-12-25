@@ -1,4 +1,4 @@
-From 77fcabe68f0747aacde5d5cab54147ab87df8c20 Mon Sep 17 00:00:00 2001
+From 825940d492da183e8079f493ba8b8a56e758916d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 11:07:05 -0400
 Subject: [PATCH] kk: Take flat inputs from the last vertex without reordering
@@ -109,7 +109,7 @@ index 6b4eff01589..2a6adee0c97 100644
  libkk_draw_byte_count(global uint32_t *out_draw, global uint32_t *counter,
                        uint32_t counter_offset, uint32_t stride,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 5a7d48d36b7..e9f261fc45d 100644
+index 6945ab21553..8ff1e3aff92 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -104,6 +104,7 @@ struct kk_per_draw_data {
@@ -121,10 +121,10 @@ index 5a7d48d36b7..e9f261fc45d 100644
  
  struct kk_attachment {
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 9b6120dc3ce..405d08a6172 100644
+index 985b9b0519d..0ced6cfb6af 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1169,7 +1169,8 @@ struct kk_draw_command {
+@@ -1233,7 +1233,8 @@ struct kk_draw_command {
     bool restart;
     bool flatshade_first;
     bool unrolled;
@@ -134,7 +134,7 @@ index 9b6120dc3ce..405d08a6172 100644
     uint32_t predicate_count;
     enum kk_predicate_op predicate_op[2];
     uint32_t draw_count;
-@@ -1198,6 +1199,7 @@ struct kk_draw_data {
+@@ -1262,6 +1263,7 @@ struct kk_draw_data {
     } index;
     uint32_t vertex_offset;
     enum mtl_primitive_type primitive_type;
@@ -142,7 +142,7 @@ index 9b6120dc3ce..405d08a6172 100644
  };
  
  static uint64_t
-@@ -2087,6 +2089,52 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
+@@ -2170,6 +2172,52 @@ requires_unroll_flatshade(struct kk_cmd_buffer *cmd,
     return !data->flatshade_first && fs && fs->info.fs.uses_flat_varyings;
  }
  
@@ -195,7 +195,7 @@ index 9b6120dc3ce..405d08a6172 100644
  static bool
  requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  {
-@@ -2117,6 +2165,9 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
+@@ -2200,6 +2248,9 @@ requires_unroll(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
  static uint64_t
  upload_base_vertex(struct kk_cmd_buffer *cmd, const struct kk_draw_data *data)
  {
@@ -205,7 +205,7 @@ index 9b6120dc3ce..405d08a6172 100644
     if (kk_grid_is_indirect(data->grid)) {
        uint64_t first_vertex_offset =
           data->index.el_size_B
-@@ -2157,6 +2208,9 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
+@@ -2240,6 +2291,9 @@ kk_upload_per_draw_data(struct kk_cmd_buffer *cmd, uint32_t upload_mask,
     struct kk_graphics_state *gfx = &cmd->state.gfx;
     gfx->per_draw_data.draw_id = draw_id;
     gfx->per_draw_data.fs_invocations = kk_stats_fs_counter(cmd);
@@ -215,7 +215,7 @@ index 9b6120dc3ce..405d08a6172 100644
  
     /* Prepare emulation data for tessellation and GS. */
     bool tess = upload_mask & BITFIELD_BIT(MESA_SHADER_TESS_EVAL);
-@@ -2497,6 +2551,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+@@ -2599,6 +2653,7 @@ build_draw_data(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
        .index.el_size_B = data->index_buffer_el_size_B,
        .primitive_type =
           emulated ? 0u : mesa_prim_to_mtl_primitive_type(data->prim),
@@ -223,13 +223,13 @@ index 9b6120dc3ce..405d08a6172 100644
     };
  
     if (data->indirect) {
-@@ -2631,8 +2686,13 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
-    bool geom = kk_gs_info(cmd);
+@@ -2767,8 +2822,13 @@ kk_draw_flushed(struct kk_cmd_buffer *cmd, struct kk_draw_command *data,
+    }
  
     /* Unroll geometry. Skip draw if we fail. */
--   if (requires_unroll(cmd, data) && !kk_unroll_geometry(cmd, data))
+-   if (draw_requires_unroll && !kk_unroll_geometry(cmd, data))
 -      return;
-+   if (requires_unroll(cmd, data)) {
++   if (draw_requires_unroll) {
 +      bool unrolled = kk_draw_uses_provoking_ids(cmd, data)
 +                         ? kk_unroll_provoking(cmd, data)
 +                         : kk_unroll_geometry(cmd, data);
@@ -240,10 +240,10 @@ index 9b6120dc3ce..405d08a6172 100644
     if ((!geom || kk_gs_is_passthrough(cmd)) &&
         mesa_prim_has_adjacency(data->prim) && !kk_unroll_adjacency(cmd, data))
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index c205d2e418f..693479dfb63 100644
+index 5ef6ac71323..11d30833d7f 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -22,6 +22,7 @@
+@@ -23,6 +23,7 @@
  #include "kosmickrisp/compiler/nir_to_msl.h"
  
  #include "nir_builder.h"
@@ -251,7 +251,7 @@ index c205d2e418f..693479dfb63 100644
  #include "nir_lower_blend.h"
  
  #include "poly/nir/poly_nir.h"
-@@ -1158,6 +1159,155 @@ modify_nir_info(nir_shader *nir)
+@@ -1166,6 +1167,155 @@ modify_nir_info(nir_shader *nir)
     }
  }
  
@@ -407,7 +407,7 @@ index c205d2e418f..693479dfb63 100644
  static bool
  lower_vertex_id_zero_base(struct nir_builder *b, nir_intrinsic_instr *intrin,
                            void *data)
-@@ -1305,6 +1455,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1313,6 +1463,7 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
                    struct kk_shader *prev_stage,
                    const struct vk_pipeline_robustness_state *robustness,
                    const struct vk_graphics_pipeline_state *state,
@@ -415,7 +415,7 @@ index c205d2e418f..693479dfb63 100644
                    const VkAllocationCallbacks *pAllocator,
                    struct kk_shader **shader_out, bool apply_wa19)
  {
-@@ -1352,11 +1503,17 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1360,11 +1511,17 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
           memset(&nir->info.cs, 0, sizeof(nir->info.cs));
           nir->xfb_info = NULL;
           NIR_PASS(_, nir, poly_nir_lower_sw_vs);
@@ -434,7 +434,7 @@ index c205d2e418f..693479dfb63 100644
     } else if (stage == MESA_SHADER_TESS_CTRL) {
        /* TODO_KOSMICKRISP: Poly lowering breaks with vectorized I/O less than
         * 32-bit, which we support. Lower TCS inputs & outputs to scalar. */
-@@ -1488,7 +1645,8 @@ kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1496,7 +1653,8 @@ kk_compile_nir_shader(struct kk_device *dev, nir_shader *nir,
     struct kk_shader *shader = NULL;
     nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
     VkResult result =
@@ -444,7 +444,7 @@ index c205d2e418f..693479dfb63 100644
     if (result != VK_SUCCESS)
        return result;
  
-@@ -2240,11 +2398,19 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
+@@ -2248,11 +2406,19 @@ kk_compile_shaders(struct vk_device *device, uint32_t shader_count,
     nir_opt_varyings_bulk(nir_shaders, total_shaders, true, UINT32_MAX,
                           UINT32_MAX, nir_opts, NULL, NULL);
  

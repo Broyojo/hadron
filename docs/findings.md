@@ -14,7 +14,7 @@ Root causes found while bringing up Hadron, and what fixed them. Most affect eve
 | 8 | New prefixes can't run 32-bit programs | wineboot's 32-bit step runs before FEX is registered | Install FEX as `xtajit.dll`/`xtajit64.dll`, Wine's default emulator names |
 | 9 | Portal stutters, then crashes out of memory | Wine's WoW64 OpenGL shadow-copies every mapped buffer into 32-bit memory (profiled: ~50% of wined3d's render thread in `memmove`) | D3D9 via mtld3d (Metal) |
 | 10 | Portal freezes on mtld3d | mtld3d's crash reporter calls `dladdr()` on every SIGSEGV; under FEX faults are routine | `MTLD3D_NO_CRASH_HANDLER=1` |
-| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in only; limit it to emulated code later (a toggle costs ~0.27us) |
+| 11 | Portal unplayably slow with hardware TSO | TSO applies to all code on the thread, including native graphics drivers | Opt-in at first; the slowness was software-ordered cache blocks (#128), and with a cache per mode TSO is on by default (#145) |
 | 12 | Steam bridge hangs ("Timed out waiting for game mapping") | Mac Steam only serves games it launched | Needs Steam Play integration |
 | 13 | Portal black screen on mtld3d without `-novid`, later a crash | (a) A GDI paint of the game window before the intro hides the client view that mtld3d/DXMT present into, for good; (b) with the Steam bridge off, every retry of `SteamAPI_Init` loads and unloads Windows `steamclient.dll`, leaking a 32 MB reservation, and Source retries every frame during the intro | Keep external Metal views visible (Wine 0012); `scripts/play` disables Windows `steamclient.dll` when the bridge is off |
 | 14 | Portal lag spike every few seconds | W^X flips on FEX's JIT code (two faults and two `mprotect`s per write/run alternation on a 16K page), triggered in bulk whenever FEX loads or links lots of code | MAP_JIT code buffers that FEX toggles itself (Wine 0011, FEX 0005) |
@@ -1210,6 +1210,7 @@ installed copy. Other Macs, startup cost, a fresh full engine packaging build, a
 notarized distribution were not tested.
 
 Switching tests used existing prefixes; first-run prefix initialization was not validated.
+
 ## Game launch activation and inactive fullscreen ordering (#35)
 
 Steam launches could assign Win32 focus without activating the native macOS game
@@ -1281,6 +1282,7 @@ on KosmicKrisp it would still fail, and that needs larger texel buffers in the d
 `tests/win/d3d12bigview.c` makes the same view over a 2 GB upload buffer and reads two words past
 element 2^28 in a compute shader: before, the process ended with the same assertion; after, both
 words read back as written, and vkd3d-proton logs the clamp. Not tried: the game itself, which is not installed here.
+
 ## Display modes: emulated, never switched (fixed, #39)
 
 Teardown in fullscreen on an external monitor (a BenQ RD280UG, 3840x2560 pixels at "looks like"
@@ -1318,6 +1320,7 @@ display's full pixel size is #71; fullscreen in its own Space is #72.
 
 The built-in display of an Apple silicon Mac has no EDID Wine can read, and the one Wine
 generates for it was named "Wine Monitor"; games now list it as "Built-in" (Wine 0031).
+
 ## .NET: mscoree was switched off for every game (fixed, #37)
 
 Fable Anniversary exited at once (issue #57): `Library mscoree.dll (which is needed by ... Fable
@@ -1606,7 +1609,26 @@ and 61 s in five runs that alternated validation on and off, faster with each ru
 setting. A release build of Mesa would take about a third off KosmicKrisp's own compile time,
 which is small next to Metal's compiler. It would also stop Mesa printing OpenGL errors by
 default (Car Park Capital prints one per draw, issue #58), but it changes the drivers the
-conformance results were taken with, so it waits until they can be run again.
+conformance results were taken with, so it waited until they could be run again.
+
+**Mesa is now built as a release** (2026-12-08). KosmicKrisp and Zink were built twice from the
+same source, `debugoptimized` and `release` with `NDEBUG`, and run side by side on the mini:
+
+| Suite | Debug | Release |
+|---|---|---|
+| Vulkan CTS, one case in 20 (162,719) | 877 s | 649 s |
+| OpenGL ES 2 on Zink | 14,312 pass, 59 s | 14,312 pass, 54 s |
+| OpenGL ES 3 on Zink | 42,494 pass | 42,494 pass |
+| OpenGL ES 3.1 on Zink | 35,076 pass, 2 fail, 360 s | the same, 303 s |
+| vkd3d-proton, 585 tests (#259's DLLs) | 54 failing | the same 54 |
+
+The ES results are the same test for test. In the Vulkan sample, every case that did not pass in
+either run was run three times more with each build: the same 12 never pass with either, and
+the rest pass or fail by chance with both. In vkd3d-proton, two failures change kind: the sparse
+feedback tests that hit an assertion in KosmicKrisp's MSL backend abort the process with the
+debug build, and with the release build the shader fails to compile and the pipeline is not
+created. The tile remap tests miss a different number of values in each run with either build
+(the open remap ordering problem).
 
 **Still to find out for #84**, with the game: how many pipelines it creates at start, from how
 many threads, and whether a second start is fast.
@@ -2190,6 +2212,7 @@ With FEX 0007 Subnautica loads a save in about 19 seconds ("LOADING FINISHED", `
 18.89 seconds`) and keeps its heartbeats going in the world. `tests/win/jit-unwind.c` (including
 the null check that now faults, #67), `mono-host.c` with Subnautica's Mono, `hello` (x86-64 and
 i386), `is-ec-code` and `thread-allocation` pass.
+
 ## Geometry Dash with Geode: FEX's call-ret stack pointer lost to Wine's NtContinue, and races in FEX's SMC handling (#80, issue #208)
 
 In short: Geometry Dash's failures (crashes with `invalid frame ...0008`, an x86 function run as host
@@ -2942,6 +2965,7 @@ Old numbers to new: 0001-0003 stay; 0010-0036 are now 0004-0030 (six less); 0038
 0031-0062 (seven less); 0070 is dropped; 0071-0082 are 0063-0074 (eight less); 0084-0086 are
 0075-0077; 0088 is 0078. 0079 is new. The documents now use the new numbers; the few dated notes
 that name a range of the queue as it was then say so.
+
 ## Node and Electron stopped with "open EBADF" when their output was a pipe (fixed, #70)
 
 Riot Client, and any Node or Electron program, stopped at once with `open EBADF` when Hadron logged
@@ -3249,6 +3273,7 @@ returned pointer says.
 
 Not tested: the games from Steam, Portal 2 and UCN, and a 32-bit program that asks for memory in
 another process with such a requirement (left as it was).
+
 ## vkd3d-proton moved to 3.1 (#72, issue #125)
 
 vkd3d-proton is pinned to the v3.1 tag (2026-10-28) instead of v3.0.1. Patches 0005 and 0006 were
@@ -3294,6 +3319,7 @@ not monotonic.
 
 Not tested yet: a game. Teardown, the D3D12 game installed here, and Jurassic World Evolution 2
 (the big structured view of #36) are the ones to run before this ships.
+
 ## mtld3d 0.15.5: a windowed resize stopped the picture for good (fixed, #69, issue #177)
 
 Portal 2 changing its windowed resolution, and Call of Duty: World at War picking its native one,
@@ -3354,6 +3380,7 @@ it loses focus is #178's question (Windows minimizes it); this run did not settl
 Not tested here: games (FNaF fullscreen at 16:9 and its focus loss #178 and office edges #135,
 Portal 2's resolution change, Ultimate Custom Night, ROAM for #88), 0004's `Reset` that keeps
 fullscreen, an external display.
+
 ## DXMT moved to upstream main; its geometry shaders drop strips restarted at odd positions (open, #68)
 
 The DXMT pin moved from e86484e to upstream main, 25ea28f (2026-11-23), 163 commits. Eleven of
@@ -3664,3 +3691,3958 @@ went in through a copy of `play` without that line. The same cases run with `pla
 `WINEDEBUG=+cursor` shows winemac's scale: `cursor shown at 0.5 points per pixel` for `file` and for
 `cache`'s second window. (macOS shows only the active app's cursor, and a program started from a
 script can't make itself active, so the cursor on screen can't be read from outside.)
+
+## Small strips of 8- or 16-bit indices from client memory ran 37 times slower (fixed, #96, issue #231)
+
+Z (275530), a fixed-function OpenGL game, ran at about 2 fps on Zink (#231). Its reporter found
+the pattern: about 2,700 draws a frame, each a 4-index `GL_TRIANGLE_STRIP` of `GL_UNSIGNED_SHORT`
+indices from client memory, and on Zink's driver thread KosmicKrisp ending the render encoder, running
+a compute pass and starting a new render encoder around each one.
+
+**Cause.** Metal has no 8-bit indices and always restarts a strip of 16-bit indices at 0xFFFF. With
+primitive restart off, 0xFFFF is an ordinary vertex, so KosmicKrisp rewrites such indices into 32-bit
+ones on the GPU (`requires_unroll_index_promotion` in `kk_cmd_draw.c`): for 8-bit indices of every
+topology, and for 16-bit ones of line strips, triangle strips and fans. That costs a compute pass, and
+the render pass is split around it, for every draw. OpenGL without `GL_PRIMITIVE_RESTART` is exactly
+that case.
+
+`tests/win/gl-strip-draws.c` draws Z's pattern (2,700 textured 4-index strips a frame, client arrays)
+on the mini, its window on screen, 60 Hz:
+
+| Indices | Before | Mesa 0080 |
+| --- | ---: | ---: |
+| `GL_UNSIGNED_INT` | 60 fps | 60 fps |
+| `GL_UNSIGNED_SHORT` | 2.3 fps | 60 fps |
+| `GL_UNSIGNED_BYTE` | | 60 fps |
+
+**Fix, Mesa 0080.** Indices from client memory are copied on the CPU before any driver sees them, by
+glthread (the usual path, Z's and the test's) or by the threaded context. A new cap,
+`widen_unrestarted_user_indices`, has them widened to 32 bits as they are copied when restart is off
+and KosmicKrisp would otherwise rewrite them. A 32-bit index draws the same vertex, so only the cost
+changes. Zink sets the cap for KosmicKrisp only. Indices in a buffer object can't be widened that way
+and still take KosmicKrisp's rewrite.
+
+**Checked.** `tests/win/gl-index-widths.c` draws strips, fans, triangles and line strips through
+vertex 0xFF or 0xFFFF with restart off, from client memory and from a buffer object; every case draws
+on both runtimes. The dEQP GLES 2, 3 and 3.1 suites, the stock runtime against one with only this
+library changed, on the mini (`~/hadron-probes/cts`, a copy of `build/gl-cts` pointed at a runtime with
+`DYLD_LIBRARY_PATH`): the same tests pass, warn and skip in each pair (GLES 2 14,312 pass, GLES 3
+42,494, GLES 3.1 35,078), GLES 3 also with `mesa_glthread=true` and `false`. Z itself was not run.
+
+**Run tests in the GUI session.** A program started over ssh runs outside the logged-in session:
+Wine makes no Mac window for it, its framebuffer is incomplete (`GL_INVALID_FRAMEBUFFER_OPERATION`),
+nothing is presented and nothing paces its frames. The first measurements here were taken that way
+(22 fps against 820, and a footprint that grew by 1.7 GB a second until the watchdog stopped it at
+8.4 GB, with over a hundred command buffers queued and unfinished); a run started through
+macagent's `launch`, in the session, presents and stays a few command buffers ahead. There, the
+rewrite path's footprint levels off at about 3.6 GB, against 0.5 GB with 32-bit indices: heavy, as
+each rewritten draw is its own render pass, but bounded.
+
+## Subnautica 2 gets past Metal's compiler; dual-source blending broke NIR validation (fixed, #97, issue #61)
+
+Subnautica 2 (1962700, Unreal Engine 5.7, Direct3D 12 through vkd3d-proton on KosmicKrisp) was
+retried on the mini (M4, 16 GB, macOS 27.2.1) on 2026-12-05.
+
+**Metal's compiler no longer dies.** The 8 to 13 MB shaders that made `MTLCompilerService` fail
+in October (`build/logs/failed-msl/`) compile now, through `MTLDevice` as the driver does
+(`tests/mac/metal-compile-file.m`): `31300-7.metal` in 35 s plus 3 s for its pipeline, the
+compiler service at about 4 GB; three of them at once in about 50 s each, 6.4 GB together, memory
+pressure normal. In the game no compile failed in four runs. The game reaches its loading screen
+and loads its lobby map, further than ever.
+
+**It stops on compile time.** Unreal's render thread waits on single pipeline creations for up to
+819 s (`LogD3D12RHI: Waited for PSO creation`), and the game thread gives up after 120 s
+(`GameThread timed out waiting for RenderThread`); the game then shows "Application Hang
+Detected" and exits. A second start with vkd3d-proton's pipeline cache got to the lobby map and
+stopped the same way after a 102 s wait. Its footprint reached 14 GB, with swap growing. This is
+the same problem as Ready or Not's (#84): a few huge shaders, each tens of seconds in Metal's
+compiler.
+
+The size is the game's own: NIR unrolls nothing here (KosmicKrisp sets no
+`max_unroll_iterations`), and `31300-7.metal`'s 2,341 texture samples were already in its DXIL.
+Of its 204,000 lines, about 75,000 declare temporaries, about 20,000 are the per-comparison
+`math_mode(safe)` scopes of KK_WORKAROUND_14 and 12,918 carry KK_WORKAROUND_10's buffer-address
+term in a select. What each costs the compiler is the next measurement.
+
+**Fixed, Mesa 0081: dual-source blending with outputs stored in two places.** The second start
+crashed in `vkCreateGraphicsPipelines`: NIR validation failed after `nir_lower_blend`, a blend
+using a dual-source colour its store's block does not see. `nir_lower_io_vars_to_temporaries`
+copies the outputs before every jump to the end block, so a shader with an early exit stores them
+twice, and `nir_lower_blend` blended every colour store with the last dual-source colour it saw.
+Each colour store now takes the dual-source store of its own block; without one, the last
+dual-source colour if it dominates the store, and zero otherwise. With it, two more starts ran
+without a validation failure. The Vulkan CTS blend tests of the monolithic pipeline list (12,210,
+8,078 of them dual-source) give the same results with it as without, 7,141 passing and 5,069
+skipped, on the mini; their shaders store each output once, so they show only that nothing else
+changed. panvk runs the same two passes.
+
+**Open:** while the game shows its "might not have exited correctly" message box at start,
+vkd3d-proton recreates its swapchain on every present (about 60 a second, 55,000 log lines in
+15 minutes).
+
+## Vulkan swapchains were recreated on every present in windows Wine scales for DPI (fixed, #98, issue #61)
+
+The open item of #97: behind Subnautica 2's start-up message box, vkd3d-proton recreated its
+swapchain about 60 times a second, 8,300 times in one run. Every present answered
+`VK_SUBOPTIMAL_KHR`, and vkd3d-proton recreates on that. It is not the message box's doing: any
+Vulkan or Direct3D 12 program in a window Wine scales for DPI does it, which with Hadron's default
+Retina mode (192 DPI) is every program that is not DPI-aware. `tests/win/vk-hidden-swapchain.c`
+shows it in five presents.
+
+**Two bugs together.** Win32u creates the host swapchain at the program's size and asks the driver
+to stretch it to the window's pixels with `VkSwapchainPresentScalingCreateInfoEXT`, but only when
+the instance has `VK_EXT_surface_maintenance1`, and its check read `has_VK_KHR_win32_surface` after
+the line that clears it for the host's extension list. The struct was never passed (upstream Wine
+still reads the flag there, as of 2026-12-04; Wine 0055 keeps it before it is cleared). And
+Mesa's Metal WSI had stretching as a TODO: it reported no present scaling, and it called a present
+suboptimal whenever the layer's size in pixels differed from the swapchain's. Mesa 0082 reports
+`VK_PRESENT_SCALING_STRETCH_BIT_KHR` (a `CAMetalLayer` scales its drawable to its bounds), sets the
+layer's `contentsGravity` to resize when a swapchain asks to stretch, and stops calling those
+presents suboptimal.
+
+With both, the test's ten presents return `VK_SUCCESS` (they returned `VK_SUBOPTIMAL_KHR` with
+either fix alone), and Subnautica 2 creates its swapchain twice in a run, on the mini.
+
+## Most of Subnautica 2's shader size was the driver's emulations; the min/max one now loops (fixed in part, #99, issue #61)
+
+#97 said the size of Subnautica 2's shaders was the game's own. It is not: most of it is
+KosmicKrisp's emulations, which went into every shader because vkd3d-proton turns on the features
+they emulate whether a game uses them or not.
+
+**How it was measured.** Fossilize's capture layer (`VK_LOADER_LAYERS_ENABLE=VK_LAYER_fossilize`,
+built from ValveSoftware/Fossilize with three Linux-only calls guarded) recorded every pipeline of
+a 20-minute run: 3,609 graphics and 6,011 compute. `fossilize-replay` then compiled all of them
+again, outside the game, with each driver variant in turn, 4 threads, the KosmicKrisp cache off,
+on the mini (M4, macOS 27.2.1). A local timer in `kk_compile_shaders` logged each pipeline's time
+in KosmicKrisp and in Metal's compiler, and a local switch left out one emulation at a time
+(wrong results where a program uses it; measurement only). Two things nearly spoiled it: Metal's
+on-disk shader cache is shared by every process of a user, so a variant that emits the same
+source as an earlier run or game is served from it (each variant's sources started with their own
+comment, which no cache entry matches); and in-game times say little, since they depend on what
+else is compiling (the same build's longest pipeline wait was 102 s in one run, 13 s in another).
+
+| Variant | Metal source | Metal compile, summed | Slowest pipeline | Over 120 s | Failed |
+|---|---|---|---|---|---|
+| min/max emulation unrolled (before) | 9,591 MB | 19,228 s | 975 s | 18 | 7 |
+| min/max emulation in a loop (Mesa 0083) | 6,314 MB | 9,013 s | 132 s | 4 | 0 |
+| no min/max emulation | 2,985 MB | 4,052 s | 8.1 s | 0 | 0 |
+| ... nor sparse buffer store guard | 2,251 MB | 3,288 s | 3.1 s | 0 | 0 |
+| ... nor custom border colours | 2,802 MB | 3,661 s | 8.0 s | 0 | 0 |
+| ... nor null descriptor checks | 2,803 MB | 3,952 s | 7.1 s | 0 | 0 |
+| ... nor image view min LOD | 2,985 MB | 3,368 s | 5.3 s | 0 | 0 |
+
+The seven that failed did so after 25 to 35 minutes each in Metal's compiler. The min-LOD
+variant's sources are the same as the line above it (vkd3d-proton does not enable `minLod`), so
+the difference in their times, 17%, is the noise of a summed time; sizes are exact.
+
+**Sampler min/max (Mesa 0012, 0016).** Metal takes `reductionMode` on every GPU but honours it
+only from Apple family 10: on the M4 under macOS 27.2.1 every mode still returns the weighted
+average (`tools/metal-probes/minmax*.m`, Metal 3, Metal 4 and argument buffers). So M1 to M4 need
+the emulation. It unrolled 8 reads (16 for 3D) with their coordinates and weights at every float
+texture read, behind a run-time check of the sampler's mode; Mesa 0083 takes the taps in a loop
+whose trip count is known only when the shader runs, so each read carries one emulated tap. The
+CTS sampler reduce cases (`pipeline.monolithic.sampler.*.{mag,min}_reduce.*`, 25,470 run, 2,640
+of them colour min/max through the emulation) give the same results as before: 4,248 pass,
+21,222 not supported. Subnautica 2 created no min/max sampler in a whole run, yet even looped the
+emulation is two thirds of its Metal compile time.
+
+**Next**, measured in this order of cost: compile the emulations only into the shaders of a device
+that has used the feature (a min/max sampler, a sparse buffer), and build a full variant when a
+pipeline compiled without one meets it; the sparse buffer store guard (Mesa 0018), which compiles
+every shader that stores to a buffer twice, guarded and plain, and grows 2,147 of these pipelines
+by half or more; then custom border colours and null descriptors.
+
+## The min/max filter emulation cost every game, used or not; it is now built only once used (fixed, #100, issue #61)
+
+#99 measured the emulations' cost in compile time. They cost run time too, in every game, because
+the emulated read sits behind a check of the sampler's mode at every filtered float texture read.
+
+**Run time.** A Metal kernel of 200 texture reads (`metal-compile-file` and a dispatch benchmark,
+M4, best of 5 dispatches of a million threads) took 28 ms with plain reads, 43 ms with only the
+per-read check, 54 ms with the check and the emulation in a loop (Mesa 0083). In a game, Teardown's
+menu (High quality, 1920x1080, Metal HUD's GPU time per frame over 3 minutes of the same scene)
+took 113 ms with every emulation, 98 ms without the min/max one and 91 ms without any. Teardown
+creates no min/max sampler, so all of it was spent on a feature it never uses.
+
+**Ways tried.** A Metal function constant that switches the emulation off removes its run-time
+cost completely (26 ms), but Metal's front end still optimises all of it before the constant is
+applied: a 2,000-read kernel took 103 s to compile with the constant off, as without it. One
+shared `noinline` copy of the emulation called from every read, behind the constant, compiled in
+14 s (8 s plain) and ran at 26 ms; but NIR to MSL inlines every function, so it would need
+function support there or the emulation rewritten in MSL. A visible function called through a
+function table compiled fast but left the common path at 54 ms.
+
+**The fix (Mesa 0084).** KosmicKrisp translates each shader to MSL twice, with and without the
+emulation, builds the pipelines from the sources without it and keeps the emulated sources,
+serialized and compressed. The device's first min/max sampler marks the emulation live, and from
+then on a pipeline is rebuilt from the emulated sources when a draw or dispatch next uses it; the
+replaced pipelines stay alive until the shader is destroyed, since command buffers recorded before
+may still use them, and a draw after the rebuild re-binds the render pipeline. The pipeline cache
+keeps both sets of sources.
+
+**Open gap, for a decision: command buffers recorded before the first min/max sampler exists.**
+The rebuild happens while a command buffer is recorded, at the draw or dispatch. A command buffer
+recorded while the device has no min/max sampler binds the pipelines without the emulation, and
+keeps them. If the program then creates its first min/max sampler and writes it into a descriptor
+that command buffer reads (legal only for an update-after-bind descriptor set, a descriptor buffer
+or heap, which is how vkd3d-proton gives D3D12 its descriptor heaps) and submits the command
+buffer, that sampler filters as a plain average, the wrong result and no error. Every command
+buffer recorded after the first min/max sampler exists is right, and so is one recorded before it
+whose shaders never meet a min/max sampler. Closing the gap needs either a check at submission
+(every pipeline bound since the last rebuild, re-recorded or patched) or the emulated pipelines
+built from the start, which is the cost this change removes. Not seen in any game tested; a D3D12
+game that creates its first min/max sampler after recording a command list that uses it would hit
+it.
+
+**A failed emulated build is an error** (review fix). Building the pipelines with the emulation can
+fail (out of memory, or Metal rejecting the larger source). The first version then went on with
+the pipelines without it, so min/max samplers averaged with no error: loading a cached shader
+built the plain pipelines over the failure, and a draw or dispatch ignored it. Now loading the
+shader fails (the pipeline cache treats that as a miss and compiles, which reports the error to
+the program), and a command buffer that binds such a shader records `VK_ERROR_OUT_OF_DEVICE_MEMORY`
+(out of host memory if that was the cause), which `vkEndCommandBuffer` returns, as Mesa 0015 does
+for the statistics pipeline. The shader keeps the error, so it is not rebuilt at every use, and
+keeps its emulated sources for serialization. Checked by compiling the changed KosmicKrisp files;
+not run on the GPU (no Vulkan runs on the mini while a GPU hang there is being investigated), and
+no test forces the failure.
+
+**Checks.** The CTS sampler reduce cases (`pipeline.monolithic.sampler.*.{mag,min}_reduce.*`)
+give the same results as before: 4,248 pass, 21,222 not supported. `tools/minmax-test` now has two
+modes the CTS does not reach, `late` (samplers created after the pipeline) and `reuse` (the
+pipeline also used before they exist), and `minmax-draw` (`run.sh draw [late|reuse]`) does the
+same from a fragment shader, with the first min/max sampler created between two draws of one
+command buffer. All pass; a build with the rebuild switched off fails both late modes, so the path
+is really taken. Teardown's menu takes 98 ms per frame, as without the emulation. The CTS cases and both tests
+were run again on KosmicKrisp built from the pinned Mesa with this queue applied, with the same
+results; Teardown and the replay ran a build that also had the KosmicKrisp disk cache, which is not
+in this queue (the replay with that cache off).
+
+**Subnautica 2's 9,171 pipelines**, replayed as in #99:
+
+| Variant | Metal source | KosmicKrisp | Metal compile | Slowest | Over 120 s |
+|---|---|---|---|---|---|
+| emulation in a loop (Mesa 0083) | 6,621 MB | 549 s | 9,013 s | 132 s | 4 |
+| no emulation (measurement only) | 3,130 MB | 232 s | 4,052 s | 8.1 s | 0 |
+| built once used (Mesa 0084) | 3,130 MB | 1,110 s | 3,375 s | 5.3 s | 0 |
+
+**Next.** Translating twice and compressing doubles KosmicKrisp's own share, to a quarter of the
+total; keeping the NIR before the emulation instead, and translating it only when needed, would
+remove that. KosmicKrisp also keeps every pipeline's MSL text in memory for the pipeline cache,
+and the vertex shader a copy of the other stages': about 3 GB for Subnautica 2's pipelines, which
+matters within 16 GB. Then the sparse buffer store guard (Subnautica 2 creates one sparse buffer,
+so for it the guard is live), custom border colours and null descriptors.
+
+## KosmicKrisp kept 6 GB of shader source text in Subnautica 2; it now keeps it compressed (fixed in part, #101, issue #61)
+
+KosmicKrisp keeps every shader's MSL after its pipelines are built: to serialize it into pipeline
+caches, to build fragment variants and min/max rebuilds (#100) later, and a vertex shader keeps a
+copy of the other stages' sources besides. A counter of the live sources (a local build, not
+committed) found 6.1 GB of it in Subnautica 2 after ten minutes, in 13,587 shaders, with the
+game's footprint at 20.3 GB and 5.6 GB of swap on the 16 GB mini.
+
+**Compression.** Mesa's `util_compress` used zlib at its slowest level, because the build passed
+`-Dzstd=disabled`, for no recorded reason. On 44 MB of the game's MSL, zlib level 9 compressed
+9.7 times in 2.06 s, zlib level 1 7.0 times in 0.14 s, zstd level 3 (Mesa's) 8.6 times in 0.06 s
+and decompressed it in 0.025 s. `build-vulkan.sh` now builds KosmicKrisp with zstd, linked
+statically, so the runtime gains no library; an existing build directory is reconfigured. The
+replay of #100 spent 772 s in KosmicKrisp instead of 1,110 s, Metal's time unchanged.
+
+**The fix (Mesa 0085).** Each shader's sources are compressed once its pipelines are built and
+decompressed where they are read again: serialization and later pipeline builds. Over the same
+ten minutes the game kept 2.3 GB: 0.95 GB of compressed sources (4.1 GB uncompressed; sources
+compress less in small shaders than in the large ones measured above) and 1.33 GB of the emulated
+sources #100 keeps for min/max rebuilds. The footprint was 15.3 GB with 1.5 GB of swap, and the
+game got further in the time (17,097 shaders).
+
+**Checks.** A Vulkan CTS list of 26,747 cases (the pipeline cache list of #97, and a quarter of
+every depth bounds, statistics query, pipeline cache, creation cache control and pipeline binary
+case) gives the same results before and after: 15,407 pass, one fails in both. The min/max tests
+of #100 pass in all six modes; they rebuild from the compressed sources. Both were run again on
+KosmicKrisp built from the pinned Mesa with this queue applied, with the same results; the game's
+counts came from a build that also had the KosmicKrisp disk cache, which is not in this queue.
+
+**What is left.** The emulated sources for min/max rebuilds do not shrink by compressing them
+against the plain ones (zstd with the plain source as dictionary: 251 MB against 248 MB alone on
+573 pairs), since the translation renumbers every value; keeping the NIR from before the emulation
+instead needs the pipeline state that shapes the build kept with it. At the same point of a later
+run, `footprint` divided the game's 16.0 GB into 7.2 GB of Metal allocations (`IOAccelerator`,
+60,247 regions), 5.0 GB of small `malloc` blocks and 2.6 GB untagged (the game's own Windows
+heap and FEX); what the Metal allocations hold is next.
+
+## KosmicKrisp compiled every shader again in every process; it now keeps them on disk (fixed, #102, issue #61)
+
+KosmicKrisp computed a pipeline cache UUID but never created Mesa's disk cache, and its device never
+created the in-memory cache Vulkan's runtime uses when a program passes no pipeline cache. Each start
+compiled every pipeline again: SPIR-V to NIR, NIR to MSL, then Metal. Subnautica 2's own shader step
+("Compiling Initial Shaders", 6,807 pipelines from the game's pipeline cache file) took 1,722 s on the
+16 GB mini, at every start.
+
+**The fix (Mesa 0086).** The physical device creates the disk cache as NVK does, identified by the GPU
+family, the MSL version, the workarounds in effect (which follow the macOS version) and the debug and
+experimental flags, and the device creates the memory cache. `scripts/play` puts the cache in the
+game's prefix (`pfx/shadercache`, beside vkd3d-proton's), with a limit of 8 GB per game: Mesa's
+default, `~/.cache` with 1 GB for every program together, is smaller than Subnautica 2's 3.3 GB.
+Zink's OpenGL games now get a cache of their own the same way.
+Mesa keys the cache by the driver's build, so a Hadron update that changes KosmicKrisp starts a
+new set beside the old one, which stays until the limit makes Mesa drop it: a game as large as
+Subnautica 2 can hold two sets, 6-7 GB, for a while. Each experimental driver build did the same
+on the test Mac (13 GB after three builds).
+
+**Measured.** The game's shader step, as the game logs it (wall time since it opened its cache file):
+
+| Start | Time | Cache after |
+|---|---|---|
+| no disk cache (every start) | 1,722 s | none |
+| first with the cache (ended early, see below) | | 2.3 GB |
+| second | 748 s | 3.3 GB |
+| third | 420 s | 3.3 GB |
+
+The first start ended about seven minutes into the step: a submission on the game's 3D queue had not
+completed after 5 s, Unreal's render thread then stopped answering for 120 s and the game exited;
+KosmicKrisp reported no Metal error and did not mark the device lost itself (the lost-device errors
+came from vkd3d-proton's waits afterwards). Not seen in about six other long runs; open. Two starts
+after it were stopped by the watchdog at critical memory pressure while the mini's nightly backup
+held 3.5 GB, and are not counted. The 420 s that remain are the game's frame rate, not compiling:
+a few frames in, Unreal switches its pipeline cache to background batching, one pipeline per
+frame (`Batch mode changed (0): Size: 57 -> 1, Time: 16 -> 0`), and the menu behind the progress
+bar runs at about 16 fps: 6,807 pipelines at 16 a second is 425 s. During the step the game used
+1.3 cores and Metal's compiler service did not show in `top`. The menu's frame rate is the next
+thing to fix; at 60 fps the step would take about two minutes.
+
+**Checks.** The Vulkan CTS pipeline cache list (#97, 15,128 cases), run on KosmicKrisp built from
+the pinned Mesa with this queue applied, gives the same results as without the cache, with it cold
+and warm: 10,281 pass, the same one failure. The run took 77 s cold and 67 s warm, and left a
+519 MB cache. The game's runs above used the same build.
+
+**A key that was too short (Mesa 0087).** With a cache in place, two pipelines with the same vertex
+shader and no fragment shader got the same key, and the second was given the first's. KosmicKrisp
+builds the whole Metal render pipeline, with its attachment formats, blend state and static
+depth/stencil state, into the vertex shader, but its state hash covered those only when a fragment
+shader was compiled. Depth-only draws that differ only in their depth or stencil writes therefore
+shared one pipeline. vkd3d-proton's tests found it: `test_dynamic_depth_stencil_write` (8 failures)
+and `test_depth_stencil_front_and_back` (5) failed with this cache and passed on 0.4.1's driver.
+The state hash now covers that state whenever the vertex stage is compiled. Both tests then pass,
+and the CTS list above still gives 10,281 passes and the same one failure, cold and warm.
+`test_copy_subresource_depth_stencil_batch` (11 failures) and `test_depth_bias_formats` (3) fail
+the same way with and without the cache and are separate bugs.
+
+## Mesa moved to main of 2026-12-06, after KosmicKrisp's barrier rework (#103)
+
+The Mesa pin moves from `b7f76842460` (2026-11-23) to `ce503fb252f`, Mesa main on 2026-12-06:
+1,050 commits later, 8 of them in KosmicKrisp. The queue keeps its 87 patches, rebased with
+`git am -3`, and gains one, 0088. The KosmicKrisp changes that matter here:
+
+- `2768560fc3f` and `e06eb32f0e6`, a rework of barriers. Vulkan barriers become Metal 4 producer
+  and consumer barriers between the stages named, applied when the next encoder opens, instead of
+  a full barrier at the end of every encoder. Internal kernels (`libkk_*`) no longer get a barrier
+  before and after each dispatch: whoever dispatches one orders what it reads and writes.
+- `88c65221e2b`, MSL temporaries declared without a value, which 0025 used to do; 0025 keeps only
+  its other half, the pragmas that turn off Metal's uninitialised-variable analysis, and is
+  renamed for it.
+- `674c54fd70e`, a driconf option, `kk_sync_render_passes`, set for DOOM (2016) only.
+
+Code in our patches had relied on the old full barriers, and the rebase compiled and ran but
+broke it. 0088 adds the barriers it needs:
+
+- Statistics written after a render pass opened the compute encoder before the barrier on the
+  render pass was queued, so the barrier was never applied and `cs_get_compute` asserted (the
+  statistics query list crashed in every test).
+- Copying and resetting statistics and transform feedback queries waited only for dispatches; the
+  shaders of the draws count into them too, so `kk_query_stages` names the vertex and fragment
+  stages for them.
+- The map from Vulkan to Metal stages had no entry for the transform feedback and command
+  preprocess stages and asserted (1,200 transform feedback tests crashed).
+- What the device generated commands, the byte-count draws and the transform feedback counter
+  kernels write is read by the next dispatch or draw. `kk_cmd_internal_writes_done()` orders it.
+- The geometry shader's prefix sum, and the tessellation and geometry statistics kernels, read
+  counts that the dispatch just before them writes.
+
+Each was found by running the same 216,730 Vulkan tests (transform feedback, queries, geometry,
+tessellation, device generated commands, sparse, synchronization, draw and pipeline groups) with
+the old and the new driver on the mini, and the transform feedback query case by putting the old
+barriers back one at a time in a local build. With 0088, 50,281 pass and 6 crash, against the old
+driver: one test fails only on the new one (`dgc.ext.graphics.tess_state.dynamic_states.fast_lib`,
+a crash in pipeline libraries that the old driver shows in the other tests of the group: a null
+`state->mv` in `kk_hash_graphics_state`, not yet looked into) and one passes only on it.
+
+Subnautica 2's menu on the mini, the old and the new driver one after the other, 60 seconds each
+once the shader step had finished: 13.7 frames a second with the new driver, 13.1 with the old,
+which is within what runs of the same build vary by. The barrier rework neither gains nor costs
+the menu anything that shows. The new driver's shader step took 29 minutes, a cold one, since a
+driver update starts a new cache set (#102); the old driver's 15 minutes with the cache it already
+had. Footprint 17.6 and 16.2 GB, with 4.6 and 4.3 GB of swap, as before.
+
+OpenGL ES through Zink, built on the mini with `scripts/fetch.sh mesa` and `scripts/build-vulkan.sh`
+from this branch, against the installed runtime: ES 2 (14,312 pass), ES 3 (42,494) and ES 3.1
+(35,078) give the same result for every test.
+
+A first build on the mini used its macOS 26.5 SDK, the newest its Command Line Tools had then
+(Homebrew's clang otherwise picks the 15.4 SDK, which has no Metal 4 headers and fails). That build
+failed `texture.multisample.samples_3.sample_mask_only` and `samples_4.sample_mask_only` in ES 3.1
+every time: draws wrote samples that the sample mask excludes. The same source built with the
+27.2 SDK passes them. Running the 26.5 build's Zink with the old KosmicKrisp still fails, so the
+difference is on the Zink side; the only SDK-dependent code in the tree is in KosmicKrisp's
+texture views (`MAC_OS_VERSION_27_0`), so what changes is not known. Hadron targets macOS 27 and is
+built with its SDK; a build with an older SDK is not a tested configuration.
+
+## Timestamp resolves kept 2 GB of Metal driver memory in Subnautica 2; they are now batched (fixed in part, #104, issue #61)
+
+#101 left 7.2 GB of the game's footprint in Metal allocations (`IOAccelerator`), most of it in about
+70,000 pieces of 48 KiB that no Metal object KosmicKrisp creates on its own accounted for. Replaying
+the game's 9,620 pipelines with Fossilize made none of them (the replayer stayed under 550 MB), so
+they come from what the game does with its pipelines, not from building them.
+
+**Finding the caller.** Instruments' Allocations template cannot attach to the game (the release
+loader does not allow injection), but `MallocStackLogging=lite`, set for one run (play forwards it
+only with a local edit), records the stack of every region the kernel maps for Metal. Six minutes
+into the game, 8,254 of the 8,394 live 48 KiB regions had been made in
+`mtl_command_resolve_counter_heap`: `-[MTL4CommandBuffer resolveCounterHeap:...]` opens a compute
+context inside the driver, and its `DataBufferAllocator::grow` takes command buffer storage.
+
+**What Metal does** (`tools/metal-probes/resolve-storage.m`, M4, macOS 27.2.1). A command buffer
+object reused 3,000 times keeps 1 such piece with one resolve per use, 21 with 8 and 69 with 32;
+four objects in flight with 32 resolves each keep 171. The pieces stay with the command buffer
+object for its next use; they are not a leak, but the high-water mark of each object. The command
+allocator is not involved: without `reset` it levels off at 1.2 MB with each command buffer waited
+for, 2.3 MB with two in flight and 4.5 MB with four, so upstream's removal of the reset
+(`0126f4388a5`) is right despite the header's wording.
+
+KosmicKrisp resolved every timestamp with a call of its own at the end of every encoder, and keeps
+a Metal command buffer for every Vulkan command buffer, so Unreal's per-pass GPU timing multiplied
+into tens of thousands of pieces.
+
+**The fix (Mesa 0089).** Pending resolves wait until the command buffer ends, or until a reset or a
+copy of query results needs them, which already ended the encoder for them. Sorted by heap and
+entry, a run of entries that follow each other in the heap and in the pool's reports (one 8-byte
+report per timestamp query) is resolved with one call. An encoder that wrote a timestamp still
+puts a barrier between its stages and later blit work, where the resolves run. A query has its own
+heap entry and may only be written again after a reset, so the later resolve reads the same value.
+
+**Measured** on the mini, Subnautica 2, six minutes after clicking into the game, the same Mesa
+with and without 0089: 67,004 Metal regions and 7.46 GB against 25,034 and 5.50 GB; footprint
+15.7 GB against 13.7 GB. The query pool and timestamp tests (18,532 cases) pass and skip the same.
+
+**What is left.** 25,000 regions and 5.5 GB of Metal memory remain, against 2 GB of buffers and
+1 GB of textures the game creates itself (Metal System Trace); the rest of the 48 KiB pieces come
+from compute and render encoders, which take the same storage. 2.9 to 6 GB of small `malloc`
+blocks remain too: about 1 GB is KosmicKrisp's shaders (deserialized, packed sources, precompiled
+NIR), 0.9 GB Metal heaps behind the game's device memory, 0.4 GB the driver's command data.
+
+## Timestamp pools past the 32nd failed, and timestamps after the fourth in an encoder read 0 (fixed, #105)
+
+Both turned up while timing Subnautica 2's compute work per dispatch with a measurement-only build
+that made 32 counter heaps of its own: the game then stopped two seconds in with "Out of video
+memory trying to allocate a rendering resource", because its own timestamp query pool could not get
+a heap.
+
+**32 counter heaps per process** (`tools/metal-probes/counter-heap-limit.m`, M4, macOS 27.2.1).
+Metal creates 32 timestamp counter heaps of any size up to 4,096 entries and refuses the 33rd with
+"Cannot create heap; there are too many heaps already allocated in this process or on the system";
+16,384 entries are refused as too large. KosmicKrisp gave every timestamp query pool heaps of its
+own, so the 33rd pool failed with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, and vkd3d-proton makes a pool for
+each D3D12 timestamp query heap. Whether heaps in other processes count against the limit, as the
+message allows, is not tested yet.
+
+**Fix (Mesa 0090).** The device keeps up to 32 heaps of 4,096 entries, created when first needed,
+and hands pools chunks of 64 entries; a destroyed pool's chunks go to later pools. A resolve always
+reads an entry the same command buffer wrote just before, so nothing leaks between pools. Creating a
+pool still fails once 131,072 timestamps are held by live pools.
+
+**Relaxed timestamps in a compute encoder** (`tools/metal-probes/timestamp-granularity.m`). Seventy
+timestamps written into one compute encoder, each after a dispatch, come back with relaxed
+granularity as one value in the first four entries and 0 in the other 66; with precise granularity
+as 70 increasing values. After `fillBuffer` instead of a dispatch both granularities give the four
+and the zeros; with one encoder per timestamp, neither gives zeros. The header says only that relaxed
+timestamps may be grouped for a pass. A timestamp query must not read 0, and KosmicKrisp wrote
+compute timestamps relaxed, so in our test (`tests/mac/vk-many-timestamp-pools.c`, 100 pools of 70
+queries written in one command buffer) 6,996 of 7,000 read 0, in the shipping build too. The review below found why.
+
+**Independent review** (a fresh agent given the probe, not this conclusion; its variants are in
+`~/hadron-probes/review-ts/` on the mini). Metal API and shader validation report nothing, and the
+command buffer reports no error. The entries past the fourth are not written at all: filled with
+precise timestamps first, they keep the old values after a relaxed run. The limit is four writes per
+encoder, counted in the order written and across all heaps (two heaps alternated in one encoder:
+two of 16 entries each), the same in render encoders after draws. Precise timestamps are written
+only when a dispatch comes before each one: after fills, copies or draws they leave the same zeros,
+and with no work since the previous timestamp the entry is 0. Timestamps written on the command
+buffer, and one encoder per timestamp, have no zeros. The header promises only grouping for relaxed
+and "the most detail" for precise, so this is most likely a Metal bug, undocumented at best; it has
+not been reported to Apple yet.
+
+**Fix (Mesa 0091).** Compute timestamps are written with precise granularity. KosmicKrisp already
+puts a small dispatch before each one, which precise timestamps need. The test passes; what precise
+timestamps cost in a game that writes many has not been measured.
+
+**Timestamps in render passes (Mesa 0092).** In a render encoder Metal behaves the same way: after
+draws it fills at most four entries, all with one value for the pass, and with no draw before them
+none; nothing orders them after earlier encoders either. KosmicKrisp wrote one timestamp per render
+stage and heap and reused it, so such queries read 0 or decreased. Now every timestamp written while
+a render encoder is open resolves from one entry, written with the command buffer's
+`writeTimestampIntoHeap` right after the encoder ends; Vulkan allows a timestamp to be taken at any
+later point at which its stage has completed. A probe wrote 64 command-buffer timestamps around
+compute work in each of 2,000 command buffers: none 0, none decreasing.
+`tests/mac/vk-render-timestamps.c` (111 timestamps, 108 in four render passes: before draws, no
+draw, 70 after draws, multiview, a copy of the results) failed before (two zeros, nine decreases)
+and passes. Cost: one command-buffer timestamp per render encoder with timestamp queries, and a
+resolve of its own for each query that shares the entry; all timestamps in a pass read its end,
+so a begin and end pair inside one pass measures about 0, as Metal's own values did.
+
+**Checked.** `dEQP-VK.query_pool.*` and `dEQP-VK.pipeline.*.timestamp.*` (19,204 cases): 18,384 pass
+and 820 skip with and without both patches. The CTS writes neither this many pools nor this many
+timestamps in an encoder.
+
+## A copy of one aspect of a depth/stencil image overwrote the other aspect (fixed, #108)
+
+vkd3d-proton's `test_copy_subresource_depth_stencil_batch` failed 11 checks on KosmicKrisp, with and
+without the shader cache. The values read back showed the cause: copying only the depth aspect of a
+`D32_FLOAT_S8X24` subresource also replaced the stencil under it with the source's stencil, and the
+other way round. vkd3d-proton merges a depth copy and a stencil copy with the same regions into one
+copy of both aspects, which is why only the copies that could not be merged failed.
+
+KosmicKrisp sent every copy between images of the same format and sample count to Metal's texture
+to texture copy, which has no options and takes every plane of a combined depth/stencil texture.
+**The fix (Mesa 0093)** sends a copy of one aspect of a single-sampled depth/stencil image through
+the buffer path instead, whose blit options (`DepthFromDepthStencil`, `StencilFromDepthStencil`)
+take only that aspect. Metal cannot copy a multisampled texture to a buffer, so a single-aspect copy
+of a multisampled depth/stencil image still copies both; no test covers it.
+
+**Checks.** The test passes (8,281 checks). The Vulkan CTS's 4,104 copy and blit cases on depth and
+stencil formats give the same results before and after (533 pass, the rest skip); none of them
+looks at the aspect that was not copied.
+
+**Not fixed: depth bias on `D24_UNORM_S8_UINT`.** `test_depth_bias_formats` fails its three D24
+cases with a bias of 1. Apple GPUs have no 24-bit depth format, so vkd3d-proton stores D24 as
+`D32_SFLOAT_S8_UINT`. Direct3D defines a bias unit on D24 as 2^-24, but a float depth buffer's unit
+is the float's precision at the primitive's depth, 2^-29 at the test's depth of 1/64. vkd3d-proton
+corrects this only through `VK_EXT_depth_bias_control`'s `FORCE_UNORM` representation, which
+KosmicKrisp does not offer: Metal's `setDepthBias` takes the format's own unit, and a constant
+2^-24 offset cannot be given to it for a float format. An offset added in the vertex shader would
+get the clamp and the clipping wrong. The difference only shows below a depth of 0.5 (from 0.5
+to 1 a float's unit is 2^-24 as well), where a D24 game's bias is weaker than on Windows.
+
+## Quad operations and derivatives in compute shaders paired the wrong threads (fixed, #110)
+
+Shader model 6.6 gives compute shaders whose thread group is a multiple of 2 in X and Y 2x2 quads
+taken from the thread's (x, y) in the group, for `QuadReadAcross*` and for derivatives. Unreal
+Engine 5 relies on this. In Vulkan it is `VK_KHR_compute_shader_derivatives` with
+`DerivativeGroupQuadsKHR`, which KosmicKrisp advertises; vkd3d-proton and dxil-spirv request it
+(checked in the dumped SPIR-V). vkd3d-proton's `test_shader_sm66_quad_op_semantics` and
+`test_shader_sm66_compute_derivatives` still failed 256 checks each: the neighbour "across Y"
+was the thread two places further along X, the linear layout.
+
+Metal assigns SIMD lanes in linear thread order, so KosmicKrisp has NIR remap the local invocation
+ID (`shuffle_local_ids_for_quad_derivatives`) so that each run of four lanes covers a 2x2 block.
+But KosmicKrisp reads the global invocation ID from Metal (`thread_position_in_grid`,
+`has_cs_global_id`), and NIR left that one alone. A shader that addresses its data by
+`SV_DispatchThreadID`, as these tests and most real shaders do, kept the linear layout while its
+quad operations followed lanes.
+
+**The fix (Mesa 0094)**, in NIR: when the shuffle applies, the global ID is built from the workgroup
+ID and the shuffled local ID. The two tests pass (556 and 823 checks). The Vulkan CTS's 1,042
+compute derivative and compute quad cases give the same results before and after (367 pass, the
+rest skip): they address their data by local ID. panvk is the one other driver that combines the
+shuffle with a hardware global ID, so it should have had the same bug; it was not tested.
+
+## Large texel buffer views aborted the process (fixed, #111)
+
+vkd3d-proton's `test_large_buffer_descriptors` and `test_large_texel_buffer_view` ended with Metal
+aborting the process: `MTLTextureDescriptor has width (268435457) greater than the maximum
+allowed size of 268435456`. A game that made such a view would end the same way.
+
+KosmicKrisp makes a texel buffer view as a Metal texture buffer starting at the 16-byte aligned
+offset at or below the view's own, so the texture holds up to 15 one-byte texels of lead before
+the view's first element. It advertised `maxTexelBufferElements` as Metal's whole width, 2^28, so
+a view of 2^28 elements at an offset that was not 16-byte aligned (which
+`*TexelBufferOffsetSingleTexelAlignment` allows) asked Metal for one texel more than it makes.
+
+**The fix (Mesa 0095)** advertises 2^28 - 15. A view past the limit breaks a valid usage rule, and
+vkd3d-proton makes one when an application asks for a larger typed view; KosmicKrisp now keeps its
+first `maxTexelBufferElements` elements and warns, where Metal ended the process. The row size of
+the texture, a 32-bit field, then stays below 4 GiB for 16-byte formats too.
+
+`test_large_buffer_descriptors` passes (343 checks). `test_large_texel_buffer_view` runs to the
+end: the view of 2^27 elements, Direct3D's minimum, reads right; the views of 2^28 and 2^29
+elements, which the test notes AMD and NVIDIA support beyond that minimum, read zeros past
+Metal's width. The CTS's 22,999 texel buffer and buffer view cases give the same results before
+and after (12,762 pass).
+
+## Sparse reads through a possibly null descriptor broke the shader compiler (fixed, #112)
+
+vkd3d-proton's `test_sparse_default_mapping` and both `test_texture_feedback_instructions` tests
+ended in an assertion in KosmicKrisp's MSL backend, `num_components <= 4 || sparse` in
+`alu_src_to_msl`. Without assertions (the release build) the same shaders fail to compile and
+the pipeline is not created. Sparse reads with residency feedback are what virtual texturing
+does, Unreal Engine 5's included.
+
+The compute NIR printed up to the assertion (`NIR_DEBUG=print_cs`) shows the cause.
+`kk_nir_lower_null_images`, which makes an access through a null descriptor read zero, puts each
+image access in an `if` and merges its result with zero in a phi. A sparse result is the value
+and the residency code in one more component; the phi carried all five components out of the
+block, and MSL has no five-component type. The backend handles sparse results only as the
+direct result of the sparse access, where it keeps the code in a separate variable.
+
+**The fix (Mesa 0096)**: for a sparse access whose uses are all ALU, the pass merges the value
+and the code in two phis and rewrites each use to read its channels from them, as KosmicKrisp's
+custom border lowering already does. The three tests pass (36, 394 and 393 checks) with
+assertions on. The CTS's 115,921 sparse resource and robustness cases give the same results:
+every case that differed between the runs was run three more times with each driver, and the
+same 15 never pass with either; the rest pass or fail by chance with both.
+
+## Subnautica 2 drew a flat colour where its world should be: plain 2D reads through array views (fixed, #113)
+
+On the mini, Subnautica 2 reached its menu and its game but drew the world as one flat colour,
+the interface on top intact. Capturing each render pass's output in the driver (a local,
+measurement-only build) showed the scene itself rendered: the frame went wrong at Unreal's
+tonemapper, whose input was uniform across the screen. The tonemapper samples a 1920x1080
+r11g11b10 image, the scene colour after temporal upscaling, and the values it read matched
+another render target (TSR's 1440x812 history), not the image bound.
+
+That image's only views are VK_IMAGE_VIEW_TYPE_2D_ARRAY; the shader declares it a plain 2D
+image (`Texture2D` in HLSL, SPIR-V `OpTypeImage` 2D with Arrayed 0). Vulkan allows that: a view's
+type must match the shader image's dimension, and a 2D image may use a 2D or a 2D_ARRAY view,
+a cube a CUBE or a CUBE_ARRAY one (VUID-vkCmdDispatch-viewType-07752 and its table). KosmicKrisp
+made the Metal view with the Vulkan view type (MTLTextureType2DArray) and declared the MSL
+argument from the shader's type (`texture2d`), and Metal requires the two to be the same type:
+with them different, the read returns data from elsewhere. Rewriting only the tonemapper's MSL
+to declare `texture2d_array` and sample layer 0 brought the world back.
+
+`tests/mac/vk-plain-image-array-view.sh` shows it without the game. Through a 2D_ARRAY view of
+one layer read as a plain 2D image (texelFetch, textureLod, imageLoad) and a 2D view read as an
+array image, every texel came back as texel 0's value; a cube read through a CUBE_ARRAY view
+came back as 0. Sizes were right. The CTS has no case for this: 172,636 image, texture, sampler,
+binding, robustness, copy, render pass, sparse and multisample cases pass and fail the same with
+and without the fix.
+
+**The fix (Mesa 0097)**: every sampled and storage view of a 2D, multisampled 2D or cube view is
+made a Metal array view (2DArray, 2DMultisampleArray, CubeArray; storage cubes were 2D arrays
+already), and a pass after KosmicKrisp's texture lowering turns every plain 2D, multisampled
+and cube access, sampled or storage, into the arrayed one at layer 0, trimming size queries to
+what the shader asked for. 1D images, which KosmicKrisp makes 2D, go through the same path.
+Metal accepts these views of plain textures, and of linear (buffer-backed) ones: a 2DArray view
+of a linear 2D texture reads and writes correctly under API and GPU validation, though a linear
+texture cannot itself be created as an array. With it the test passes, and Subnautica 2's menu
+on the mini shows its world (with the shipping vkd3d-proton and no other change). Its cost is
+the layer coordinate each access now carries; it has not been measured.
+
+**Atomics on linear images (found in the 0.4.2 conformance run).** The full run of 2026-12-14
+had 54 new failures, every one a `dEQP-VK.image.atomic_operations.*.2d.*.r32{ui,i}_end_result_linear`
+case ("Comparison failed"): image atomics on a 2D image with linear tiling. `inc` and `dec` passed
+there, which only count how many atomics reached a texel. `tests/mac/metal-linear-array-atomics.m`
+shows it in plain Metal: on a linear R32Uint texture (made from a buffer, 256-byte rows),
+`atomic_fetch_add` and `atomic_fetch_max` through a 2D view land on the right texels, and through
+a 2DArray view of the same texture at slice 0 4,088 of 4,096 texels end up wrong (the sum meant
+for (2,0) is 655, it reads 5,645). Increments come out right, so every texel still gets five
+atomics; they are values meant for other texels. The same texture made private (tiled) is right
+through both views, and API and GPU validation say nothing. Loads and stores through the 2DArray
+view are right, as the CTS's linear load and store cases show. Metal's documentation says
+nothing about views of a linear texture as an array; this is unspecified behaviour, not
+reported as a bug.
+
+Since shaders reach every 2D image through an array view now, linear images no longer report
+`STORAGE_IMAGE_ATOMIC` (part of 0097). Vulkan requires that feature for optimal tiling only. The
+78 linear 2D `r32*` cases on the mini (`scripts/cts.sh vk --caselist`): 54 fail, 12 pass (`inc`,
+`dec`) and 12 not supported (`r32f`) before; all 78 not supported after. A program that wants
+atomics on a linear image is told the format lacks them, as on any driver without them.
+
+## Subnautica 2's speed on the M4: what was measured, the barriers' cache flushes, encoder costs (open, #114)
+
+With the world drawn (#113), Subnautica 2 runs its menu at about 15 fps on the mini and its
+game at 15 to 17, with the GPU busy the whole of each second (per-second command-buffer
+timing in a local measurement build of the driver). In the game, the driver's per-encoder
+timestamps put about 56 ms of GPU work in a frame: 28 ms in some 260 compute encoders, and 19
+ms in two render encoders that draw the virtual shadow maps. Their vertex shaders are 3,000 to
+9,000 lines of MSL with about 100 bounds-checked 4-byte loads each; their fragment shaders do little
+more than a 64-bit atomic maximum into the shadow map. Metal's shader profiler (Instruments) attributes
+258 ms per second to compute shaders, 200 to fragment and 136 to vertex, and finds a shader
+running during only 42% of the time, though encoders cover 82% of it.
+
+Three ideas measured no gain, each with an A/B in one session or both builds warm: skipping
+the queue barrier before query resets (14.8 against 14.5 fps), committing several Vulkan
+command buffers as one Metal command buffer (3,900 commits a second down to 600, 15.0 against
+15.1 fps), and merging robust storage-buffer loads of neighbouring words into vector loads
+with a whole-vector bounds check (15.0 against 15.0 fps once its shaders were compiled).
+
+**The barriers' cache flushes cost about 5%.** KosmicKrisp issues its Metal barriers with
+`MTL4VisibilityOptionResourceAlias` (55 of 58 sites; an upstream comment notes it should only
+be needed for occlusion queries). With a switch that turns those into
+`MTL4VisibilityOptionDevice` while the game runs, the menu went from 14.7 to 15.5, 14.6 to 15.5
+and 14.8 to 15.6 fps in one session, 15.0 to 15.6 in a second, 14.7 to 15.4 and 14.7 to 15.5
+in a third. Doing so only for the barriers that order
+the driver's own work (indirect-draw patching, tessellation and geometry emulation, render
+pass restarts, 30 sites in the draw and dispatch paths) gained nothing (14.7 against 14.6 and
+14.7): the cost is in the barriers that carry the application's own.
+
+`tools/metal-probes/alias-visibility.m` shows when the stronger option is needed: a write
+through a placed buffer, then a read through a placement-sparse buffer whose pages map the same
+heap memory (or the other way round), reads stale data in every word unless the barrier uses
+`ResourceAlias`; `Device` is not enough. One buffer, one sparse buffer, and a texture and a
+buffer placed at the same heap offset read correctly with `Device`, and even with no flush. So
+the stronger flush is needed when memory is reached both through a sparse resource and
+through another address. Subnautica 2 creates a sparse buffer and a sparse image at startup
+(vkd3d-proton makes them only for reserved resources), so a device-wide rule ("device flushes
+until a sparse resource exists") would not help it, and deciding per command buffer at
+recording time misses command buffers recorded before memory became aliased and run after.
+Open: a rule that is correct for those and still cheap; dropping every barrier, measured as an
+upper bound, hangs the game.
+
+**Where the frame goes instead.** Not to the quality settings: with every scalability group at
+Low the menu runs at 17 to 18 fps against 15, still with about 250 command buffers, 300 compute
+and 115 render encoders a frame. Not to the CPU: the game uses about 1.4 cores in gameplay and
+no thread is near 100%. Not to robust buffer access: a build that drops every bounds check (a
+measurement only; Direct3D 12 needs them) runs the menu at 16 fps. Not to the number of barriers:
+merging each encoder's producer barriers into one at its end (they order only later encoders)
+changed nothing (14.9, 15.0, 15.0 against 14.8, 15.0, 15.0). The busy time KosmicKrisp's local
+timing reports sums command buffers' start-to-end spans, which overlap; it counts waits.
+
+`tools/metal-probes/encoder-cost.m` measures what encoders cost the GPU on the M4. A compute
+encoder costs about 16 to 18 µs however little it holds (from the slope between 300 and 3,000
+encoders, one tiny dispatch each), and work shorter than that hides inside it; a separate
+command buffer about 21 µs; an empty render encoder 40 to 50 µs, whatever its size or load and
+store actions. A barrier inside one encoder costs about 1.3 µs. The same layout through the
+legacy API costs 1 µs per encoder, but only because nothing orders those encoders: with a fence
+between them it costs 23 to 31 µs. Metal 4 encoders appear to be ordered even without barriers,
+so the cost is that of an ordered encoder boundary, not of Metal 4. (Reviewed by a second
+agent, which found the first legacy comparison unfair; the fenced mode is its correction.)
+
+Per-encoder GPU timestamps at Low (a local build) put 14 of the frame's 40 ms of encoder time
+in about 164 compute encoders a frame labelled "Query_Resets": for each command list with
+queries, vkd3d-proton records a separate command buffer holding only its `vkCmdResetQueryPool`
+calls, and KosmicKrisp runs each reset as a compute dispatch between a queue-wide consumer
+barrier and a producer barrier. About 70 more a frame hold only the `write_u32` dispatch a
+timestamp outside a render pass needs. A switch that skips timestamp-pool resets and writes a
+timestamp with no encoder open on the command buffer (measurement only: neither is correct,
+a reset query must read unavailable and a command-buffer timestamp waits only for its own
+command buffer) gained about 6% (15.0 to 15.7, 14.9 to 15.9, 15.0 to 15.9, then 14.9 to 15.9
+and 15.0 to 15.7); skipping the resets alone gained 3%, the timestamps alone nothing.
+Open: a correct way to order query resets and timestamps without an encoder each. Metal 4's
+command-buffer `resolveCounterHeap` writes memory in GPU order without an encoder, and
+invalidated counter entries resolve to 0, but how such writes order against earlier encoders
+needs probing first.
+
+## Each command buffer's timestamp resolves cost Subnautica 2 a quarter of its frame rate (fixed in part, #117, issue #61)
+
+Subnautica 2 pinned at 25% resolution (`r.ScreenPercentage` with `r.DynamicRes.Min/MaxScreenPercentage`
+at 25 in Engine.ini; the device profile's dynamic resolution overrides the percentage alone) ran at
+18.4 fps against 14.6 at full size, so most of its frame does not shrink with resolution. A local
+build that labelled every Metal command buffer with vkd3d-proton's debug name and its contents found
+about 48 command lists a frame with no copy, clear, barrier or pipeline in them, each about 137 µs
+of GPU time (median), with the GPU running one command buffer at a time most of the frame. They
+hold timestamps. A switch that skips timestamp writes while the game runs (the queries then read 0:
+measurement only) raised it from 18.4 to 24.9 and 18.5 to 24.6 fps in one session. #114 found no
+gain from skipping timestamps in the menu at Low; the game itself writes many more.
+
+What a timestamp costs depends on how it is written (`tools/metal-probes/timestamp-cost.m`,
+`resolve-cost.m`, M4, macOS 27.2.1). A precise timestamp in a compute encoder costs the GPU
+nothing measurable; one on the command buffer after an encoder 7 to 20 µs; a `resolveCounterHeap`
+about 75 µs per call when work follows it, whether it resolves one entry or 256, and almost
+nothing in a command buffer after all the work. KosmicKrisp ended every command buffer that
+wrote a timestamp with its resolves. Resolves in a later command buffer read every earlier
+command buffer's timestamps: no zeros in 1,200 checks, with API validation on.
+
+**Fix (Mesa 0098).** Command buffers leave their resolves to the queue, which collects a
+submission's and resolves them in one command buffer after it, before the submission's signals.
+A command buffer that copies or resets timestamp queries whose resolves are still pending from an
+earlier command buffer of the submission gets them resolved first; one that copies or resets its
+own resolves them in place, as before. `tests/mac/vk-timestamp-resolve-order.c` writes timestamps
+in one command buffer and copies, resets and rewrites them in later ones of the same submission:
+it passes 200 iterations; with the early resolve removed, the copies read 0 in all 200. The 19,333
+query pool, pipeline timestamp and command buffer cases of the CTS give the same results with and
+without the patch (18,446 pass, 887 skip).
+
+Subnautica 2 with it: 21.0 fps at 25% (18.4 before) and 16.6 at full size (14.6), about 14%,
+with about 5,800 Metal commits a second against 4,800. Resolving only once a frame, at the
+present (a local experiment, not correct for reads from the CPU in between), gave 21.4 against
+21.2: the rest of the 25 fps is not in the resolves.
+
+**Where the rest went.** Switches in one session (each alone or with the others, two rounds, about
+21.2 fps with none): skipping the barrier that ended every encoder with a timestamp (all stages to
+the blit stage, with the `ResourceAlias` cache flush) gave about 0.7 fps, skipping the
+command-buffer timestamp after a render encoder about 0.5, skipping the precise timestamp in a
+compute encoder about 1.4 more on top of both. That last one costs nothing in the probe: in the game
+it does.
+
+The precise compute timestamps were also wrong. `resolve-cost.m` writes one after a dispatch in each
+of 200 command buffers committed together and resolves them after: 3 to 5 read earlier than the one
+before, and 57 to 59 when the barrier after them only orders execution (`MTL4VisibilityOptionNone`).
+A precise timestamp waits only for the work of its own encoder, while Vulkan takes a bottom-of-pipe
+timestamp after all earlier commands; the CTS has no case that overlaps command buffers like this.
+Timestamps written with the command buffer's `writeTimestampIntoHeap` after each encoder never
+decreased.
+
+**Fix (Mesa 0099).** A timestamp written while a compute encoder is open now goes the way of one
+written in a render encoder (0092): all of an encoder's timestamps resolve from one entry, written
+on the command buffer after the encoder ends. One written with no encoder open is taken on the
+command buffer at once. The dispatch before each compute timestamp and the barrier after the
+encoder go. Subnautica 2 at 25%: 21.6 and 21.6 fps against 21.2 and 21.2 with 0098 alone,
+alternating sessions; at full size 16.9 and 16.9 against 16.7. The query CTS gives the same results.
+The command-buffer timestamps cost the rest: about 3 fps at 25%. Taking all of a command buffer's
+timestamps at its end would remove most of them, but every pair in one command list would then
+measure 0, and Unreal's dynamic resolution and GPU profiler time passes within one.
+
+## Retina mode at 192 DPI, and a fullscreen game's pixels 1:1 (#85, issue #210)
+
+Since #45 a program sees a Retina display at its backing pixels (3024×1964 for a 14" MacBook Pro's
+panel), but Wine still answered 96 DPI. Windows gives such a panel 200%: a DPI-aware program reads
+192 DPI and sizes its interface for it, and one that isn't is drawn at 96 DPI and enlarged 2× by the
+system. At 96 DPI on real pixels, a program that sizes itself in pixels (Geode's installer, a
+launcher, Wine's own `notepad`) came out at half its size, and a windowed game that isn't DPI aware
+too.
+
+Wine has all of Windows' machinery: per-monitor DPI, DPI virtualization of window rects, mouse and
+surfaces, scaled window surfaces for GDI, and for Vulkan a swapchain at the program's size stretched
+by the driver (`VK_EXT_swapchain_maintenance1`, which KosmicKrisp has). Its DPI is `LogPixels`,
+Wine's version of Windows' Scale setting; with none set in the prefix it fell back to 96.
+
+Wine patch 0055 takes 192 in Retina mode when the prefix sets no `LogPixels`, reading the Mac
+driver's `RetinaMode` the way the driver does, for the whole prefix. `LogPixels` set by the user
+still wins and `RetinaMode=n` keeps 96. A prefix keeps `LogPixels` in two other places, neither the
+user's setting: `HKCU\Software\Wine\Fonts` (the DPI Wine's font cache was built at; it is rebuilt
+when the DPI changes) and the machine-wide fallback 96 from `wine.inf`, which 0055 reads after
+Retina mode. Steam game prefixes made by 0.4.1 have no `Control Panel\Desktop\LogPixels`, so they
+get 192 too.
+
+`tests/win/dpi-surface.c` sets the process's awareness, opens a captioned 800×500 window or a
+borderless one covering the monitor, fills it every frame through GDI, Direct3D 9 (Wine's), Direct3D
+11 (DXMT) or OpenGL (Zink), and prints what the program is told. Built-in display, Retina mode, no
+`LogPixels`, with 0055 and 0056:
+
+| Awareness | DPI (system, window) | Screen | Captioned 800×500 on the Mac | Borderless draws at |
+|---|---|---|---|---|
+| unaware | 96, 96 | 1512×982 | 784×522 points (2×) | 1512×982 (GDI, D3D9, D3D11, GL) |
+| system aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 |
+| per-monitor aware | 192, 192 | 3024×1964 | 392×276 points | 3024×1964 (D3D9, D3D11, GL) |
+
+Before 0055 every row was the third one at 96 DPI. The display mode list is not scaled for any of
+them (`EnumDisplaySettings`: current and largest mode 3024×1964), as on Windows (SDL issue 16063
+reports a DPI-unaware process on Windows reading the monitor at 96 DPI and the desktop mode at full
+size).
+
+**A program that holds a mode it set.** A fullscreen game sets a display mode, and its Direct3D
+layer sizes the window to it. At 192 DPI that broke for a program that isn't DPI aware, because the
+monitor is reported at 96/192 of its size to it (`tests/win/d3d9fs.c`, `d3d11fs.c`, 32-bit D3D9 and
+64-bit D3D11, unaware):
+
+| Mode | Wine's D3D9 | DXMT | mtld3d |
+|---|---|---|---|
+| 1920×1080 | window 1920×1080, monitor 960×540 | window shrunk to 960×540 under a 1920×1080 picture | window 1920×1080, monitor 960×540 |
+| 3024×1964 | window 3024×1964, monitor 1512×982 | window 1512×982 under 3024×1964 | window 1512×982 under 3024×1964 |
+
+A window twice the monitor, or a picture twice the window: the game lays its menu out in a part of
+the frame and the mouse reaches half of it. mtld3d upstream found the same on any Wine prefix not at
+96 DPI and warns about it (athei/mtld3d#906, "Warn when Wine scales a DPI-unaware fullscreen game
+window"), naming the `HIGHDPIAWARE` compatibility layer as the remedy.
+
+Windows is reported to scale a monitor at 100% at a resolution other than its own (a comment in
+SDL's Windows backend, commit e72b3d8); what it does for an unaware program in fullscreen at the
+native resolution is not documented, and Microsoft's own high-DPI page calls virtualization
+insufficiently documented. Wine patch 0056 gives a program the mode's pixels 1:1 in both cases while
+it holds a mode it set with `CDS_FULLSCREEN`: the source records it (`Fullscreen` in its registry
+key) until the mode is given back, its monitor reports 96 DPI and carries `MONITOR_FLAG_UNSCALED`,
+and a window on it keeps its own DPI there (wineserver gives it its awareness's DPI and the scale to
+match) and maps to the mode's pixels unscaled (win32u), whatever its awareness: a system-aware
+program at 192 DPI is 1:1 as well. wineserver gives every top-level window its monitor's DPI again
+when the monitors change, not only when the window moves. The native-resolution case is our reading,
+not documented Windows behaviour.
+
+mtld3d left the display alone when the requested mode was already current, so Wine never learned
+that a game in fullscreen at 3024×1964 held it. mtld3d patch 0004 sets the mode once as a temporary
+change even then, remembers it, and gives it back on restore even when its size is the registry's;
+a later `Reset` or re-activation at the same mode still changes nothing. DXMT and Wine's D3D9 always
+set it.
+
+With 0055, 0056 and mtld3d 0004, every case above comes out with window, monitor and picture alike:
+1920×1080 and 3024×1964, for D3D9 (Wine's and mtld3d) and DXMT, unaware and system aware (the
+`~ HIGHDPIAWARE` layer). After the game leaves fullscreen the monitor is 1512×982 to the unaware
+program again.
+
+Games from Steam on a runtime packaged from this branch, built-in display, BenQ RD280UG connected
+(2×, 3840×2560), each probed while running with `tests/win/window-report.c` (run in the game's
+prefix with the same Wine; it reports every top-level window's awareness, DPI and rectangles in
+real pixels, and each monitor's mode):
+
+| Game | Awareness | Its setting | Given |
+|---|---|---|---|
+| Geometry Dash (cocos2d, GLFW) | per-monitor | borderless at desktop size | 192 DPI, window 3024×1964 |
+| Teardown | per-monitor | fullscreen 1512×982 | mode held, monitor and window 1512×982, 96 DPI (unscaled) |
+| Portal 2 (mtld3d) | unaware | borderless 1512×982 | 96 DPI, window 1512×982 enlarged to 3024×1964 |
+| Five Nights at Freddy's | unaware | fullscreen 1280×720 | mode held, monitor and window 1280×720 |
+
+Subnautica did not start in that round (Steam's launch-option dialog, as before). The pictures, the
+menus' size and the mouse were not checked on screen.
+
+Open:
+
+- **Windows' exact behaviour** for an unaware program in fullscreen: measured since, in #86. Direct3D
+  fullscreen makes the program DPI aware and Windows remembers it; a plain mode change stays
+  virtualized. 0056's rule is to be replaced.
+- **Every display is 2×.** winemac's Retina mode doubles every display's points, so a monitor macOS
+  shows at one pixel per point gets twice its pixels and 192 DPI, and a scaled mode its backing
+  size rather than its panel's (issue #223). Each display at its panel's pixels and its own scale
+  (96 × panel pixels / points) needs winemac's single ×2 conversion made per display.
+- **A window that covers the screen** is 1482×962 points at 6,5 or 15,10 on the 1512×982 built-in
+  display (`tests/mac/window-id.swift`), with or without these patches; not yet looked into.
+- The pictures were not checked on screen: this session had no Screen Recording permission for
+  `screencapture -l`.
+
+## What Windows does with DPI in fullscreen, measured (#86, issue #210)
+
+#85 had no Windows machine and marked two of its rules as readings. A Windows 11 VM now answers
+them: Windows 11 Pro 26H2 (build 26300.9457) under KubeVirt, a virtio GPU (`viogpudo`, 46 modes up
+to 5120×2160) at 3840×2160, which at 200% gives an unaware program 1920×1080, the shape of the
+MacBook's case. Programs run in the logged-in desktop session through a scheduled task. Outputs are
+in `tests/win/reference/`.
+
+Windows has two ways to set the scale. **Custom scaling** (`LogPixels` with `Win8DpiScaling` = 1)
+gives every display and every mode one DPI; it is the model Wine has. The **per-display scale** in
+Settings (`DisplayConfigSetDeviceInfo`; `HKCU\Control Panel\Desktop\PerMonitorSettings\<monitor>`
+`DpiValue`, steps above the recommended scale) is what users have. `tests/win/display-scale.c` reads
+and sets it. Both were measured at 200% (system DPI 192).
+
+**A borderless or windowed program** behaves as #85 has it, under both settings
+(`tests/win/dpi-surface.c`): unaware, 96 DPI and 1920×1080, its window enlarged 2×; system or
+per-monitor aware, 192 DPI and 3840×2160; the current and largest mode unscaled for all of them.
+Windowed D3D9, D3D11 and OpenGL change nothing.
+
+**Exclusive fullscreen makes an unaware program DPI aware** (`tests/win/fs-awareness.c`, each case on
+a fresh copy of the program, compatibility entries cleared first):
+
+| Unaware program does | During the run | Saved |
+|---|---|---|
+| D3D9 `CreateDevice` with `Windowed = FALSE`, any size, the native one too | process, thread and existing windows turn per-monitor aware at the call; 192 DPI; stays aware after the device is released | `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`: `<exe path> = HIGHDPIAWARE` |
+| DXGI `SetFullscreenState(TRUE)` (creating the swapchain changes nothing) | the same, at that call | the same |
+| D3D8 `CreateDevice` with `Windowed = FALSE` (32-bit; `d3d8.dll` has no 64-bit build) | the same as D3D9 | the same |
+| DirectDraw `SetCooperativeLevel(DDSCL_EXCLUSIVE \| DDSCL_FULLSCREEN)` and `SetDisplayMode` | stays unaware; the mode is virtualized | nothing |
+| `ChangeDisplaySettings`, with or without `CDS_FULLSCREEN` | stays unaware; the mode is virtualized | nothing |
+
+Only a program that never set an awareness is switched, and to per-monitor aware version 1 (not v2).
+One that set unaware, GDI-scaled unaware or system aware itself stays virtualized in fullscreen (an
+explicitly unaware one sees 1097×617 in a 1920×1080 mode, a system-aware one 2194×1234), but
+Windows writes the entry for it too. The entry, written by Windows or by hand, gives per-monitor
+aware v1 at startup, before the program runs, and the program's own `SetProcessDpiAwarenessContext`
+then fails: every later launch is per-monitor aware whatever it asks for.
+
+Every later launch of that executable starts per-monitor aware from its first instruction, so its
+windowed and borderless modes then get the real pixels too. A game in exclusive fullscreen therefore
+gets the mode's pixels 1:1, as 0056 gives it, but by becoming DPI aware, and it stays aware after
+leaving fullscreen and on every later run. 0056's rule (1:1 while a mode set with `CDS_FULLSCREEN`
+is held, whatever made the change, scaled again afterwards) is not Windows' behaviour.
+
+**A plain mode change stays virtualized**, at a scale that depends on the setting:
+
+| Unaware, mode set by `ChangeDisplaySettings` | Custom scaling 200% | Per-display 200% |
+|---|---|---|
+| 3840×2160 (native) | 1920×1080 (200%) | 1920×1080 (200%) |
+| 1920×1080 | 960×540 (200%) | 1097×617 (175%) |
+| 1280×720 | not measured | 1280×720 (100%) |
+
+With the per-display scale, Windows gives each mode its own scale: the largest of the steps 100, 125,
+150, 175 and 200% up to the user's that leaves the screen at least 600 lines high. All 23 modes the
+display offers fit that rule (`win11-26300-permonitor200-mode-scale.txt`): 1920×1080 gets 175% (617
+lines), 1440×900 and 1280×1024 150% (600 and 683; width does not count), 1024×768 125%, 1280×720 and
+800×600 100%, 1600×1200 and up 200%. A D3D11 window in a 1920×1080 mode reported DPI 168 there.
+The display reports no physical size, so its recommended scale is 100% in every mode; on a panel
+whose recommended scale differs per mode, the user's setting is steps above that, which this VM
+cannot show. SDL's "100% at non-native resolutions" holds for small modes only.
+
+**Window frames differ** from Wine's (an 800×500 client area through `AdjustWindowRect` and
+`CreateWindow`): Windows 11's frame is 8 px left, right and bottom and 31 px top at 96 DPI, Wine's 4
+and 30, as Wine's default `PaddedBorderWidth` is 0 and Windows 10 and 11 use 4 px. `AdjustWindowRect`
+and the frame drawn agree in Wine, so the client area comes out right. At 200% a system-aware
+program asking for its client area at 100,100 gets it at 100,130 on Hadron: `AdjustWindowRect` is
+right (window top at 44), but macOS moves a titled window whose title bar would be under the menu bar,
+and the program sees the move. Asked for at 100,400 it lands there.
+
+Wine patches 0056 to 0059 and mtld3d and DXMT patches follow this, replacing #85's 0056 and mtld3d's
+0004: win32u gives each mode its own DPI when the user has not set `LogPixels` (with `LogPixels`,
+Windows' custom scaling, every mode keeps it), looks the `Layers` entry up by full path before the
+file name and makes `HIGHDPIAWARE` per-monitor aware, and a new `user32.__wine_enter_exclusive_fullscreen`
+does what Windows does on entering exclusive fullscreen: it writes the entry and, for a program that
+never set an awareness, makes the process per-monitor aware and gives its existing windows that
+context (a new wineserver request, `set_window_dpi_context`), with their rectangles' numbers as
+before. Wine's D3D9 and D3D8 (device created or reset fullscreen) and DXGI (`SetFullscreenState`, a swapchain
+created fullscreen), mtld3d (`fullscreen::enter`) and DXMT (`EnterFullscreenMode`) call it before
+they change the mode or the window. The same cases on Hadron, built-in display at 3024×1964, no
+`LogPixels`:
+
+| Unaware program does | Windows 11 | Hadron |
+|---|---|---|
+| D3D9 fullscreen 1920×1080 (Wine's D3D9, mtld3d) | per-monitor aware, mode 1:1, entry saved, next launch aware | the same |
+| D3D9 fullscreen at the native size (mtld3d) | the same | the same |
+| DXGI `SetFullscreenState` (DXMT) | the same | the same, but the mode stays the desktop's |
+| D3D9 fullscreen, unaware set explicitly | stays unaware, 1097×617, entry saved | the same |
+| plain mode change to 1920×1080, 1280×720 | 1097×617 (175%), 1280×720 (100%) | the same |
+
+The windowed and borderless matrix is unchanged.
+
+**A window's DPI follows its monitor's lazily on Windows** (`fs-awareness.c` with the monitor's
+DPI, a new window's and every `WM_DPICHANGED`; `win11-26300-permonitor200-fullscreen-window-dpi.txt`).
+A mode change sets the monitor's DPI at once (168 in 1920×1080, which a new window gets), but an
+existing per-monitor window keeps its DPI until it is next moved or sized, and then gets
+`WM_DPICHANGED` with the new one. A program already aware that sets 1920×1080 with
+`ChangeDisplaySettings` keeps 192 until it moves its window, then is told 168. D3D9 sizes its
+window before the mode changes, so its window keeps 192 throughout and is told nothing (64- and
+32-bit, five runs); DXGI tells its window 168 on entering and 192 on leaving. Direct3D 8 makes a
+program DPI aware and saves `HIGHDPIAWARE` as D3D9 does; DirectDraw's exclusive mode does neither.
+
+Wine sent no `WM_DPICHANGED` and gave every window its monitor's DPI at once. 0060 keeps the
+monitor DPI a window's coordinates are in as it was and adds the DPI its program was last given:
+wineserver sets it at creation, when the process becomes DPI aware and when a top-level window is
+moved or sized, `GetDpiForWindow` returns it, and win32u sends `WM_DPICHANGED` when a move changed
+it. mtld3d 0005 sizes the device window for the mode before setting it, as Windows' D3D9 does. That
+was not enough on a Mac: Cocoa pushed the window, at the top of the screen, below the menu bar
+(to 33 points), and the move after the mode change gave it 168. 0061 leaves a window that reaches
+only into the menu bar where the program put it, as Windows does, and hides the menu bar (and the
+Dock with it, as Cocoa requires) while such a window shows and the app is active; the menu bar
+comes back when the pointer reaches the top edge. With the three, Hadron gives the same answers as
+Windows for D3D9, the mode change and DirectDraw
+(`hadron-retina192-fullscreen-window-dpi.txt` has the run before them).
+
+The first 0061 decided on each window's Cocoa frame, and counted empty windows. WiX's installers
+(every Visual C++ redistributable a game's install script runs) keep a visible 0×0
+`WixBurnMessageWindow` at the top-left, which winemac shows as an empty-shaped 1×1 window in the top
+row. That hid the menu bar; Cocoa re-placed the window for the new layout (to y = 447 on the BenQ),
+which brought the menu bar back; Wine put the window back (`REASSERT_WINDOW_POSITION`, 26,000 times
+in 15 s), and so on. The window's thread never got out of handling those events to its posted
+`WM_CLOSE`, and Burn waits 15 s for it at shutdown, in each of its two processes: Among Us's first
+launch on the test build took 75 s, 65 of them in the x86 and x64 redistributables, each finished
+after 2 s. `tests/win/close-message-window.c` does what Burn does: 15 s and still running with the
+first 0061, 55 to 81 ms with the fixed one, 78 ms on Windows (win11 VM), 77 ms without 0061. 0061 now
+decides on where Wine put the window (`wineFrame`) and leaves out windows without visible content
+(`presentsVisibleContent`); a 600×400 window at y = 0 still stays there with the menu bar hidden.
+
+Open:
+
+- A DXGI swapchain made fullscreen without `DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH` changed the mode
+  on Windows (to 1920×1080, even for a 3840×2160 buffer); DXMT keeps the desktop mode. Not DPI;
+  not yet understood.
+- A D3D8 window in a 1920×1080 mode ends at 168 on Windows and stays there after the release,
+  without `WM_DPICHANGED`, where D3D9's keeps 192: not understood. Hadron's (wined3d) keeps 192.
+- When the mode is restored, Windows sizes a window that covered the screen to the restored screen
+  (and tells it 192); Hadron leaves it at the mode's size.
+- DirectDraw and Direct3D 8 measured on Windows (above); Wine's `d3d8` calls the new export (0059),
+  `ddraw` rightly does not. Neither has been run on Hadron yet.
+- Wine reads the `Layers` entry (win32u `sysparams.c`) but makes `HIGHDPIAWARE` system aware; on
+  Windows 11 the same entry, written by Windows or by hand, with or without `~`, starts the program
+  per-monitor aware v1. Not yet compared on an older Windows.
+
+## A written copy-on-write page stayed PAGE_WRITECOPY, which stops Chromium's renderers (#87, issue #232)
+
+**Symptom.** Every renderer of the Battle.net launcher (CEF, Chrome 108, 32-bit) stopped on a
+breakpoint right after start. The reporter disassembled it: V8 freezes its flags with
+`VirtualProtect(page, 4096, PAGE_READONLY, &old)` on a page of `libcef.dll`'s `.data` it wrote, and
+breaks unless `old` is `PAGE_READWRITE`.
+
+**Measured** (`tests/win/writecopy-image.c`, `writecopy-file.c`; `win11-26300-writecopy.txt`):
+Windows reports a `PAGE_WRITECOPY` page, in an image's writable section or a `FILE_MAP_COPY` view,
+as `PAGE_READWRITE` once it has been written (`PAGE_EXECUTE_WRITECOPY` as `PAGE_EXECUTE_READWRITE`),
+in `VirtualQuery` and as `VirtualProtect`'s old protection; unwritten pages stay `PAGE_WRITECOPY`,
+page by page. A `ReadFile` into an unwritten page counts as a write. Hadron, and upstream Wine on
+every platform, reported `PAGE_WRITECOPY` for all of them: Wine maps copy-on-write pages writable
+and never sees the first write. Wine's kernel32 tests mark this `todo_wine`. It is not the 16 KiB
+host page the reporter suspected. Proton has no general fix either, only a switch that reports
+any copy-on-write page as written once `VirtualProtect` is called on it, and a GTA V special case.
+
+**Fix** (wine 0064): copy-on-write pages are mapped read-only, and the fault handler makes the
+faulting page writable and reports it as written from then on, as write watches already work; the
+kernel's writes into them (`read()`, `recvmsg()`) copy the pages first, and 0062 and 0063 cover the
+kernel writes that did not (below).
+Tracking starts once the signal handlers are installed (Wine writes into its own `ntdll.dll`'s
+data before that), and relocations write an image while it is temporarily writable instead of
+taking a fault per page. Hadron's output is now identical to Windows' (`hadron-writecopy.txt`).
+
+**Subnautica's water** (found on the mini after the first version): the title screen's sea came out
+as spiky mountains with 0062's first version, and correct without the tracking. Bisected with local
+switches (never committed): not the faults, not executable pages, not the pages reported as
+`PAGE_READWRITE`; only cryptbase's pages. cryptbase fills its random pool, a static buffer in its
+`.bss`, through `NtQuerySystemInformation(SystemInterruptInformation)`, and ntdll's `get_random()`
+had `read()` from `/dev/urandom` write straight into it (macOS has no `getrandom()`). The kernel
+does not fault on a read-only page: `read()` failed with `EFAULT`, the error was ignored, and
+`RtlGenRandom` returned zeros for the pool's first fill (`tests/win/writecopy-random.c`: 242 of 1024
+bytes zero, Windows 4 to 9). The game's water noise was built from them. Wine 0062 has the kernel
+write into a stack buffer and copies from it.
+
+The same class, found by an audit of ntdll's Unix side and fixed by wine 0063: a server reply is
+`read()` into the caller's buffer, and `EFAULT` there ends the thread (`GetTokenInformation` into an
+unwritten static buffer killed the probe `writecopy-replies.c` with "wine client error: read: Bad address");
+`getsockopt()` and scatter reads wrote straight into the caller's buffer too. 0063 writes to each
+page of such a buffer first, atomically and without changing it, so the page faults and is copied
+before the kernel writes. Write-watched pages had the same problems in upstream Wine.
+
+And a race in the first version: two threads making their first write to the same page both
+faulted; the second found the page already copied and got an access violation (`writecopy-race.c`: about
+2,200 per run, Windows 0). The second fault is now retried.
+
+**Limits.** With host pages larger than Wine's, the first write to a host page would count for
+all its pages, as write watches do. A write by another process (`WriteProcessMemory`) leaves the
+page reported `PAGE_WRITECOPY`. Every first write to a copy-on-write page now costs a fault, as
+on Windows: about 1,700 in Subnautica's start, not measured as time.
+
+**Open.** Point 2 of #232 (the GPU process presenting into another process's window) and point 3
+(Warcraft II: Remastered's `ClientSdk.dll` execute fault) are separate; point 3 is #134.
+
+## Retina mode doubled a 1x display: games drew four times its pixels (fixed, #118)
+
+The library round on the mac-mini (2026-12-13), whose display is 1920×1080 at one pixel per point,
+found Unity games GPU-bound at a 3840×2160 drawable (Metal HUD): Subnautica: Below Zero 34-37 fps
+at 34-39 ms of GPU time, Colony Survival 30-34 fps, TerraTech 27 fps at 64 ms for a grass field,
+Besiege, Species. TerraTech's own launcher chose "3840 x 2160", and Universe Sandbox's Player.log
+says "Applying resolution: 3840 × 2160". Set to a 1920×1080 window, Universe Sandbox covered about
+960×540 points of the screen and its GPU time fell from 78-94 ms to 21 ms.
+
+Wine's Retina mode counts two pixels to a point everywhere: it doubles the size of a display's
+original mode (`create_mode_dict`, `find_best_display_mode`) and sets every layer's
+`contentsScale` to 2. It was written for Retina displays, and upstream leaves it off; Wine patch
+0031 (#45) turned it on by default, on any display. The guide listed the case of a 1x external
+monitor as a limit; on a Mac whose main display is 1x (a Mac mini or Studio with a 1080p or 1440p
+monitor) every game that takes the desktop's size drew four times the display's pixels, and
+win32u's 192 DPI (#85) followed.
+
+Wine patch 0062 turns Retina mode on by default only when the main display has more pixels than
+points. Every process of a prefix has to agree on it, so both winemac and win32u (for its default
+DPI) read the main display's mode recorded for the Wine session (`Initial Display Mode`, written by
+winemac before it changes a mode), or its current mode when none is recorded yet. `RetinaMode` in
+the registry still decides when set. Checked: the test of the mode (`CGDisplayModeGetPixelWidth`
+greater than `CGDisplayModeGetWidth`) gives 3024 > 1512 on a MacBook Pro's panel and 1920 = 1920 on
+the mini's display. Open: Retina mode is still one setting for all displays (a 1x monitor beside a
+MacBook, or a MacBook's panel beside a 1x main display); a scale per display, as Windows has, is
+the general fix.
+
+## A fullscreen D3D9 game that loses the focus is minimised and its device lost (#95, issue #178)
+
+Issue #178: in fullscreen, clicking another window left Five Nights at Freddy's as a small window
+in the corner of the screen. `tests/win/d3d9-focus-loss.c` makes a fullscreen device at 1280×720,
+presents, and logs its window and the device while the focus goes elsewhere and comes back.
+
+On Windows 11 the window is minimised once the focus is gone, the desktop's mode is back, and
+`TestCooperativeLevel` answers `D3DERR_DEVICELOST`. Wine's d3d9 tests check the same, and that a
+plain device then answers `D3DERR_DEVICENOTRESET` until the program calls `Reset`, which sets the
+mode again. mtld3d put the desktop's mode back but left the window in place and never lost the
+device, a choice its conformance notes recorded. The window kept the rect of the game's mode: a
+1280×720 corner of the desktop.
+
+Two fixes, both needed:
+
+- **mtld3d patch 0007** loses the device and minimises the window on `WM_ACTIVATEAPP FALSE`,
+  unless the device was created with `D3DCREATE_NOWINDOWCHANGES`. Until the program's `Reset`,
+  `Present` answers `D3DERR_DEVICELOST` and sends what the frame recorded without showing it, so
+  uploads recorded in it aren't lost. An extended (D3D9Ex) device isn't lost: its presents answer
+  `S_PRESENT_OCCLUDED`, and its mode comes back on activation, as before.
+- **Wine patch 0062.** Minimising alone made FNaF come back black. Restored from the Dock, the
+  window came back at 3840×2160: winemac took the Cocoa frame as the restored rect, and that frame
+  had been set while the game's 1280×720 mode was mapped onto the whole screen. FNaF's last
+  `WM_SIZE` was then 3840×2160, and it drew its frame at (1280, 720), off its back buffer
+  (mtld3d logged the rejected `StretchRect`). A `Reset` doesn't correct that: like native D3D9,
+  mtld3d keeps its own window moves from the program. AppKit restores a window to the frame it
+  had, so the frame only says something new when AppKit moved it. winemac now keeps win32u's
+  restore rect unless it did, and the restore sends `WM_SIZE` 1280×720, as Windows does.
+
+Wine's d3d9 tests (`device`, `d3d9ex`, i686 under Hadron's Wine, mtld3d enabled), before and
+after: `test_wndproc` 4253, 4294, 4298, 4416, 4420 and 4483, `test_lost_device` 12140–12195 and
+d3d9ex `test_wndproc` 3107 pass, and no other site moves. On the mini, FNaF goes to the Dock
+when another app takes the focus, and comes back fullscreen and drawing when restored from it.
+The white strip at the notch that #178 also describes came when the small window was clicked
+again; that path is gone, but it wasn't checked on a Mac with a notch.
+
+## WiX installers spun on the test build, and `scripts/stop` left some of them running (#116)
+
+Teardown's first launch on the mini's test build (0.4.1-dev.932d0f8, 2026-12-13) never started the
+game: Steam's install script ran `VC_redist.x86.exe` (Visual C++ 2022), whose two Burn processes
+(its `.cr` and `.be` copies) used about 90% of a core each for over 7 minutes. `sample` showed the
+main thread in winemac, in `-[NSApplication _setPresentationOptions:...]`, called from a
+`-[NSWindow _setFrameCommon:display:fromServer:]` notification, inside AppKit's
+`-[NSWindow _displayChangedSoAdjustWindows:]`, inside another `_setPresentationOptions`.
+
+That is the loop of the first version of 0061, the menu bar hiding of #86 (PR #230). Burn keeps
+visible 0×0 windows at (0,0), which winemac shows as 1×1 windows in the top row. The first 0061
+counted them, on their Cocoa frame: hiding the menu bar made AppKit re-place them, which brought the
+menu bar back, Wine put them back (`REASSERT_WINDOW_POSITION`, about 9,900 times per window in 22 s
+for three such windows of the `.be` process, `WINEDEBUG=+macdrv,+event`), and so on. 9606729 on
+`retina-dpi` (4 December) fixed it: 0061 decides on `wineFrame` and leaves out windows without
+visible content. The test build never got that fix: `test-latest` took 0061 from
+`writecopy-tracking`, which branched from `retina-dpi` before it. Release builds have no 0061.
+
+The 2022 x86 redistributable in a fresh prefix through `scripts/play` on the mini, with winemac built
+from the test build's source and with the same source and the fixed 0061:
+
+| Case | First 0061 | Fixed 0061 |
+|---|---|---|
+| `/install /quiet /norestart` | 41 s | 9 s |
+| the same over the 2019 one (an upgrade: Burn removes the older bundle with that bundle's Burn) | 74 to 75 s (3 runs) | 8 s (3 runs) |
+| `/install /passive /norestart` (Burn shows its progress window) | still spinning after 240 s | 9 s |
+| the 2019 x86 one alone | 40 to 44 s (18 runs) | 9 to 12 s |
+| `tests/win/close-message-window.c` (Burn's shutdown) | 15 s, then Burn gives up | 48 ms |
+
+With `/quiet`, the first 0061 cost two 15 s timeouts per bundle (#86's Among Us numbers); with a
+window shown, it did not end.
+
+### `scripts/stop` and the watchdog did not see every Wine process
+
+A `msiexec /qn ... REMOVE=ALL` of Teardown's run sat idle for 47 minutes after `scripts/stop`, its
+parent gone. `scripts/stop`, the watchdog's memory count and `runtime_in_use` (whether a runtime
+copy may be deleted) took for Wine processes only those whose command line has `C:\windows`,
+`C:\Program Files`, `Z:\` or `wine` in it, and lsof decided among those. A Wine process shows its
+Windows command line, which need have none of them: Burn's elevated copy runs as
+`C:\users\<user>\AppData\Local\Temp\{...}\.be\VC_redist.x86.exe -q -burn.elevated ...`, the
+older bundle it removes as `C:\ProgramData\Package Cache\{...}\VC_redist.x86.exe`, and a program
+can start `msiexec /qn ...` by its bare name. With the redistributable spinning, the test build's
+`scripts/stop` killed everything but the `.be` process and said "remaining Hadron processes: 0".
+
+Every Wine process is accounted (`ps -o ucomm`) under the name of the file it ran, which Wine does
+not change: `wine`, and `wineserver` for the server. The scripts now take processes by that name,
+skipping zombies, which keep only their name (the laptop had five `wine` zombies, which
+`runtime_in_use` would have counted as live processes it could not look at). The same run with
+the changed `scripts/stop` leaves nothing; `tests/mac/test-runtime-versions.sh` passes.
+
+Open: with the fixed 0061 and `WINEDEBUG=-all`, 3 of 38 runs of the 2019 redistributable never
+ended, all three within one half hour (none of the last 24): Burn's log ends `Exit code: 0x0`, but
+the bundle's first process stayed, idle, until killed. In one upgrade the older bundle's `.cr`,
+started by the 2022 one to remove it, spun in translated x86 code until killed. Neither happened in
+18 runs with the first 0061, whose 15 s waits change the timing, nor in 8 runs with `+process`. A
+race until shown otherwise; not caught live yet.
+
+## Steam's beta moved the tool name, and NotProton read it anyway (fixed, #115, issue #265)
+
+Steam 1796769581 crashed before sign-in for a reporter with Hadron set up; without Hadron it
+started. Upstream NotProton had the same report on beta 1795048523 (its issue #309, fixed in
+[`cfad0ba`](https://github.com/NotProtonNot/NotProton/commit/cfad0baaabd8cc447cc6362009c29e7013015e72)).
+That client grew the compatibility tool entry twice: the fields from the install path on moved by
+16, which the existing probe reads, and the fields from the gate flags to the display name moved
+by 8, which nothing read. NotProton read the tool name at the fixed 0x40, which on that client is
+another field, and `strcmp` on it in `np_compat_registered_tool` (reached from the
+`BIsCompatibilityToolEnabled` hook at client start) crashed Steam.
+
+The deeper fault was that a failed layout probe changed nothing: `hooks.c` ignored the probes'
+results, so the hooks installed on the baseline offsets and `np_compat_force_enable` wrote a byte at
+a guessed place in the manager on every compat query. Signatures resolving says only that the
+functions were found, not that the structures they touch kept their shape.
+
+NotProton patch 0010 ports `cfad0ba`: the head's shift comes from where `YldRegisterTool` loads the
+name, every head field goes through `np_compat_tool_off`, and a tool list is walked only after each
+name pointer reads (through `vm_read_overwrite`) as a short printable string. Patch 0011 installs
+the compat and webui hooks only when the tool layout, the name and the enabled flag all probe;
+otherwise the log says `hooks: Steam build N: the X probe failed ... Steam Play integration stays
+off`, and Steam runs as it would without Hadron. The log also names the running build (from the
+newest `package/steam_client_*.manifest`) next to the signature database it picked.
+
+On stable 1794536281 the probes, run against the installed `steamclient.dylib`, read a tail shift
+of +8, a head shift of 0 and the enabled flag at 0x810, so nothing changes there. The beta cases
+are upstream's instruction words from 1795048523 in `dylib/tests/compatcheck.c`; no beta client
+was run. `core/loader.c` still deletes Steam's `.crash` marker at every start (NotProton has done so
+since its first release, so that a leftover marker does not make Steam reinstall itself and drop
+the inserted library); it also hides a crash loop from Steam's own recovery.
+
+**Steam 1797451042, now Valve's stable client.** coodos reported the first crash on this build and
+tested the head-shift fix on it (PR #280). With 0010 and 0011 the probes pass there (tail +16, head
++8, enabled flag at 0x810) and all 8 hooks install, but two problems remained.
+
+The first was a startup race. The loader thread polls for `steamclient.dylib` and spends about a
+second resolving signatures. In that second this client loads its app manifests and runs its first
+compat pass, so it saw Steam Play off. `content_log.txt` shows `Loaded 15 apps` at 11:46:07 and
+`hooks: 8/8 installed` at 11:46:08. It then removed the Windows depots from the configuration of
+every installed Windows game: Subnautica, FNaF, Geometry Dash, Undertale, Mandagon, Among Us,
+Half-Life and Portal (`config changed : removed depots`). It marked them Update Required with
+delayed updates, and the Steamworks Shared commit deleted 171 files. Among Us then failed with
+AppError_29 "Invalid platform". This happened on both starts of 1797451042 and never on 1794536281,
+where the hooks happened to finish first.
+
+The flag had a second, separate problem on this client. Its `CCompatManager::Init` signature
+resolves to a method of another object. The log now says `hook_CCompatManager_Init: called on
+something other than the manager`, so `np_compat_force_enable` had been writing a byte at 0x810 of
+that object.
+
+Patch 0012 installs the steamclient hooks from a dlopen hook as the library is returned, before the
+client calls into it. It is upstream's loader change from `cfad0ba`, which 0010 had left out. Patch
+0013 ports upstream's `a3b107b` with the guard from `f130005`. Post-logon, Steam reads the flag once
+through the manager's first virtual (`LDRB w0,[x0,#flag]; RET`) and skips the compat pass on a 0.
+That vtable slot now forces the flag and answers 1. It is replaced only when it is that exact
+getter, at the probed offset, and only when all of 0011's probes passed. With a failed probe Steam
+Play stays off and the flag is never forced, which is the point of 0011. The Init hook forces the
+flag only on an object that carries the manager's vtable.
+
+Upstream's `f130005` also switched the getter from a vtable write to a code redirect through its
+new `island.c`, for users with AMFI validation disabled. That part was not ported.
+
+Tested on the mini with Steam 1797451042 over three starts. Each start logged `installing the
+steamclient.dylib hooks from dlopen` and then `first enabled query, the flag was 1`, and no start
+logged a `removed depots` line. On the first start Steam undid the earlier damage: Portal dropped
+the Mac depot 403 that the bad start had added (48 files). The other seven games' delayed updates,
+started from the Downloads page, each committed `0 updated, 0 deleted` against their Windows
+depots, since the files had never been removed. Steamworks Shared downloaded 161 MB and committed
+171 files. Among Us reached its menu on two starts, and Portal reached its menu.
+
+The second problem was the per-game compatibility page. This client builds it with template
+literals and calls helpers by name (`gt()`, ``A(`#…`)``), so the selecttool gates 0, 1, 2 and 5
+matched nothing and the page stayed unpatched. Patch 0014 adds the page as a third shape, selected
+by the backtick form of the probe. Its anchors follow upstream's `g_gates_selecttool_ui`, checked
+against the client's chunks (`chunk~5ad53110ba.js`). The graphics options need Steam's dialog
+section, checkbox and dropdown, which now come from a shared chunk (`chunk~1fa4b8f2ff.js`) under
+names that change with each build. Three fixes register them as `globalThis.MSCXUI` where that chunk
+defines them, as upstream does. On the mini a game's Properties showed Compatibility, with the tool
+picker offering Default and Hadron, and the Graphics panel under it.
+
+Upstream's newer signature database (1790904859.json) is not needed: the pinned 1789086785.json
+resolves 15/15 on 1797451042. Upstream's `b47693e` fixes a 1797451042 change in its multiple
+controller input fix, which this queue does not carry.
+
+**The review of 0010 to 0014.** Four points from an independent review, each fixed in the queue:
+
+- 0013 finds the manager's vtable through the RTTI pass, which took a type name only when it
+  occurred once in `__TEXT` with a NUL before it, and matched a typeinfo's name pointer exactly. On
+  Apple platforms a typeinfo whose name is not unique across images carries bit 63 in that pointer,
+  and a name in `__TEXT,__const` need not follow a NUL. Either would have left the enabled query to
+  the client, and with it the depot race. Patch 0015 ports upstream's `c7551df`, which collects up
+  to 64 copies of the name and lets the vtable shape choose; its cases run as `make rtticheck`
+  (four of the nine fail on the old resolver). A missing manager vtable is now logged as an error.
+- 0010 checked each tool name with one 64-byte `vm_read_overwrite`. A read that runs into an
+  unmapped page fails as a whole, so a short name near the end of a page failed, as did any name of
+  64 characters or more, and the first failure turned off the tool list until Steam restarted.
+  Patch 0016 reads to the page end and then on into the next page, up to 256 bytes. It gives up on
+  the layout only when no entry the client built reads; a wrong offset reads the wrong field of every
+  entry. A single entry that does not read is skipped, and no name is read through its pointer.
+  NotProton's own entry carries the name at the offset NotProton chose, so it does not count as
+  proof. The compatcheck cases for this fail three times on the old reader.
+- 0012 installed the steamclient hooks from the dlopen, but the steamui hooks (the page patches
+  among them) only from the loader thread, after its 60-second wait for `steamclient.dylib`. When
+  the library loaded after that, nothing installed them. Patch 0017 has a dlopen after the loader
+  thread's wait start a thread that installs them.
+- A failed probe (0011) leaves Steam Play off, and Steam then drops the Windows depots exactly as
+  in the race. `scripts/steam-status` now reports `unsupported` when the library's log from Steam's
+  last start says a probe failed or the signatures are out of date. Hadron.app then says "Hadron
+  needs an update", and the guide's Update Required section covers it.
+
+Tested on the mini with Steam 1797911173, which Steam had updated itself to since the entry above.
+The test used a copy of the 0.4.1-dev.622a5fb runtime with the new library and `steam-status`.
+Steam signed in. The probes passed (tail +16, head +8, flag at 0x810) and the getter was bound
+(`enabled query answered here`, `first enabled query, the flag was 1`). All 8 steamclient hooks and
+2 steamui hooks installed, and the compat page was patched (`[selecttool] 6 gates`). No tool name
+failed to read, and `content_log.txt` had no `removed depots` line. `steam-status` said `installed`
+on the real log, `unsupported` on logs ending in a failed probe or out-of-date signatures, and
+`installed` again once a later start followed.
+
+## vkd3d-proton named the copy stage after vkCmdUpdateBuffer; with precise barriers its query shader hung the GPU (fixed, #109)
+
+After the Mesa update of #103, a full run of vkd3d-proton's suite (585 tests, stress tests left out)
+found nine tests that pass on 0.4.1's driver but hang or fail on the new one:
+`test_query_occlusion`, `test_virtual_queries`, the three `test_render_pass_suspend_resume_opts_*`,
+the line and quad tessellation tests, and `test_write_buffer_immediate`. The test process sat in
+`kk_timeline_wait` on a Metal shared event that the GPU never signalled.
+
+**Found by narrowing the barriers.** A local KosmicKrisp build that widened every application
+barrier made the hangs go away. Widening only what a barrier waits for did too, and so did adding
+the compute stage alone (`MTL_STAGE_DISPATCH`); vertex, fragment and blit did not. Logging the
+application barriers that lacked the compute stage turned up one: source `COPY`, destination
+`COMPUTE_SHADER`, which KosmicKrisp maps to "after blit".
+
+vkd3d-proton records it after uploading a query list with `vkCmdUpdateBuffer`, before the compute
+shader that gathers query results from that list. The Vulkan specification puts `vkCmdUpdateBuffer`
+in the Clear Commands chapter, and `VK_PIPELINE_STAGE_2_CLEAR_BIT` is the stage of clear commands;
+`VK_PIPELINE_STAGE_2_COPY_BIT` covers copy commands. The barrier therefore does not order the
+upload. KosmicKrisp runs `vkCmdUpdateBuffer` as a compute dispatch and maps `CLEAR` to blit,
+fragment and dispatch, but `COPY` to blit only. Before its barrier rework every encoder ended in a
+full barrier, which hid the error; now the gather shader can read the list before the upload lands.
+Drivers whose copy and clear stages are the same hardware stage never show it.
+
+**The fix (vkd3d-proton 0005).** The query-list barrier names `CLEAR`. `WriteBufferImmediate`,
+which also writes with `vkCmdUpdateBuffer` and is tracked as a copy write, adds `CLEAR` to the
+tracked transfer stages and to the deferred `COPY_DEST` -> resource barrier, only when such a
+write is pending. With it, on the new driver: the hangs are gone, `test_write_buffer_immediate`
+passes, and the other tests give 0.4.1's results (`test_virtual_queries` and the quad tessellation
+tests keep the few failures they have on 0.4.1). No KosmicKrisp change.
+
+`test_unused_attachments_mix_and_match` fails a different number of checks on every run (1,978 to
+2,145 of 5,227, with either driver and either vkd3d-proton build): a race, open.
+
+The rest of the run, 52 tests that fail the same way on 0.4.1's driver, is the list to work through
+next; the one closed so far is #108.
+
+## Calls from x64 code into Wine spent most of their time switching FEX's floating-point mode (fixed, #107)
+
+FEX runs translated x86 code with FPCR.AH and FPCR.NEP set (Arm's alternate floating-point
+behaviour, FEAT_AFP, which matches SSE's NaN and flush rules) and clears them for native code. It
+wrote FPCR on every exit to ARM64EC code, on every entry back, and around every x87 softfloat call.
+On the M4 a write that changes FPCR costs about 8 ns, a write of the same value 2.5-3 ns and a
+read 0.2 ns (`fpcrcost` probe, 2026-12-07). Measured with `tests/win/fex-crossings-bench.c` on the
+mini, an x64 call into a Wine DLL took 27 ns against 0.9 ns native, and 5.2 ns with
+`FEX_HOSTFEATURES=disableafp`: most of it was the two writes.
+
+Patch 0013 sets the mode only where translated code needs it. Each entry point of a multiblock with
+an op that may emit a floating-point instruction or touch FPCR reads FPCR and writes it only when the
+mode is not yet set; branches inside the multiblock skip the check, so loops pay nothing. The exit to
+native code clears the mode only when it is set. The x87 fallback handlers are integer softfloat, so
+their calls leave FPCR alone. The bits written are the old ones, and native code sees what it saw
+before. Disk caches from older builds expect the mode on entry, so `DownstreamVersion` goes to 2.
+
+Rejected: setting the mode only when MXCSR asks for DAZ or FTZ (AH also decides which NaN an SSE
+operation returns and how min and max treat NaN and signed zero, so results would differ), and
+keeping the mode set across native calls (the procedure call standard requires NEP clear there, and
+native code would compute differently).
+
+Results on the mini, ns per operation, before and after (two runs each): last error 27 to 5.4, thread
+id and TLS 26 to 5, critical section 62 to 16, SRW lock 75 to 28, malloc 85 to 28, HeapAlloc 81 to
+26, QueryPerformanceCounter 58-71 to 43-45, x87 arithmetic 125 to 46, x87 transcendentals 537 to
+411. Plain translated code (integer, SSE loops) is unchanged. A first version that checked the mode
+at every IR block made a tight SSE loop 76% slower; checking at entry points does not.
+
+Checked:
+
+- `tests/win/fex-mxcsr.c`, 224 checks with values from the Intel SDM (rounding modes, DAZ, FTZ with
+  tininess after rounding, NaN propagation, min and max with NaN and signed zero, scalar ops keeping
+  the upper lanes, x87 precision and rounding, SSE after native calls), passes before and after.
+- `tests/win/fex-fpmix.c` built for SSE2, SSE4.2 and AVX2 with FMA gives bit-identical checksums.
+- A probe build (not committed) scanned the code emitted for every op that runs without the mode
+  for floating-point instructions: none in about 13,000 ops over these programs; with the check
+  forced off it found 28-255 per program and the MXCSR test failed 33 checks.
+- An independent review traced every way into and out of translated code and every emitter for ops
+  not on the list, and found nothing that runs in the wrong mode. Its remaining notes: the op list
+  matches op names, so a future op could be missed; and the 32-bit build's x87 handlers were checked
+  from source, not disassembled.
+- Games on the mini: Factorio's own benchmark on a generated map runs and gives the same tick time
+  (0.1 ms per tick, too light to show a difference). Half-Life (32-bit, WoW64 FEX) reaches its menu;
+  `lsof` showed the patched DLLs mapped.
+
+Open: the first Half-Life launch with the patched build logged two critical-section waits that timed
+out (the process heap, "blocked by 0000", and the loader lock) and then went on to its menu. Ten
+more launches, five per build alternating and two per build with FEX's disk cache off, logged none,
+and the four earlier Half-Life logs on the mini have none. The cause is not known; that launch was
+also the one that wrote the new disk cache.
+
+## A moment of critical memory pressure stopped Subnautica 2 while it loaded its menu (fixed, #106)
+
+With KosmicKrisp's shader cache warm, Subnautica 2 on the 16 GB mini stays at 2.5 GB for two minutes
+and then grows to 11.3 GB within 7 seconds as it loads the menu. macOS reported critical memory
+pressure (`kern.memorystatus_vm_pressure_level` 4) for the one sample that caught the jump, and the
+watchdog, which stopped the game at the first critical sample, stopped it twice in a row on
+2026-12-07 (`~/Library/Logs/Hadron/1962700-20261207-202001.mem.log` and `-203023.mem.log` on the
+mini). Installed runtimes have the same rule, so a player on a 16 GB Mac could see the same.
+
+Memory running away keeps the pressure critical; a load does not. The watchdog now stops the game
+only once critical pressure has lasted 3 seconds (`critical_grace_s` in
+`scripts/watchdog-policy.sh`), which still catches a runaway within a few seconds of the first
+critical sample. The other limits (swap growth and footprint in a checkout, free disk) are
+unchanged. `tests/mac/test-watchdog-policy.sh` replays the recorded sequence: critical for 3
+samples continues, for 4 stops, and any lower sample in between starts the count again.
+
+## A program's own TLS callbacks are told about process exit (#94, issue #133)
+
+Issue #133 is Portal 2 sometimes showing Source's "Illegal termination of worker thread" assert when
+quitting. The check is in `CThread`'s destructor, which runs in tier0.dll's `DLL_PROCESS_DETACH` and
+asks `GetExitCodeThread` whether the thread is `STILL_ACTIVE`. The issue guessed that Wine ends
+the other threads at exit later than Windows does. It doesn't.
+
+`tests/win/exit-thread-state.c` starts six threads (two sleep in a loop, two wait on an event that
+is never set, two spin), then calls `ExitProcess`. A DLL's `DllMain` and the program's own TLS
+callback both record each thread's exit code at `DLL_PROCESS_DETACH`. The DLL is loaded with
+`LoadLibrary` or, built with `-DSTATIC_IMPORT`, imported.
+
+| | Windows 11 (VM) | Hadron (mini) |
+|---|---|---|
+| Runs with threads still `STILL_ACTIVE` at DLL detach | 45 of 60, up to all six threads | 0 of 110 |
+| Program's TLS callback called at exit | 70 of 70 runs, after every DLL | never (with 0055: 50 of 50) |
+
+On Windows the threads are often still running, and their handles unsignaled, while DLLs detach:
+`NtTerminateProcess( 0, … )` doesn't wait for them. Wine waits, so a program sees less of this race
+under Hadron than on Windows. Portal 2 quit cleanly six times out of six on the test build, so #133
+stays open but unexplained, and isn't a thread exit bug.
+
+The test did find another difference. Wine calls the main program's TLS callbacks at
+`DLL_PROCESS_ATTACH` and for every thread, but never at `DLL_PROCESS_DETACH`, so a program that
+flushes or frees something there never did (upstream Wine 12.0-rc1 does the same). Wine patch 0055
+calls them in `LdrShutdownProcess`, after `process_detach` has told every DLL, which is the order
+Windows uses. With it the test logs the DLL's detach and then the program's in all 50 runs, 32- and
+64-bit, with the DLL loaded or imported, as on Windows. Portal 2 starts and quits with it.
+
+## Wine's 16-bit OpenGL pixel formats could not be drawn to (fixed, #93)
+
+Half-Life's log showed `color_format_from_pfd Unsupported format type 8235 bits 5/6/5/0` and
+`create_framebuffer glCheckFramebufferStatus returned 0x8cd6` twice at every start. Wine lists 18
+window pixel formats of 5/6/5 bits, made from the host's OpenGL configurations, but its framebuffer
+surfaces (win32u's `create_framebuffer`) had no colour format for them: the colour attachment was
+made with `GL_NONE`, the framebuffer stayed incomplete, and every clear, draw and read on such a
+window failed with `GL_INVALID_FRAMEBUFFER_OPERATION`. Upstream Wine (checked 2026-12-04) has the
+same gap.
+
+Wine patch 0055 gives 5/6/5 `GL_RGB565` and 5/5/5/1 `GL_RGB5_A1`, both formats every GL 4 driver
+must render to; Vulkan requires 5/6/5 as a colour attachment, so Zink has it. No format Hadron lists
+is 5/5/5/1, so that line is untested here.
+
+`tests/win/gl16.c` makes a context on every 16-bit window format, clears to magenta and reads the
+buffer back (the back buffer, or the front one for single-buffered formats). On the mac-mini with
+the 0.4.1 test build (932d0f8), started in its desktop session (from an ssh login winemac can't
+reach the window server and Wine runs without a display driver), 32- and 64-bit alike: 0 of 18 formats right before (read 0,0,0,
+error 0x506), 18 of 18 with this patch's `win32u.so`. Half-Life sets a 5/6/5 format only on two
+windows it makes while starting; its game window uses 8/8/8/8 with or without the patch, and the
+two errors are gone with it.
+
+Open: Windows lists no such formats. A Windows 11 VM with a GTX 1060 (NVIDIA driver, 32-bit
+desktop) lists 220 pixel formats and no 16-bit window format; a VM without a GPU lists 36 software
+formats, none 16-bit either. So a game that asks `ChoosePixelFormat` for 16 bits gets a 32-bit
+format there and can get 5/6/5 under Wine, and would then draw in 16-bit colour. Half-Life doesn't
+(above). Whether Wine should list them is a question for its format list, not for this patch.
+
+## Every launch waited 35 s for the Mac's own name over multicast DNS (fixed, #92, issue #238)
+
+On the mac-mini a game took about 47 s from Play to its process starting (Subnautica: window at
+85 s, title at 104 s). A `+timestamp,+service` trace of `wine cmd /c exit` against the game's
+prefix showed two gaps in wineboot: 35 s before `ProcessRunKeys RunServicesOnce`, and 10 s for the
+NDIS service, which wineboot gave up on ("receiving command result timed out", error 1053).
+`sample` of wineboot in the first gap: dnsapi → `getaddrinfo` → `mdns_addrinfo` →
+`_mdns_search_ex`, waiting in `kevent`.
+
+macOS names the computer `name.local`. wineboot's `create_computer_name_keys` resolves that name
+(`getaddrinfo` with `AI_CANONNAME | AI_DNS_ONLY`, which ws2_32 hands to dnsapi), and dnsapi's
+`get_hostinfo` resolved it again with the host's `getaddrinfo`. A `.local` name is resolved by
+multicast DNS, and macOS holds a program's multicast queries until the user answers the "find
+devices on local networks" prompt; the query waited out its 35 s timeout. The same lookup from
+Python on the mini took 0.01 s: Python has the permission, `wine` had not been asked. The NDIS
+timeout was the same wait in winedevice, which loads dnsapi; it went away with the fix.
+
+On Windows (the win11 VM, `hostprobe.exe`) `getaddrinfo` of the computer's own name answers in
+0 ms with its interfaces' addresses (link-local IPv6, then IPv4), and so do `getaddrinfo("")`,
+`DnsQuery` A and AAAA, and `gethostbyname`. Windows asks no server about its own name.
+
+**Change** (wine 0055, 0056): for a name in the `local` domain, dnsapi takes the addresses the
+default routes leave from (a connected UDP socket's source address; nothing is sent), and ws2_32's
+`getaddrinfo` lists the interfaces' addresses for the computer's own name, with or without
+`.local`, IPv6 first, each passed through `getaddrinfo` as a numeric host so service and hints
+apply as before. Other `.local` names still go to multicast DNS, as they should.
+
+**Measured** on the mini (scratch runtime, Subnautica from Steam): `wine cmd /c exit` 46 s → 3 s;
+`Subnautica.exe` started 2.4 s after Play (was 47 s), its window at 5.8 s (was 85 s), the title
+screen at about 13 s (was 104 s). `hostprobe.exe`: every own-name query 35 009 ms → 0 to 4 ms.
+
+**Review fixes** (Codex, three points, all confirmed):
+- **`AI_NUMERICHOST`.** The own name was answered even under this flag, which Windows fails with
+  `WSAHOST_NOT_FOUND` (Microsoft's `getaddrinfo` documentation; the host's `getaddrinfo` fails it
+  too, without asking the network). ws2_32 now leaves such a request to the host.
+- **Loopback fallback.** With no interface but loopback up, `AF_UNSPEC` got `::1` alone: the
+  loop's condition ended it after the IPv6 loopback pass. Both loopback passes now run.
+- **Link-local IPv6 in dnsapi.** With no IPv6 route and no global IPv6 address, dnsapi answered
+  AAAA with nothing, where Windows answers with a link-local address (the win11 VM's own
+  addresses are link-local IPv6). It now falls back to the first link-local address.
+
+`tests/win/own-host-name.c` checks `getaddrinfo` of the own name (as `gethostname` gives it, its
+first label and `""`) and of `localhost` for `AF_UNSPEC`, `AF_INET` and `AF_INET6`, with
+`AI_NUMERICHOST` and `AI_CANONNAME`, and `DnsQuery_A` A and AAAA, against Windows' answers: the
+hostprobe results above, and for `localhost` and `AI_NUMERICHOST` Windows' documented behaviour.
+The win11 VM was not running, so the test itself has not been run on Windows. On the mini (scratch
+copy of the test-0.4.2 runtime, Wine's `ws2_32.so` and `dnsapi.so` swapped): the PR's first
+version fails the three `AI_NUMERICHOST` checks, the fixed one passes all 32, every lookup in 0 to
+6 ms. The mini has a global IPv6 address and every interface up, so the two fallbacks were checked
+by compiling the changed functions natively against a fake interface list: loopback only gives
+`::1, 127.0.0.1` for `AF_UNSPEC` (was `::1`), and IPv4 plus `fe80::1234` without routes gives
+AAAA `fe80::1234` (was `::`).
+
+**Open:** the local-network prompt itself still appears once a game touches the network (it
+showed over Subnautica's title). That one is the user's to answer and is what Windows' firewall
+prompt corresponds to. Measuring the remaining launch stages against Windows is next.
+
+## Trackpad scrolling in fractions of a notch by default (#91; reverted by #139)
+
+Subnautica's lists scrolled in jerks with a trackpad. winemac added a trackpad's movement up into
+whole notches of WHEEL_DELTA (120), sending a full notch as soon as any movement came and then
+nothing until it was paid back, so a smooth swipe reached the game as uneven steps. A Windows
+precision touchpad sends fractions of WHEEL_DELTA ("high-resolution scrolling"), and Unity adds
+them up. With `HADRON_PRECISE_SCROLLING=1` the same swipe was smooth (checked by the user,
+2026-12-04).
+
+**Change** (wine 0055): fractions are the default. A clicky wheel still sends one notch per
+detent. `UsePreciseScrolling=N` or `HADRON_PRECISE_SCROLLING=0` sends whole notches again, for a
+game that moves a fixed step per message.
+
+**Open:** the scale. A trackpad's pixels become notches at 3 of macOS's lines (30 px) per notch,
+so a Windows program scrolls as far as a Mac app would if it scrolls 3 lines per notch.
+Subnautica moves further per notch and feels fast. What a Windows touchpad sends for a given
+swipe is not measured: the Windows VM has no touchpad, and Windows cannot inject touchpad input.
+A measurement on a Windows laptop (a slow two-finger swipe of known length, logged by a probe)
+would settle it.
+
+## Mouse moves: a window-server query per move, and AppKit merged them (#90, issue #218)
+
+DevSeldron's diagnosis: `handleMouseMove:` asked the window server which window is under the
+cursor (`windowNumberAtPoint:`, synchronous) for every plain mouse move, while a drag took the
+event's window; and AppKit merges mouse-moved events but never dragged ones. A game doing
+mouselook from the cursor stuttered unless a button was held.
+
+**Fix** (wine 0055): while the cursor is clipped inside a window (as games, and GLFW's disabled
+cursor, clip it), take that window from the event, as for a drag; turn AppKit's merging of
+mouse-moved events off. Windows gives raw input every report and merges only queued
+`WM_MOUSEMOVE`, which wineserver also does.
+
+**Measured** (`tests/win/mouse-rate.c` with the cursor clipped, `tests/win/move-mouse.swift`
+posting about 780 moves a second for 5 s, three runs each, idle window server, 120 Hz display):
+
+| | WM_MOUSEMOVE | raw input | gap p99 | gap max |
+|---|---|---|---|---|
+| before, move | 517-598 | 516-598 | 9.9-12.8 ms | 13-26 ms |
+| before, drag | 599 | 598-600 | 8.8-10.9 ms | 15-23 ms |
+| after, move | 784-797 | 1080-1115 | 9.5-9.8 ms | 17-18 ms |
+| after, drag | 727-808 | 1148-1305 | 9.0-9.9 ms | 12-17 ms |
+
+Plain moves now arrive like drags. `windowNumberAtPoint:` itself measured mean 41 us, p99 90 us,
+max 4.2 ms idle; its cost under a game's presentation load, which the report is about, was not
+measured here.
+
+## Alpha cursors and Dock icons were drawn darker at their soft edges (#89, issue #55)
+
+winemac turns a Windows cursor or icon frame into a `CGImage` by drawing it with `DrawIconEx`
+onto a cleared 32-bit buffer (`create_cgimage_from_icon_bitmaps`, `image.c`). For a frame with
+alpha, `DrawIconEx` alpha-blends the icon's premultiplied bitmap onto the buffer, which leaves the
+colours premultiplied, but the buffer went to Core Graphics as straight alpha
+(`kCGImageAlphaFirst`). Every partly transparent pixel came out darker.
+
+**Measured** (`tests/win/alpha-cursor.c`: a 32x32 cursor, left half white at alpha 128, right
+half opaque red; the cursor macOS shows read back with `NSCursor.currentSystem`): before,
+(128, 128, 128, 128) for the white half; with wine 0055, (255, 255, 255, 128). Red unchanged.
+Subnautica's cursor, read back the same way over its menu: an edge pixel at alpha 193 went from
+(69, 139, 145) to (91, 184, 192), the arrow's own cyan; over a light background its edges had a
+dark fringe, now gone. Whether this is what #55 reported ("artifacts") still needs a look by eye.
+
+**Fix** (wine 0055): declare the buffer premultiplied. Upstream winemac has the same code. The
+same function makes Dock and status-item icons from a program's icon, so those get the fix too.
+
+## Opening installers, batch files and shortcuts like a double-click (#88, issue #209)
+
+Hadron opened only `.exe` files. Windows opens an `.msi` with Windows Installer, a `.bat` or `.cmd`
+with `cmd` and a `.lnk` by starting its target, all through `ShellExecuteEx` and the file
+associations. `scripts/play` now hands any file other than an `.exe` or `.com` to Wine's
+`start /wait /unix`, which does the same in the prefix, and the app opens and registers those
+types. `/unix` takes the next word as the file and ends the options, so `/wait` goes first.
+
+**Shortcuts: a Wine bug, fixed (wine 0055).** On Windows, `ShellExecuteEx` with
+`SEE_MASK_NOCLOSEPROCESS` on a `.lnk` returns the target's process, so `start /wait` waits for it
+and returns its exit code (`tests/win/shellexecute-wait.c`, `mklnk.c`,
+`reference/shellexecute-shortcut.txt`). Wine opened a shortcut through the link's
+`IContextMenu::InvokeCommand`, which can't return a process: no handle, `start /wait` back at
+once with 0. Wine now opens a shortcut with the open verb through the link object with the
+caller's `SHELLEXECUTEINFO`. A shortcut's own arguments are now passed to the target when
+`InvokeCommand` is called with a plain `CMINVOKECOMMANDINFO` too; before they were dropped.
+
+**Measured:** a batch file's `exit /b 7` comes back as 7; Wine Mono's support `.msi` installs and
+registers with Windows Installer; a bad `.msi` returns msiexec's 1627 cut to 8 bits (91), as every
+Windows exit code over 255 is in a Mac process status.
+
+**Not yet run end to end through `program-run`**: the watchdog stopped every test launch because
+free disk had fallen under 5 GB (my scratch prefixes); `play` alone returned the right codes.
+
+## A window tool's tile left a maximized window maximized (fixed, #85)
+
+A Mac window tool that tiles a maximized window, such as Rectangle, left it maximized as far as the
+program knew: it kept its restore button, and restoring it, from a double-click on its title bar
+or the program's own button, sent it back to its old rect, wherever the tool had put it.
+
+winemac already restores a maximized window, keeping its frame, when the user starts to resize it
+live or drags it by its title bar (`windowWillStartLiveResize`, `WINDOW_RESTORE_REQUESTED` with
+`keep_frame`). Wine patch 0055 does the same for any frame change from the Mac side, at the first
+change: no timer, no judging of where the window ended up. Excluded:
+
+- Wine's own frame changes: the handler finds nothing changed.
+- Frames macOS adjusts from what Wine set: they come with `skip_size_move_loop` (when a window is
+  shown, after `setFrame`). So now does the move Cocoa makes when a window's style changes. A
+  window that loses its title bar as it is maximized (`own-frame nccalc`) was moved down by the
+  title bar's height and reported as the user's move. With the rule alone, maximizing it with a
+  double-click un-maximized it again.
+- A frame AppKit sets after constraining the frame the window already has, as it does to keep a
+  title bar below the menu bar (`constrainFrameRect:` called with the current frame). A captioned
+  window maximized over the whole monitor, as games do for borderless (`own-frame standard check
+  monitor-minmax`), was moved below the menu bar by AppKit after Wine's frame, without the flag,
+  and restored (reported in review, on a 3024×1964 display with Wine 11.23). A frame a window tool
+  asks for is constrained from a new frame, not the current one, and still restores the window:
+  AppKit pushes a tool's 0,0 864×1100 down to 0,33 864×1024, and the window is restored there.
+- Fullscreen, a live resize and a drag, which have their own paths.
+
+A window tool sets a frame in steps (Rectangle: the size, the position, then the size again). A
+restore posted at the first step came after the others and set the Cocoa frame back to the first
+step's. The restore is therefore sent while the frame event is handled, when win32u doesn't set
+the Cocoa frame back. A program that keeps the window maximized takes the frame, as before.
+
+The restore comes between `WM_ENTERSIZEMOVE` and `WM_EXITSIZEMOVE`, as on Windows when a maximized
+window is dragged or snapped, so a program that saves its placement or commits a resized surface at
+the end of a move or size still hears it. `own-frame hold` prints the pair: with the tool's left
+half at 192 DPI, both arrive around the restore (before: neither), and the frames are unchanged.
+
+One rule for every window, as Windows' own window tools have it: FancyZones sets a window's
+placement (`SetWindowPlacement`, `ShowWindow`), not the title bar's `SC_RESTORE`. The new frame
+becomes the window's normal one, and it is shown normal without activating it
+(`SW_SHOWNOACTIVATE`), so a window a tool arranges in the background (a tool sets every window's
+frame without activating the app) is restored and stays in the background. A program's own
+`SC_RESTORE` handler isn't asked, as with FancyZones. `own-frame hold-maximized second` opens a
+plain window in front of the maximized one: with the tool's left half, the window behind is
+restored to the half, and neither window is activated or deactivated (on 0.3.3 it stayed
+maximized). The single-window case is unchanged.
+
+Also run once, at 192 DPI, against 0.3.3 and this patch:
+
+- A program changes the display mode while its window is maximized (`own-frame standard
+  hold-maximized mode`: 640×480 and back, emulated, as Hadron does every mode change). The window
+  stays maximized on both, and Wine doesn't move it for the mode on either.
+- A window started maximized on the other display (`own-frame standard hold-maximized
+  elsewhere`): maximized over that display's work area on both, and it stays maximized.
+- macOS's own fullscreen (the green button, through Accessibility), then `win-info maximize`. On
+  0.3.3, on the previous version of this patch and on this one, the program usually stops while
+  its window is in fullscreen (its thread waits in `sync_window_min_max_info`), so the maximize
+  never arrives: 4 runs of 4 on 0.3.3, 3 of 4 with this patch. In the run that got through, the
+  window was maximized and macOS left fullscreen; AppKit runs that as a live resize, and
+  `windowWillStartLiveResize` asked for the existing restore (`SC_RESTORE`, keeping the frame)
+  before any frame reached this patch, which then found the window not maximized. This patch
+  changes neither; the stop is a separate bug.
+- A program that maximizes its window when a move or size starts (`own-frame nccalc
+  default-minmax hold enter-maximize`, then the left half): it stays maximized, as on 0.3.3. The
+  patch acts on a window that was maximized when its frame changed, not on one the app maximized
+  on `WM_ENTERSIZEMOVE`; the first version of this patch restored it.
+- Not run: changing the Mac's display resolution while a maximized window is in front, which
+  would have reconfigured the displays of the Mac the tests ran on. `_displayChanged` posts
+  `REASSERT_WINDOW_POSITION` before Cocoa moves the window, and the reassert sets Wine's own frame
+  again and drops the frame events queued meanwhile. But the back end takes frame events with
+  posted input and the reassert only with sent messages, so a frame event could be handled
+  first; the frames Cocoa sets during `_displayChanged` now come as Cocoa's adjustment
+  (`skip_size_move_loop`), which this patch leaves alone.
+
+Measured with `tests/win/own-frame.c standard hold-maximized` (a window started maximized), with
+`tests/mac/ax-window.swift --frame` setting a frame as Rectangle does, and then `tests/win/win-info.c
+restore`, a title-bar double-click. A display of 1728×1117 points (usable 0,33 1728×1024) with a
+2560×1440 one at its right. Hadron 0.3.3's runtime, and the same runtime with this patch:
+
+| Window tool's frame | 0.3.3 | Patched |
+|---|---|---|
+| left half, 0,33 864×1024, at 192 and 96 DPI | on the half, still maximized; restores to its old rect | on the half, not maximized |
+| the other display's left half, 1728,0 1280×1440 | 1728,30 1280×1087, still maximized; restores to the first display | the same frame, not maximized |
+| the whole other display | 1728,30 2560×1087, still maximized | the same frame, not maximized |
+| moved, 100,100 1728×1024 | moved, still maximized | moved, not maximized |
+
+Unchanged, and still maximized: `standard hold-maximized` (started maximized: 0,33 1728×1024),
+`standard hold` and `nccalc default-minmax hold` maximized with `win-info maximize` (as a
+double-click), on the main display and after moving it to the other one, and `popup default-minmax
+hold` maximized over the whole display. The heights of 1087 on the other display are macOS
+holding a frame a tool sets to the height of the display the window is leaving, with and without
+this patch.
+
+Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same displays), trunk against
+this patch, at 192 DPI: the left half of each kind (`standard`, `nccalc default-minmax`, `nccalc`,
+`popup`, `border`) stays maximized on trunk and is restored to the half with the patch; the window
+behind (`second`) is restored without being activated; `enter-maximize` and a maximize after the
+window is shown stay maximized. The other display's rows weren't run again. The monitor-sized
+maximize the review found stays maximized here with and without the menu-bar exclusion: on this Mac,
+AppKit constrains the frame inside Wine's own `setFrame`, which is flagged already, and never
+constrains the window's current frame afterwards, so the exclusion is untested here. With it,
+every case above is unchanged.
+
+A self-framed window (`nccalc`) couldn't be resized by a window tool on 0.3.3 (#83 since): the
+tool's size was refused and only the move applied, so without #83 such a window restores at its
+full size where the tool moved it.
+
+## A maximized window's hidden border showed past the screen's edges (fixed, #86)
+
+Windows maximizes a window with a sizing border so that the border hangs past the edges of the area
+it maximizes over: off the monitor, or under the taskbar, where the user never sees it. winemac
+showed it. A maximized window that draws its own frame but leaves `WM_GETMINMAXINFO` to Windows
+(Enterprise Architect's frame, `tests/win/own-frame.c nccalc default-minmax`) hung 2 to 3 points
+past both sides of the display, and, started maximized, 5 points into the Dock. A popup without a
+caption, which Windows maximizes over the whole monitor, hung past every edge.
+
+Wine patch 0056 (win32u) clips the visible rect of a maximized top-level window to that area, but
+only for a window that sits where the default maximize puts it: within the area, and past it by
+no more than the border `get_min_max_info` gives it. The area comes from `get_maximized_rect`'s
+rule, which the two now share: the work area for a window with a caption and a maximize box, the
+whole monitor for any other. A window the program placed itself is left as it is, such as a game
+that strips its caption and maximizes for borderless fullscreen, or one whose `WM_GETMINMAXINFO`
+puts it over the whole monitor. What the program reads (`GetWindowRect`, `GetClientRect`,
+`WM_NCCALCSIZE`, `GetWindowPlacement`) doesn't change.
+
+Patch 0057 keeps winemac in step. The driver took a window whose visible rect is its whole window
+rect for one that draws its own frame; a clipped one isn't, and would get a Mac title bar. It now
+asks what win32u asks, with no monitor queries: the window is all client area, it's shaped, or its
+style has no frame Wine draws. A frame the Mac side then gives such a window (a window tool) is the
+whole window; it isn't at the default maximize's place any more, so win32u shows all of it. So it
+is where winemac's `ShowWindow` takes a window's rect from its Cocoa frame, during a frame change
+from the Mac side: with #182 (#85), which restores a maximized window a window tool tiles, a
+maximized `own-frame nccalc default-minmax` (Enterprise Architect's frame) tiled to the left half
+at 192 DPI restored to 1738×2058 px at -5,61, larger than the tile by the hidden border; it now
+restores to the tile, 1728×2048 at 0,66. The other kinds (`standard`, `nccalc`, `popup`, `border`)
+restored to the tile before and after.
+
+`own-frame check` expects the area Windows maximizes a window over: the work area, or the whole
+monitor for a window without a caption or a maximize box (`strip`, `popup default-minmax`) and for
+`monitor-minmax`, with the sizing border hanging past it where Windows' own maximize hangs it.
+
+On a second display, Windows shows the hanging border on the neighbouring display, where it
+bleeds over. This hides it there too.
+
+0056 and 0057 build on #83 (patches 0052 and 0053) and #85 (0055).
+
+Measured with `tests/win/own-frame.c` and `tests/mac/ax-window.swift`, on a display of 1728×1117
+points (usable 0,33 1728×1024). Each window was started maximized (`hold-maximized`) or maximized as
+a title-bar double-click does it (`hold`, then `tests/win/win-info.c own-frame maximize`). Hadron
+0.3.3's runtime; the first version of these patches (#173, which clipped every maximized window);
+this one:
+
+| Frame | How | DPI | 0.3.3 | First version | Patched |
+|---|---|---|---|---|---|
+| `nccalc default-minmax` | started maximized | 192 | -3,33 1733×1029 | 0,33 1728×1024 | 0,33 1728×1024, the usable area |
+| `nccalc default-minmax` | started maximized | 96 | -2,33 1732×1028 | | 0,33 1728×1024 |
+| `nccalc default-minmax` | double-click | 192 | -3,65 1733×992 | 0,65 1728×992 | 0,65 1728×992 |
+| `nccalc default-minmax` | double-click | 96 | -2,65 1732×992 | | 0,65 1728×992 |
+| `popup default-minmax` | double-click | 192 | -2,-2 1732×1121 | 0,0 1728×1117 | 0,0 1728×1117, the whole display |
+| `standard strip` (a game's borderless fullscreen) | started maximized | 192 | 0,0 1728×1117 | 0,33 1728×1024, cropped | 0,0 1728×1117 |
+| `nccalc monitor-minmax` | started maximized | 192 | 0,0 1728×1117 | 0,33 1728×1024, cropped | 0,0 1728×1117 |
+| `standard monitor-minmax` | started maximized | 192 | 2,33 1723×1024, Mac title bar | | the same |
+
+No frame gained or lost a Mac title bar. The window rect the program reads, started maximized at
+192 DPI, keeps its border past the work area: -5,61 3466×2058 pixels (0.3.3: -6,66 3466×2058). A
+window tool's left half of the maximized `nccalc default-minmax` window gives 0,33 864×1024 with
+window rect 0,66 1728×2048 pixels, the whole frame. It stays maximized, as Hadron keeps such windows
+(#85 changes that).
+
+**Still open:** a window maximized after it was shown, as with the double-click here, comes out
+32 points short at the top at 96 and 192 DPI, with and without these patches. The `nccalc` window
+still has a Mac title bar when it is maximized, so Cocoa keeps the frame Wine sets below the menu
+bar and moves the window down by the bar's height when it loses it. Its window rect's top then is
+130 pixels, not 61. That move is Cocoa's adjustment of the frame Wine set, so the window rect keeps
+its hidden border once Cocoa reports it as such (`skip_size_move_loop`), which #182 makes it do as
+a window's title bar goes: -5,125 3466×1994 pixels at 192 DPI, -4,126 3464×1992 at 96 (0.3.3:
+-6,130 3466×1984). With these patches alone it comes as a move from the Mac side, and the window
+rect loses its hidden border: 0,130 3456×1984.
+
+With Wine's `Decorated=N` option, win32u draws no window's frame, so every window draws its own.
+winemac reads the option as win32u does (the `X11 Driver` key, and the app's own under
+`AppDefaults`), so a clipped maximized window with a caption is still taken as drawing its own
+frame. Measured with `standard hold-maximized` at 192 DPI and `Decorated=N`: 0,33 1728×1024 with
+no Mac title bar (0.3.3: -3,33 1733×1029, no Mac title bar).
+
+A window restored from the Dock converts its frame with the rects it had before it was minimized
+(#82, Wine 0051). 0057 does the same for whether it draws its own frame (`normal_own_frame` beside
+`normal_rects`, as the review combined the two). Measured on Wine 11.23 with `own-frame` minimized
+through Accessibility and restored with a reopen event (a click on its Dock icon), twice:
+`standard`, `nccalc` and `border` in a window, and `nccalc default-minmax`, `border` and `standard`
+started maximized, all keep their window rect through both cycles, on trunk and with 0056 and 0057.
+A build that judged the frame with the window's current `own_frame` kept them too: 0057 judges by
+the style and the client area, which minimizing doesn't change, so no case here depends on
+`normal_own_frame`.
+
+Again on Wine 11.23 (Hadron 0.4.1's runtime with trunk's Wine, the same display), trunk against
+0055 to 0057, `own-frame check` at 192 and 96 DPI: `popup default-minmax`, `standard strip`,
+`popup monitor-minmax` and `popup` pass on both. `nccalc default-minmax` comes within 1 px of the
+work area's sides and bottom (trunk: 3 px short at the bottom); its top is the 32 points still
+open above. Maximized after it is shown, `nccalc default-minmax` reads -4,126 3464×1992 pixels
+(trunk: -4,130 3464×1984) and shows at 0,65 1728×992 points (trunk: -2,65 1732×992, past both
+edges of the display).
+
+**Also still open, `border`:** maximized after it is shown, or started maximized, its window rect
+loses its hidden border: 0,130 3456×1984 pixels (trunk: -4,130 3464×1984), so `check` finds its
+sides 3 px inside where Windows hangs them (trunk: 1 px outside). AppKit moves the clipped window
+below the menu bar, and 0057 maps the move keeping the border: -4,126. But that window's top is no
+longer where the default maximize puts it, so 0056 stops clipping it, while the Mac frame stays
+where AppKit put it; AppKit's second frame event for the same move then maps the frame with the
+unclipped rects. Letting 0056 clip a window whose top is lower kept the border (-4,126 3464×1992,
+within 1 px) but gave the maximized window a Mac title bar over its own caption, so it isn't in
+these patches. What shows on the Mac is right: 0,65 1728×992, nothing past the display's edges.
+
+## FEX's 80-bit x87 made 32-bit programs' floating point up to 125 times slower (#119)
+
+Terraria (XNA on Wine Mono, a 32-bit .NET program) used 140% CPU at 60 fps on the mac-mini, took 66 s
+to make a small world and over a minute to reach its menu. 32-bit Mono does floating point with x87
+instructions, and FEX emulates x87's 80-bit registers in software unless `X87ReducedPrecision` is
+set, which computes them as doubles. FEX's own Steam tool sets it by default
+(`Source/Steam/ConfigTemplate.json`); Hadron did not.
+
+`tests/win/clrbench.cs` (built with Wine Mono's `mcs` for x86, x64 and AnyCPU) times small .NET loops
+on the mini, best of three (ms):
+
+| Loop | 64-bit | 32-bit, 80-bit x87 | 32-bit, double x87 |
+|---|---|---|---|
+| double arithmetic and `Math.Sqrt` | 1785 | 10960 | 87 |
+| `Vector2`-style float structs | 228 | 6954 | 368 |
+| `Math.Sin`/`Math.Cos` on floats | 1995 | 15751 | 1741 |
+| integer, arrays, virtual calls, `Dictionary`, `List` | same | same | same |
+
+Every loop's result was the same to the last digit in both modes. Terraria on the 0.4.2 test build
+(15f8f31), a fresh small world each run, as is, with `X87ReducedPrecision=1`, and as is again: 138-145%
+CPU, 62-65%, 138-145%; world generation 67 s, 30 s, 66 s; menu after 80 s and 37 s; 60 fps (vsync) in
+all three, and nothing visibly different in two minutes of play.
+
+Windows and Wine start a 32-bit thread with the x87 precision control at 53 bits (control word
+0x27f, `signal_arm64.c`), so its sums, products, quotients and square roots round as doubles do.
+`tests/win/x87-precision.c` checks that: at 53 bits both FEX modes give Windows' result in every
+case, FEX's 80-bit mode honouring the precision control, only at the cost of computing in software.
+They differ for a program running at 64 bits, after `_controlfp(_PC_64)` or as built with mingw-w64,
+whose startup code resets the FPU to 0x37f: there the double mode loses the extra 11 bits
+(`1 + 2^-60 - 1` gives 0, not 2^-60). The exponent range of intermediate results is also a double's.
+The precision control does not apply to the transcendental instructions (FSIN, FCOS, FSINCOS, FPTAN,
+FPATAN, F2XM1, FYL2X, FYL2XP1): on Windows they give a 64-bit result whatever the control word says,
+which rounds correctly to a double when stored. In the double mode FEX computes them as doubles, which
+can be one ulp off: `fsin(0.5)` stored as a double gave 0x3fdeaee8744b05ef (0.47942553860420295) where
+Windows gives 0x3fdeaee8744b05f0 (0.479425538604203); `tests/win/x87-after-exception.c` (#121) checks
+that value and fails under the default for this reason. 32-bit Mono's `Math.Sin` and `Math.Cos` do
+reach x87 (the benchmark's sin/cos loop got 9 times faster in the double mode), so their results can
+differ from Windows by an ulp; the benchmark's sums agreed to the digits it prints, which does not rule
+that out. 64-bit programs do their maths in SSE and are not affected.
+
+`scripts/play` now sets `FEX_X87REDUCEDPRECISION=1`, and `FEX_X87REDUCEDPRECISION=0` gives 80 bits
+again. Open: the exact fix is a double-precision fast path taken only while the precision control is
+at 53 bits (or 24), 80 bits otherwise; FEX decides the mode when it translates, not from the control
+word, so that is a change to its x87 translation.
+
+Seen on the way: with hardware TSO (`HADRON_HARDWARE_TSO=1`) the 32-bit array, `List` and
+`Dictionary` loops ran 1.7-3.6 times faster, and the float loops 10-15% slower (the 64-bit `Vector2`
+loop 2.4 times slower). Not followed up yet.
+
+Checked against Windows 11 (build 26300, a Haswell CPU under KVM) on 2026-12-23. `math-sweep`'s
+results were compared bit for bit with those under Hadron, in both modes. In double precision the mode
+differs from Windows in more than transcendental rounding:
+
+- FSIN, FCOS, FPTAN and FPATAN are 1 to 4 ulps off in about half of the in-range inputs (fcos: 3,701
+  at 1 ulp and 1,296 at 2-4 ulps, of 7,876).
+- FIST and FISTTP of a value out of the integer's range saturate (0x7fffffff) or wrap (16 bits),
+  where x86 stores the integer indefinite (0x80000000, 0x8000): 2,776 cases. A program that converts
+  an overflowing value, or a NaN, to an integer with x87 gets a different number than on Windows.
+- FYL2X(1) is not 0, FXTRACT is wrong for some denormals, and at precision control 64 FSQRT is 1 ulp
+  off in 31 cases.
+
+SSE arithmetic is identical in both modes. With `FEX_X87REDUCEDPRECISION=0` the differences above go
+away. The ones that stay in both modes (C2 handling for operands of 2^63 and more, FPREM in one step,
+F2XM1 and FYL2XP1 of tiny arguments, the hardware's 66-bit pi, and the sign of the default NaN in the
+CRT) are FEX's or Wine's in either mode, and not changed by this setting. The mode stays on by default,
+as FEX's own Steam tool ships it, with `=0` as the setting for a game whose numbers come out wrong.
+
+## mtld3d lacked three fixed-function texture operations, and Pathologic refused to start (fixed, #120)
+
+Pathologic Classic HD (384110, D3D9, 32-bit) quit at start with "Device doesn't support texture
+operations. Code: 0xFEFFFF" in its `engine.log`. 0xFEFFFF is mtld3d's `TextureOpCaps`: every
+`D3DTOP_*` but `D3DTOP_PREMODULATE` (17), `D3DTOP_MULTIPLYADD` (25) and `D3DTOP_LERP` (26), which its
+fixed-function pixel emitter had no arm for. mtld3d reported them missing, correctly; the game
+requires them. Windows' D3D9 drivers report all 26.
+
+mtld3d patch 0004 (0008 in the test build) implements the three and advertises them (`TextureOpCaps` 0x3FFFFFF):
+
+- `D3DTOP_MULTIPLYADD` is `saturate(arg1 * arg2 + arg0)` and `D3DTOP_LERP` is `arg0 * arg1 + (1 -
+  arg0) * arg2` per channel, as in wined3d and DXVK. Their third argument, `D3DTSS_COLORARG0` /
+  `D3DTSS_ALPHAARG0` (default `D3DTA_CURRENT`), takes the same modifiers and unbound-texture rule
+  as the other two. It joins the pixel-shader key only under these two operations, so every other
+  key keeps its hash (no schema change; how a cache from before the patch is handled is below).
+- `D3DTOP_PREMODULATE` gives its first argument, and the next stage's `D3DTA_CURRENT` reads it
+  multiplied by that stage's texture, colour and alpha each by their own operation. On the last
+  stage, or before a stage without a texture, it is its first argument alone.
+
+`tests/win/d3d9-texop.c` draws a quad per case into a 64×64 render target and reads its centre
+back. The MODULATE, MULTIPLYADD and LERP colour rows are Wine's `texop_test` (d3d9 `visual.c`),
+whose values come from Windows; the alpha, complemented-arg-0 and PREMODULATE rows follow the
+operations' definitions. On the mac-mini, through `scripts/program-run` in the GUI session, 2026-12-14:
+
+| Case | test-0.4.2 runtime (mtld3d 0.15.5 + 0001–0007) | the same with this patch |
+|---|---|---|
+| `TextureOpCaps` | 0xFEFFFF | 0x3FFFFFF |
+| MULTIPLYADD, Wine row | 0x00ff00 (arg 1), FAIL | 0xff3300 |
+| LERP, Wine row | 0x00ff00, FAIL | 0x003333 |
+| MULTIPLYADD / LERP alpha | 0x99 / 0xdd, FAIL | 0xda / 0xa7 |
+| LERP, complemented arg 0 | 0x00ff00, FAIL | 0x33ff00 |
+| PREMODULATE colour and alpha / colour only | 0x55ff0000 both, FAIL | 0x2b400000 / 0x55400000 |
+| PREMODULATE last, and before an untextured stage | 0x55ff0000 | 0x55ff0000 |
+
+mtld3d's host unit tests (2,253) and clippy pass. The new tests check each operation's expression,
+arg 0's modifiers and texture rule, premodulation per channel, the unread-local sweep, that every
+advertised operation renders differently from `D3DTOP_SELECTARG1`, that the key builder keys arg 0
+only where it is read, and that the emitted Metal compiles.
+
+**A warm shader cache from before the patch** (review question, 2026-12-22). A PREMODULATE stage's
+key does keep its hash, so the on-disk cache of a build without the patch holds, under the same key,
+the MSL of the old SELECTARG1 fallback. It is not served: every cache record carries
+`SHADER_EMITTER_VERSION`, a hash `windows/core/build.rs` takes of the emitter's sources (everything
+under `src/dxso/`, `ff.rs` among it, `dxso.rs`, `vs_draw.rs`, `ps_draw.rs`, and the unix side's
+`mtl.rs` and `shader_create.rs`), and when the cache is read a fixed-function record from another
+emitter is dropped ("discarded stale MSL without retained DXSO"; programmable records are translated
+again from the DXSO they keep). The patch changes `src/dxso/ff.rs`, so the fingerprint changes. On
+the mini, through a copy of the test-0.4.2 runtime with mtld3d built from the pinned revision and
+0001–0003, then 0001–0004: the build without the patch, cold, 7 failures, and its
+`mtld3d_shaders.bin` kept; the patched build on that cache logs the discard and passes all ten
+cases; run again on its own cache it pre-warms 10 render pipelines and passes. No schema or format
+bump is needed, and one would throw away every game's programmable records and pipeline recipes as
+well.
+
+With the patch, through a copy of the test-0.4.2 runtime, Pathologic logs "Renderer: All caps are
+ok", plays its intro videos, reaches the main menu and starts a new game into the theatre prologue,
+which renders and animates. Portal (400) still reaches its menu.
+
+Open: Pathologic's `engine.log` has 14 "Pixel shader error(...): E5005: Entry point "main" is not
+defined" lines, for its post-processing shaders (`blur`, `dof`, `ssao`, `fxaa`, `skybloom`,
+`skymask`, `depthprep`, `debug`). The game compiles its HLSL at run time; E5005 is
+vkd3d-shader's HLSL compiler (Wine's d3dcompiler), not mtld3d. Those effects are probably missing.
+The next step is to see which compiler the game loads and what source it hands it.
+
+## Kerbal Space Program never left "Loading...": exceptions left x87 at single precision (fixed, #121)
+
+Starting a new Sandbox game in Kerbal Space Program 1.12.5 (64-bit Unity 2019, Mono, D3D11 through
+DXMT) on the mini stopped at "Loading..." for good, with `KSP.log` repeating `IndexOutOfRangeException`
+in `MapSO.GreyFloat`, from `PQSMod_VertexHeightMap.OnVertexBuildHeight`. The first one already
+came at the main menu, from `PQSCity2.Orientate`. Not every launch: of the stock launches to the
+main menu, 7 of 11 had it.
+
+**Math first, ruled out.** `tests/win/math-sweep.c` prints the exact results of ucrtbase's and
+msvcrt's math functions (loaded with `GetProcAddress`) and of the SSE, SSE4.1 and x87 conversion,
+rounding and transcendental instructions over about 2400 inputs per function, in all four rounding
+modes; `tests/win/math-sweep-check.c` checks them on the Mac against its libm and the SDM's
+semantics. The Windows reference VM was stopped, so the reference is that. Under Hadron every CRT
+function and every SSE instruction agreed (to 4 ulps for transcendental functions, exactly for the
+rest). The x87 differences are all FEX's, and none is in this path: FSIN and FCOS of a finite
+argument of 2^63 or more give 0 with C2 clear, where the hardware leaves the operand with C2 set; FSIN,
+FPATAN, F2XM1 and FYL2XP1 lose the sign of -0; FPATAN(-0, x < 0) gives +pi; F2XM1 and FYL2XP1 turn a NaN
+into a number; FYL2X(0) gives -16384 and FYL2X(inf) 16384; F2XM1 and FYL2XP1 flush denormals to 0.
+Unity's Mono and UnityPlayer link the MSVC runtime statically, so their `Math.Asin` and the like
+run as x86 code; a probe plugin (below) compared those in the game, and they agreed too.
+
+**What it was.** KSP's maps were whole (a probe plugin read every height map's size and data, and
+200,000 random directions per body went through `GetPixelFloat` without an exception). A small
+native DLL called from the plugin each frame reported the main thread's x87 control word: on every
+launch that failed it had gone from 0x27f to 0 during loading, on every launch that passed it stayed
+0x27f (12 launches). With it at 0, `Math.Sqrt(1.7)` gave `0x3ff4dc87e0000000` instead of
+`0x3ff4dc87d61451da`: Unity's Mono computes `Math.Sqrt` with FSQRT, and a control word of 0 sets the
+x87 precision to 24 bits (and unmasks every x87 exception). In one launch the change came 100 ms
+before the first exception. KSP's `PQS.BuildVertexMapCoords` divides by vector lengths and takes
+`Math.Asin` of the quotient without clamping it; at single precision the quotient passes 1, the
+longitude is NaN, and `(int)Math.Floor(NaN)` indexes the map.
+
+The 0 comes from Wine. Under ARM64EC an x64 thread's context goes through an arm64 one, which has
+no x87 control, status or tag word, and `context_arm_to_x64()` (`dlls/ntdll/unwind.h`) clears the
+whole x64 context and never sets them. The context an exception handler gets is made there, and so
+is the one FEX resumes from (`dispatch_emulation()`; FEX loads `FltSave.ControlWord` into its state).
+`tests/win/x87-after-exception.c` takes an access violation that a vectored handler resumes, as
+Mono does for a null reference: the control word comes back as 0 and FSQRT(2) as
+1.4142135381698608. The 32-bit (WoW64) build keeps it. Upstream Wine has the same code.
+
+Wine 0055 (0079 in the 0.4.2 build) sets the control word to 0x27f there, the value Windows starts a thread with and the one
+`capture_context()` already gives `RtlCaptureContext()`. A program that set a different control word
+and then takes an exception gets 0x27f back; that needs the emulator to carry the word, as below.
+With 0055 (built from the 0.4.2 test build's Wine, `ntdll.dll` swapped into a copy of that runtime):
+`x87-after-exception` passes, 64- and 32-bit; KSP reached the main menu with the control word at 0x27f
+and no exception on 11 launches of 11, and a new Sandbox game reached the Space Center.
+
+Open, for FEX (its ARM64EC module, not patched here: FEX takes no AI-written code):
+
+- The x87 stack does not survive the round trip either. `StoreStateToPackedECContext()` packs
+  `State.mm` in physical register order and loses TOP and the tag word, and
+  `LoadStateFromECContext()` copies `FltSave.FloatRegisters`, which are in stack order, straight
+  back into `State.mm`. `x87-after-exception stack`, with 1 and pi loaded when the fault comes, reads
+  back 0 and 0 (TOP 6 becomes 0). Linux FEX rotates by TOP (`GuestFramesManagement.cpp`); the ARM64EC
+  module would need to pack in stack order, as FXSAVE does. x64 code rarely faults with values on the
+  x87 stack, but a thread suspended there would lose them too.
+- While checking that, a test thread looping over x87 code (`fld`, `fcos`, `fmulp`... with an
+  `InterlockedIncrement`) and suspended once with `SuspendThread()` never answered
+  `GetThreadContext()` (60 s); not followed up, and not compared with Windows yet.
+
+`tests/win/x87-xmm-registers.c` checks that the x87 fallbacks keep all of XMM0-15, MXCSR and the rest
+of the x87 stack; it passes (64- and 32-bit), which ruled that out on the way.
+
+**Against Windows (2026-12-22).** The sweep, run on the ghostty-win11 VM (Windows 11 build 26300,
+Haswell under KVM), compared bit for bit with Hadron 0.4.2's release candidate on the mini:
+
+- **SSE and SSE4.1:** every result is identical, with either FEX x87 setting.
+- **CRT:** the only differences are the sign of NaN, where Windows returns the negative default NaN
+  (`0xfff8...`) and Hadron the positive one, and a few results 1 ulp apart.
+- **x87, both settings:**
+  - FSIN, FCOS, FPTAN, FSINCOS and FPREM of 2^63 or more are as above;
+  - FPREM does the whole reduction in one step, with C2 clear;
+  - F2XM1 and FYL2XP1 give 0 for arguments below about 1e-16, and FYL2XP1(1e-10) is about 2 million
+    ulps off.
+- **Near multiples of pi:** the hardware's sines and tangents carry its 66-bit pi (FSIN(pi) gives
+  `0x3ca1a60000000000`), and FEX's exact ones differ from them.
+- **x87 with FEX_X87REDUCEDPRECISION=1, the 0.4.2 default:**
+  - FSIN, FCOS, FPTAN and FPATAN are 1 to 4 ulps off in about half the cases;
+  - FIST of a value out of range saturates (`0x7fffffff`) or wraps (16 bits), where Windows stores
+    the integer indefinite (`0x80000000`, `0x8000`);
+  - FYL2X(1) is not 0;
+  - FXTRACT of some denormals is wrong.
+
+  `x87-after-exception` then fails, because FSIN(0.5) comes back 1 ulp below Windows' result.
+
+The Windows run corrected two tests:
+
+- **`x87-xmm-registers`** failed on Windows. FPTAN and FSINCOS of 1e300 set C2 and push nothing,
+  so the test's next pop took the value below. The test now pushes 1.0 itself when C2 is set. It
+  passed under Hadron only because FEX always pushes.
+- **`math-sweep-check`**, built with clang -O1, had folded its directed-rounding references to round
+  to nearest. It flagged about 50,000 of Windows' own results (`floor(-tiny)` gives -1) until it got
+  `#pragma STDC FENV_ACCESS ON`. What it still flags on Windows is the x87 trigonometry above, and
+  a few CRT edge cases.
+
+## Pathologic's post-processing failed to start: vkd3d-shader refused a `sampler` for a `sampler2D` parameter (fixed, #122)
+
+Pathologic Classic HD (384110, D3D9, 32-bit) logged 14 "Pixel shader error(...): E5005: Entry point
+"main" is not defined" lines in its `engine.log`, for `blur`, `dof`, `ssao`, `fxaa`, `skybloom`,
+`skymask`, `depthprep` and `debug`, then "PostFX initialization failed" and "Failed to initialize
+post processing effects": no depth of field, SSAO, bloom, FXAA or motion blur, though all five are
+on in its settings.
+
+The game compiles each effect at run time with d3dx9_35's `D3DXCompileShader` (ps_3_0, flags
+0x8000), twice: first from a `.hlsl` file, then from a copy built into `D3D.dll`.
+`WINEDEBUG=+d3dx` and `VKD3D_SHADER_DUMP_PATH` show that each first attempt passes an empty source
+(`length 0`: the file isn't there, and the dump's checksum is the MD5 of nothing), and each builtin
+compiles, except two:
+
+- `debug.hlsl`'s builtin is empty too.
+- `fxaa.hlsl`'s builtin, NVIDIA's FXAA 3.11 with a `main` that passes a `sampler` declared without
+  a dimension to `FxaaPixelShader()`, whose parameters are `sampler2D`. vkd3d-shader found "No
+  compatible 16 parameter declaration", and the game gave up on all of its post-processing.
+
+Microsoft's own d3dx9_35 (AUG2007_d3dx9_35_x86.cab from the DirectX redistributable that Steam
+installs) fails an empty source as well ("X3501: 'main': entrypoint not found"), so the 13 errors
+for empty sources are the game's, and Windows logs them too. It compiles the FXAA case.
+`tests/win/d3dx9-sampler-args.c` compiles small shaders of its own through `D3DXCompileShader`, by
+Microsoft's DLL (copied to another name) and by Wine's, in a scratch prefix on the mac-mini
+(macOS 27.2.1, test-0.4.2 runtime), 2026-12-14:
+
+| Case | Microsoft's d3dx9_35 | Wine (vkd3d-shader) before | with patch 0056 |
+|---|---|---|---|
+| `sampler` to a `sampler2D` / `sampler3D` / `samplerCUBE` parameter | compiles, constant table `sampler2D` / `sampler3D` / `samplerCUBE` | no compatible declaration | as Microsoft |
+| three `sampler`s to `sampler2D` parameters in one call | compiles, `sampler2D` | no compatible declaration | as Microsoft |
+| element of a `sampler` array to a `sampler2D` parameter | compiles, `sampler2D` | no compatible declaration | as Microsoft |
+| `sampler2D` to a `sampler` parameter; to a `sampler3D` one | X3017, cannot convert | error | error |
+| one `sampler` to a `sampler2D` and a `sampler3D` parameter | X4539, sampler used inconsistently | error | error (E5026) |
+| overloads for `sampler` and `sampler2D`, given a `sampler` | picks `sampler` | picks `sampler` | picks `sampler` |
+| overloads for `sampler2D` and `sampler3D`, given a `sampler` | X3067, ambiguous | error | error (ambiguous) |
+| empty source | X3501 | E5005 | E5005 |
+
+Wine patch 0056 (0080 in the 0.4.2 build) changes vkd3d-shader's HLSL front end (Wine's copy in `libs/vkd3d`, which wined3d
+links): a sampler without a dimension converts implicitly to one with a dimension, other than a
+comparison sampler, and is passed without a cast, so the parameter refers to the sampler itself
+and how it's sampled gives its dimension in the constant table, as for a direct `tex2D(s, ...)`.
+Overload ranking gave every non-numeric argument the same rank, so it now ranks an argument of
+the parameter's own type first; without that, the overloads for `sampler` and `sampler2D` would
+have become ambiguous. A first version added a cast node, which copy propagation can't follow to a
+uniform, and it crashed (`copy_propagation_transform_object_load`). Upstream vkd3d has the same
+code and no test for sampler arguments, so the change matters upstream too.
+
+With the patch (wined3d and the d3dx9 and d3dcompiler DLLs built from the 0.4.2 Wine tree, put in a
+copy of the test-0.4.2 runtime that also had mtld3d's patch 0004 (#120, 0008 in the test build), which the game needs to
+start), Pathologic's `engine.log` keeps the 13 lines for empty sources and adds a 14th, for
+`motionblur.hlsl`'s file: the game now gets that far. It then logs "PostFX initialization ok". A new
+game's theatre prologue renders with the effects on; no comparison with Windows was made of how
+they look.
+
+## Help Wanted 2's menu: a shader Metal's compiler crashes on (worked around in DXMT, #123)
+
+Five Nights at Freddy's: Help Wanted 2 (2287520, Unreal Engine, Direct3D 11 through DXMT) showed
+black for about 2.5 minutes, then a blank menu, on the mini (M4, macOS 27.2.1). In the same minute
+the log had five `Failed to create PSO ... XPC_ERROR_CONNECTION_INTERRUPTED`, and
+MTLCompilerService left crash reports: SIGSEGV in `llvm::PHINode::removeIncomingValue`, called
+from an unnamed pass in the GPU compiler's libLLVM while AGXCompilerCore compiled a fragment
+program. That pass's strings are `llvm.agx2.tpp.visibility.pass`, `agx.early.fragment.tests`
+and `tpp.entry`: by its name, the pass that splits off the part of a fragment program that
+decides visibility (discard, sample mask).
+
+DXMT keeps what it compiles in `$(getconf DARWIN_USER_CACHE_DIR)dxmt/<exe>/shaders_<n>.db`
+(SQLite; the values are the metallibs), so the game's 102 shaders came out of the cache without
+running it again. Each pairing of their 48 fragment and 34 vertex functions was built as a
+pipeline from a small native program. Exactly one fragment shader takes the compiler down, every
+time, and with any vertex shader: the crash comes before Metal checks that the stages link. With
+`MTL_SHADER_VALIDATION=1` it compiles, since validation adds bounds checks and branches.
+
+LLVM's verifier accepts the shader. A small tool built against DXMT's LLVM 15 and its metallib
+writer turns a metallib into IR and back. With it the shader was cut down: by folding branches
+and zeroing instructions, keeping each change that still crashed the compiler, then by hand. All
+of these are needed:
+
+- a branch whose arm calls `air.discard_fragment` and then falls through, and a phi after it
+  that takes one value from that arm;
+- that phi written to the `[[sample_mask]]` output (into colour it compiles);
+- after it, a branch doing two device loads at addresses taken from a `flat` integer input (one
+  load, or an index from a constant buffer, compiles).
+
+DXMT's bounds-checked loads (`select` of the pointer and null) are not needed.
+
+The same shape in plain MSL, compiled by Metal at run time, crashes the compiler the same way:
+`tests/mac/metal-discard-sample-mask.m`. So does Apple's own front end's lowering of it, which is
+the reduced IR: discard in an arm, then a phi. Neither the pipeline descriptor (one colour
+attachment and no depth, or eight and depth-stencil) nor the compile options (safe math,
+optimise for size) change this. A fresh agent was given the IR, the MSL and the crash report, not
+this conclusion, and found nothing out of contract in any of them. It is a bug in Apple's
+compiler. Nothing has been filed.
+
+Fix: a pass at the end of airconv's pipeline (`DiscardPhiToSelectPass`, DXMT patch 0004)
+rewrites a two-way phi as a select on the branch condition when an arm of the branch only
+discards. The arms hold nothing else, so the program means the same. In the menu shader the mask
+becomes `select i1 %74, i32 0, i32 15`. It changes 2 of the game's 102 shaders. All 48 fragment
+shaders now compile, against 47 before, and so do the select and no-mask controls in the test.
+The DXMT shader cache's version gains a Hadron revision (`AIRCONV_VERSION * 100 + 1`), so a cache
+holding the crashing shader is not read back.
+
+In the game the menu draws. The test ran on the mini, from Steam in flat mode, on a copy of the
+combined test runtime test-0.4.2-ca8b849 with only `winemetal.so` replaced. That library was built
+from the main checkout's DXMT objects plus the two changed airconv files, and `lsof` showed the
+game loading it. The DXMT shader cache was empty. The EULA showed about a minute after Play, and
+the menu, fully drawn, 15 seconds after accepting it, against 2.5 minutes of black and then an
+empty menu before. The session log had no `Failed to create PSO`, and MTLCompilerService left no
+crash report.
+
+Open: in the menu shader every path discards. Both arms of the branch call
+`air.discard_fragment`, one writing mask 0 and the other 15. That is valid, but check it against
+the game's DXBC to make sure DXMT translated the two `discard`s' conditions correctly. The DXBC
+wasn't found: of the 20,144 `DXBC` headers in the game's pak, none hashes to any of the 102
+shaders in DXMT's cache, so the game's shader library is probably stored compressed.
+
+## SpaceEngine's first start grew to 22 GB: Zink's shader queue kept the NIR of every waiting shader (fixed, #124)
+
+SpaceEngine (OpenGL, so Zink on KosmicKrisp) builds a cache of its shader programs the first time
+it starts, or after the driver's version string changes: 1,823 programs, compiled and linked on
+eight worker threads, each with its own context sharing objects with the main one. On the mac-mini
+(M4, 16 GB), with the test build 0.4.2-15f8f31, that start grew by about 2 GB every 16 seconds,
+to 22 GB with 1.4 GB of swap and memory pressure 2; the next start, which loads the programs from the game's own cache with
+`glProgramBinary`, stays at 7.8 to 8.5 GB.
+
+**Where the memory was.** `footprint` put all of the growth in `Malloc Small`: native `malloc`, not
+Metal (`IOAccelerator` stayed at 37 MB until the menu), not the emulated game's heap (`Untagged`,
+flat at 127 MB). Mesa's disk cache was not it: with `MESA_SHADER_CACHE_DISABLE=true` the growth was
+the same. With `MallocStackLogging=lite` (a test copy of `scripts/play` passed it on) and Mesa built
+with symbols, `heap` and `malloc_history` at 5.9 GB, 273 programs in: 5.3 GB of live allocations,
+2% fragmentation, 3.8 GB of it NIR (`gc_alloc_size`) and 1.35 GB more NIR blocks (`rzalloc`), made
+by `st_link_shader`. That is the linked program's NIR, which the state tracker hands to Zink's
+`zink_create_gfx_shader_state()`. Zink queues the shader on `cache_get_thread` for
+`zink_shader_init()` and frees the NIR when that job has run. `sample` showed the queue's four
+threads busy in `zink_shader_init()` (NIR optimization) and the game's eight `glthread` threads
+busy linking: eight threads made shaders, four finished them, and the queue, created with
+`UTIL_QUEUE_INIT_RESIZE_IF_FULL`, kept every waiting shader's NIR, 10 to 20 MB each for these
+shaders.
+
+At the menu after a normal start (`PreloadShaders 2`, 345 programs) the queue had drained, but the
+memory stayed with the process: 1.1 GB live, 1.8 GB free and 62% fragmented in malloc's small
+regions, which macOS's allocator does not give back.
+
+**Fix (Mesa 0100 in the 0.4.2 queue; 0080 on its own branch).** Zink counts the shaders queued for or running `zink_shader_init()`; once there
+are as many as the queue has threads, the thread creating the next shader initializes it itself,
+as `ZINK_DEBUG=nobgc` does for all of them. The waiting NIR is then bounded by the queue's thread
+count, and the work spreads over the application's threads as well.
+
+SpaceEngine, from a fresh prefix cache and Mesa cache, Mesa main (debugoptimized, no assertions)
+with and without 0080, through `steam-run` and `scripts/play` with a 12 GB watchdog limit:
+
+| Start | Without 0080 | With 0080 |
+|---|---|---|
+| All 1,823 programs (`PreloadShaders 1`, as a first start) | stopped by the watchdog at 12.4 GB after 585 programs | all compiled after 227 s, 12.1 GB peak at the menu, no swap growth |
+| Footprint after about 580 programs | 12.4 GB (585) | 3.6 GB (576) |
+| Normal start (`PreloadShaders 2`, 345 programs) | menu after 42 s, 9.2 GB peak, 3.4 GB of malloc | menu after 37 s, 7.2 GB peak, 1.5 GB of malloc |
+
+The menu itself takes 3.9 GB of Metal memory and 1.5 GB of the game's heap.
+
+**What is left.** At the menu after compiling all 1,823 programs with 0080, 5.7 GB is live malloc,
+7% fragmented: 2.9 GB is the unlinked NIR that the GLSL compiler keeps for each shader object
+(`_mesa_glsl_compile_shader` stores `gl_shader::nir` until the shader is deleted, and SpaceEngine
+keeps its shaders), 0.9 GB the state tracker's two serialized copies of each program's NIR, 0.8 GB
+Zink's serialized NIR per shader (a `struct blob` that keeps its spare capacity), 0.33 GB the
+shader sources. Keeping the unlinked NIR serialized until a link needs it would save about 2 GB
+here; it touches the GLSL linker, which reads `shader_list[i]->nir` in many places and can run on
+several contexts at once for one shader, so it is a change of its own.
+
+`tests/win/gl-link-threads.c` links programs as SpaceEngine does: eight threads with shared
+contexts, large distinct fragment shaders, the programs kept. It shows the unlinked NIR above: 320
+programs of 2,000 statements took the process to 5.1 GB with their shaders kept and 1.4 GB with them
+deleted after linking. It does not reproduce the queue's backlog: with or without 0080 the
+numbers are the same (1,428 and 1,450 MB), and its shaders are linked about as fast (12 a second
+over eight threads) as the queue initializes them. SpaceEngine's shaders cost the queue more,
+and only the game showed the difference.
+
+The conformance suites on the mini, Mesa main with and without 0080, give the same results:
+OpenGL ES 3.1 35,078 pass, OpenGL ES 3 42,494 pass and 5 warnings, both as in `gles31-r13` and
+`gles3-r13`, and OpenGL 4.6 15,303 pass, 2 fail and 1 warning, the same tests in both builds
+and the same as the full run on Mesa main in docs/conformance.md: the known
+`limits.max_fragment_input_components` and `direct_state_access.buffers_errors`, a test that
+predates Mesa's `GL_MESA_map_buffer_client_pointer`.
+
+## A Vulkan CTS list restarted the GPU 840 times and the mini panicked; the GPU tripwire (#126)
+
+On 2026-12-14 the conformance run of the 0.4.2 test build (`test-0.4.2-ecf1e1a`: Mesa `ce503fb`
+with 0001-0100) reached `vk-default-memory-model` at 18:59 on the mini (M4, macOS 27.2.1), with
+five test processes. The Mac stopped answering and rebooted at 19:13. The panic string:
+`userspace watchdog timeout: no successful checkins from WindowServer (1 induced crashes) in 120
+seconds`. What the kernel log showed, read the next day (it is gone from the log store now; WLAN
+messages roll it over in about a day):
+
+- **Hardware GPU restarts, not Metal's soft time limit.** 840 `IOGPUScheduler::hardware_error_interrupt
+  ... GPURestartBegin type=1` and 38 `(AGXG16G) AGX: Channel error 14`. The first restart was at
+  18:59:52.996, 24 s into the list; per minute 20, 246, 229, 118, then 35 to 70. None of the
+  `MTL4CommandQueueErrorTimeout` aborts that open item 2 of [conformance.md](conformance.md) is
+  about.
+- **The kernel's own defence works per process.** `Deny submissions/ignore app[deqp-vk] with 2
+  GPURestarts` (25 times): after two restarts a process may submit no more. deqp-runner starts a
+  new test process after every crash (130 crashes and timeouts), which starts with a clean
+  record, so the restarts went on for 13 minutes.
+- **WindowServer lost its work at every restart.** It has `Immunity` and is never denied, but its
+  command buffers kept failing (194 `Caused GPU Hang Error (00000003:kIOGPUCommandBufferCallbackErrorHang)`,
+  264 innocent victim, 34 page faults) until it missed the watchdog's checkins for 120 s. Its
+  first `Caused GPU Hang` came 13 ms after the first restart.
+- **Most failures in the list were collateral.** A restart aborts every process's work: u32 and f32
+  tests lost their devices too. From 12:00 to 18:59 the same driver and OS ran many other lists,
+  `image-atomic-operations` with its 64-bit image locks among them, without a restart.
+- **The driver's own reason is missing.** `vk_device_set_lost` logs its reason only in a Mesa
+  built with `-Ddebug=true` (`MESA_VK_LOG`) or with an instance's debug logging on, and Hadron's
+  KosmicKrisp is a release build, so a 64-bit atomic that gave up on its lock (0071) cannot be
+  told from a Metal error. `MESA_DEBUG=silent`, which that run passed and which deqp-runner sets
+  for every test anyway, does not change this: it only quiets `mesa_log_if_debug`. Telling the two
+  apart takes a debug build of the driver.
+
+The cause is not established. The list last passed on 2026-11-24, before both the mini's update to
+27.2.1 (2026-12-04) and Mesa's move to `ce503fb` with its barrier rework (`2768560fc3f`), which
+changes exactly the barrier-per-dispatch pattern the 0071 notes found the old lock sensitive to.
+One mechanism in the driver is certain and is fixed separately (branch `kk-atomic64-abandon`): the
+lock's spin limit bounds a lane, not a dispatch, so once the lock is stuck, every other lane of
+the dispatch and every dispatch queued after it spins to the limit too.
+
+The spin limit itself should come down, once Mesa 0101 (0080 on its own branch) is in. 2^25 tries took about 8 s on the
+memory model tests (0071), 15 ms per 2^16. With 0101 a stuck lock costs about one limit period
+per device instead of one per dispatch, so the limit is what one dispatch can cost, and it should
+stay well under a second. 0071 raised it from 2^22 (about 1 s) because, with six test processes
+on the GPU, a lane holding the lock was paused for longer than that and others gave up on a lock
+that was not stuck. Those pauses come from processes sharing the GPU; the memory model list now
+runs with one. Proposed: 2^20, about 250 ms, four times under a second and 32 times under today.
+A holder paused longer than that loses the device (a game sharing the GPU with another heavy
+one could see it), which is better than a GPU restart. Not changed yet: it wants a GPU test (one
+64-bit read-modify-write compute test, one job, under the tripwire), with the user's OK.
+
+What protects the Mac does not depend on the cause. Killing a test process does not free a GPU
+queue that is already hung (the exiting deqp-vk processes sat in kernel waits); what took the Mac
+down was 13 minutes of new submissions from new processes, and WindowServer survived the first ten.
+So `scripts/gpu-tripwire` stops a job at the first sign:
+
+- **Before a job starts** (`gpu-tripwire check`) it refuses if the tripwire has tripped or the
+  log has a GPU restart or hang from the last 10 minutes.
+- **While it runs** (`gpu-tripwire guard`) it follows `log stream` with the predicate below. At
+  the first match it leaves a marker in `~/Library/Application Support/Hadron`, kills the job's
+  process group (`scripts/cts.sh` runs deqp-runner and its test processes in one of their own,
+  `set -m`) or ends a game's Wine session (`scripts/play`, `HADRON_GPU_TRIPWIRE=1`), and exits.
+  It also reads the stored log from 2 s before it started, for a restart before its stream was up.
+  A guard whose stream ends stops its job too: the job would run unguarded.
+- **The marker stays** until a person runs `scripts/gpu-tripwire clear` at a terminal, so no runner
+  starts anything on the GPU before someone has read why. Agents never clear it.
+
+```
+(process == "kernel" AND (eventMessage CONTAINS "GPURestartBegin" OR eventMessage CONTAINS
+ "Deny submissions" OR eventMessage CONTAINS "AGX: Channel error"))
+OR (process != "log" AND eventMessage CONTAINS "Caused GPU Hang")
+```
+
+The second half is for Metal's message in whatever process lost its work. `log` logs its own
+arguments, words of the predicate included, so its lines are left out; without that, one guard's
+`log show` would trip another.
+
+`scripts/cts.sh` also leaves out the lists of `scripts/cts-skip.txt` (`vk-default/memory-model.txt`
+until its cause is fixed; `--include-skipped` runs one, for that test), runs the memory model list
+with one job (the only way it ever passed).
+The probe scripts the run used (`~/hadron-probes/cts/*.sh` on the mini) are not in the repository
+and have none of this.
+
+Tests, without the GPU: `tests/mac/test-gpu-tripwire.sh` plays the panic's own log lines through a
+fake `log` and checks that the guarded process group is killed and others are not, that the next
+`check` refuses, that a guard will not take its own process group, and that log's own lines do
+not count; 32 checks pass. `scripts/cts.sh vk-full` on a fake runner and a fake `log`: the
+memory model list is skipped, the list that sees a restart is killed within a second, the runner
+exits 75 and the lists after it do not run. On the mini with the real `/usr/bin/log`: `check`
+takes 1.7 s; a guard on a `sleep 8` ends 0 with it and leaves no `log stream` behind; a `logger`
+line containing `Caused GPU Hang` (a log message, nothing on the GPU) tripped a guard in under a
+second, killed its `sleep 60` group, and the next `check` refused, from the marker and, without
+it, from the stored log. The kernel half of the predicate has not matched a real restart: that
+needs one.
+
+## A program's first run in a new prefix got Wine's d3d9, on wined3d (fixed, #127)
+
+`scripts/play` started with a `WINEPREFIX` that did not exist yet ran the program's first
+Direct3D 9 on Wine's own d3d9, over wined3d, and every later run on mtld3d. mtld3d's `d3d9.dll` is
+a native DLL that `play` copies into the prefix's `system32` and `syswow64` on every launch, but
+only when `syswow64` exists. With no prefix there was nothing to copy into: Wine made the prefix
+when the program started, after that step, and with the `d3d9=n,b` override it found only its own
+builtin. The same check skipped DXVK's DXGI (`dxgi_dxvk.dll`), so that run would also have used
+Wine's d3d12 in place of vkd3d-proton. DXMT (d3d11, d3d10core, dxgi) was right from the first run:
+its DLLs are builtins in the runtime, which Wine's prefix creation copies like its own, and
+`winemetal.dll` with them.
+
+Steam games and Hadron.app's programs were not affected: `scripts/steam-run` makes a prefix itself
+(`wineboot --init`, then `scripts/mtld3d-prefix enable`) before it runs `play`, as Proton's
+`setup_prefix` makes and fills a prefix before the game starts. Only `play` run by hand or by a
+test with a new prefix was. Now `play` makes a missing prefix the same way first (`wineboot
+--init`, with mshtml off, and `wineserver -w`), under a lock in the prefix so that two first
+launches make it once, and puts the DLLs in afterwards.
+
+`tests/win/d3d-modules.c` loads `d3d9.dll`, `d3d11.dll`, `d3d10core.dll` and `dxgi.dll` and says,
+for each, whether it is a Wine builtin, and whether `mtld3d.dll`, `winemetal.dll` and `wined3d.dll`
+came with them; no device, no window. `tests/mac/test-prefix-first-run.sh` runs it, 64- and 32-bit,
+in new prefixes: first run, second run, and two first runs at once. On the mini, with the
+0.4.2 test runtime (`test-0.4.2-np-race`): its own `play` failed the four first runs (`d3d9.dll`
+builtin, `wined3d.dll` loaded, no `mtld3d.dll`) and passed the second runs; the same runtime with
+this change, and this branch's scripts on that runtime's `dist`, passed all six. A first launch
+through `steam-run` (`HADRON_PROGRAM=1`, a new compat folder) had mtld3d before and after.
+
+## FEX's disk cache mixed code built with and without hardware TSO (fixed, #128, issue #270)
+
+With `HADRON_HARDWARE_TSO=1` a thread runs in Apple silicon's x86 memory ordering mode, and FEX
+then translates x86 loads and stores without the ordering it otherwise emulates
+(`TSOHandlerConfig` calls `SetHardwareTSOSupport(true)` once the Mach call succeeds). FEX's disk
+cache does not know this. `DiskCache::Init` computes the cache's key in the Context's constructor,
+from the host features and the serialized configuration, before the TSO handler is made, so both
+modes read and write the same `RWCacheDB_*` file in the prefix's
+`AppData/Local/fex-emu/DiskCache`. Reported in issue #270 with the code paths, at FEX's pin and
+on FEX main of 2026-12-13.
+
+That has two effects. A run with hardware TSO loads blocks a software run built, with their
+ordered accesses, and loses the speed: White Knuckle ran at about 30 fps so in the report, at 80
+with the cache off. And a run without hardware TSO loads blocks built for it, and runs x86 code
+with no ordering at all. `tests/win/mp-litmus.c` shows that one: a writer thread stores
+`data = i` then `flag = i`, a reader loads `flag` then `data`, and x86 never lets the reader see
+`data < flag`.
+Mac mini M4, macOS 27.2.1, a copy of the `test-0.4.2` runtime, x86-64 build, one fresh prefix:
+
+| Run, in order | Reorderings |
+|---|---|
+| `HADRON_HARDWARE_TSO=1`, empty cache | 0 of 10.3 M reads |
+| software TSO, the cache the run above wrote | **9.56 M of 36.8 M** |
+| `HADRON_HARDWARE_TSO=1` again | 0 of 10.1 M |
+| cache deleted; software TSO, twice | 0 of 19.3 M, 0 of 14.7 M |
+| `HADRON_HARDWARE_TSO=1` on that software cache | 0 of 17.6 M |
+| `FEX_DISKCACHE=0`, software and hardware TSO | 0 of 22.3 M, 0 of 10.3 M |
+
+`scripts/play` now gives hardware TSO a cache of its own: with `HADRON_HARDWARE_TSO=1` it sets
+FEX's `DISKCACHEPATH` to `C:\users\<USER>\AppData\Local\fex-emu\DiskCache-HardwareTSO\`, next to
+FEX's own `DiskCache`, which keeps its software-TSO code. It cannot be a folder inside
+`DiskCache`: `PruneStaleEntries` deletes every folder there that is not the current machine
+hash. Wine names the profile after `USER` (`set_home_dir`, then wineboot's shell folders), which
+is `steamuser` for every launch through `steam-run`. A `FEX_DISKCACHEPATH` the user sets is kept.
+The FEX side, putting the TSO mode into the key (`ProcessFeaturesHash` has spare bits), is FEX's to
+fix; it was not changed here.
+
+With the change, alternating the two modes three times on a fresh prefix, x86-64 and i386: 0
+reorderings in all 12 runs, and each mode's files are in its own folder. A run with
+`USER=steamuser` writes under `users/steamuser`.
+
+A prefix that ran with `HADRON_HARDWARE_TSO=1` under 0.4.1 has unordered blocks in its `DiskCache`,
+and nothing records whether a prefix ever did. They are not loaded under 0.4.2, and no change to
+`scripts/play` is needed for them. FEX's bucket is a hash of `FormatVersion`, Hadron's
+`DownstreamVersion` (FEX 0012) and the host's features, and 0.4.2's FEX 0013 moves
+`DownstreamVersion` from 1 to 2. The first 0.4.2 start in a prefix therefore misses 0.4.1's bucket,
+and `PruneStaleEntries` deletes it. Checked on the mini, CPU only, with a copy of the
+0.4.1-dev.622a5fb runtime (FEX 0013 in). Portal 2's 0.4.1 bucket `07df7f352ecb2d51` (70 MB) was the
+only one in a scratch prefix's `DiskCache`. After one run of the i386 `cmd.exe` it was gone and
+`fa9bcd60a8ad83d8` was there. The bucket names in the mini's prefixes agree: `07df…` until Dec 13,
+`fa9b…` from the 0.4.2 builds on. Everyone pays that rebuild once with 0.4.2 anyway, so #128 adds
+none. On that x86 workload (`cmd /c dir /s C:\windows`, i386) it did not show: 3.74 to 3.76 s
+cold against 3.72 to 3.82 s warm. A game runs far more x86 code before its menu, and its first
+start pays more; that was not measured here, because the mini's GPU was off limits. If FEX 0013
+is ever dropped or reordered, `DownstreamVersion` must still go up past 0.4.1's 1, or 0.4.1's
+caches come back. Deleting `drive_c/users/*/AppData/Local/fex-emu/DiskCache` by hand stays safe:
+it holds only translated code.
+
+Findings #11 made hardware TSO opt-in after Portal became "unplayably slow" with it, put down to
+TSO applying to native code such as the graphics drivers. That was measured the evening the disk
+cache was turned on (fc52eb2, 2522ab3, dd44555), so those runs likely loaded software-TSO blocks;
+the native-code explanation was not measured. It needs a new measurement now that the caches are
+apart.
+
+## Code a JIT rewrote in place ran stale on 16K pages (fixed by 4K pages, #129, issue #278)
+
+LuaJIT 1.1.4 in S.T.A.L.K.E.R.: Call of Pripyat (the renderer's shader scripts) reuses the address
+of a collected function's machine code for the next one, and on Hadron 0.4.1 the new function ran
+the old one's translation: `x - y` returned `x + y` (issue #278). FEX's default SMC detection
+(`mtrack`) write-protects a 4K page once it has translated code from it, and invalidates that page
+when a write faults (`InvalidationTracker::HandleRWXAccessViolation`). With 16K host pages Wine
+cannot protect one 4K page of a host page apart from the others: `get_host_page_vprot` gives the
+host page the union of its four pages' protections, so while any of them is still writable, a
+write to the protected one goes through without a fault, and FEX never hears of it.
+`FlushInstructionCache` (the reporter's experiment) and `FEX_SMCCHECKS=full` hide it.
+
+`tests/win/smc-rewrite.c` rewrites `add` into `sub` in place in several ways. Mac mini M4, macOS
+27.2.1, one scratch prefix per runtime, through `scripts/play` with `HADRON_PROGRAM=1`:
+
+| Case | 0.4.1 (16K host pages) | `test-0.4.2` (4K) |
+|---|---|---|
+| RWX memory, rewritten in place | **24, stale** | 16 |
+| the same, then `FlushInstructionCache` | 16 | 16 |
+| a neighbouring 4K page written first | **stale** | 16 |
+| code at the end of a 4K page | **stale** | 16 |
+| `HEAP_CREATE_ENABLE_EXECUTE` heap, freed and allocated again | **stale** | 16 |
+| freed and allocated again; decommitted and committed again; RW/RX through `VirtualProtect` | 16 | 16 |
+| code has run in all four 4K pages of the 16K page first | 16 | 16 |
+
+Three runs of each, the same every time; 0.4.1 with `FEX_SMCCHECKS=full` passes every case. The
+last case is the control: once every 4K page of the host page is protected, the union is read-only,
+the write faults and FEX invalidates. A whole-region `VirtualProtect`, a free or a decommit reach
+FEX through Wine's notifications on either runtime.
+
+Hadron's Wine has run with 4K pages since 11.23 (#81), which is in 0.4.2: there each 4K page has
+its own protection and every case passes. Builds without the cross-architecture entitlement
+(`--dev`, findings #81) still run with 16K pages and still have this. Making FEX protect whole host
+pages would be FEX's change.
+
+## KosmicKrisp's fragment shader keys left out alpha to coverage (fixed, #130)
+
+The 0.4.2 conformance run on the mini failed
+`dEQP-GLES31.functional.texture.multisample.samples_3.sample_mask_only` and `samples_4.sample_mask_only`
+on Zink, after the run of 2026-12-14 had passed them. Rerun alone, ten times each, the release
+candidate's driver failed both every time and `test-0.4.2-np-race`'s passed every time; Zink from
+either build with the other's KosmicKrisp put the failure on KosmicKrisp. A KosmicKrisp built
+from the same tree with one line of #264 undone passed, and so did an unchanged build of the same
+tree, a control, passed too, which pointed at state rather than code. With the release candidate's own
+driver, `MESA_SHADER_CACHE_DISABLE=true` or an empty `MESA_SHADER_CACHE_DIR` made both pass: the
+cache in `~/.cache/mesa_shader_cache` held what failed. A new build has a new cache set (#102), which is why
+the fresh builds passed.
+
+`kk_lower_fs` lowers alpha to coverage and alpha to one into the fragment shader
+(`msl_nir_lower_multisample_alpha`), but `kk_populate_fs_key` hashed neither, so a pipeline with
+alpha to coverage and one without, the same shaders otherwise, got one cache key. From an empty cache, `samples_4.sample_mask_only`, then
+`sample_mask_and_alpha_to_coverage`, then `sample_mask_only` again, one process each, gives pass,
+pass, fail, twice in a row; with both flags in the key (Mesa 0102) it gives pass four times out of
+four. Which of the two tests filled the cache first decided the result, which is why it looked
+intermittent. By the code, one process has the same problem through the device's memory cache,
+and so does an application's own `VkPipelineCache`; only the disk cache case was run.
+
+The fix is upstream KosmicKrisp code; 0087 fixed the same kind of gap for vertex shaders.
+
+## The 0.4.2 candidate's Vulkan run restarted the GPU in the sparse list: one sparse read test (open, #131)
+
+`scripts/cts.sh vk-full --name rc042-vk-0102` on the mini (M4, macOS 27.2.1; rc-0.4.2 at 098762a,
+five jobs, memory model list skipped) ran from 20:36 to 22:23 on 2026-12-22. About two minutes
+into `vk-default-sparse-resources` the kernel logged `GPURestartBegin stampIdx=25 type=1`, the
+tripwire stopped the run, and the lists after it did not run. The tripwire is left tripped.
+
+Before the restart, 300 `sparse_resources.image_sparse_memory_aliasing` tests (`2d`, `2d_array`,
+`cube`, `cube_array`; 8, 16 and 32-bit formats) had failed, each with only "Failed". All 300 passed in
+`040-vk-full` (M2 Pro, 2026-11-24). The five tests begun last were finished or NotSupported in
+their logs, so the log does not name the test that restarted the GPU. Not known yet: whether
+`test-0.4.2-np-race` or 0.4.1 fail the same tests on the M4 (that is, a regression or a difference
+between the M2 Pro and the M4), and which test hung the GPU. Games get sparse:
+`scripts/play` sets `MESA_KK_EXPERIMENTAL=dgc,xfb,sparse`. Results are in
+`build/cts-results/rc042-vk-0102` of the mini's rc042 checkout; the earlier lists of the run are there too.
+
+The 83 lists before the sparse list finished: 535,133 pass, 140 fail, 6 crash, 6 warnings. Against
+`040-vk-full`, 29 tests fail that passed there: 18 `pipeline.monolithic.extended_dynamic_state`
+(`depth_clip_enable_true_to_false_*`, `depth_bounds_test_enable`), `dynamic_state.monolithic.ds_state.depth_bounds_1`
+(no result in 040), and 10 `renderpasses.dynamic_rendering` (`local_read.*` and
+`attachment_allocation.roll.86`/`.99`). The first 19 and the 6 `local_read` failures are
+shader key gaps, fixed by reading as Mesa 0103 (#132); the 4 `roll` failures are not explained
+yet.
+
+**Read the next day (2026-12-22/23).** The aliasing failures are a regression from the move to
+Mesa main, fixed as Mesa 0104 (#133); the `roll` failures are cache collisions, fixed by 0103
+(#132). The tripwire was cleared once, with the user's OK, for the runs below.
+
+What restarted the GPU is narrower now, not known. The restart left a report,
+`/Library/Logs/DiagnosticReports/gpuEvent-deqp-vk-2026-12-22-222336.ips`: `restart_reason_desc`
+"BIF0 page fault", a read (`is_read`), `guilty_dm` 3, in `deqp-vk` process 11642, one of the five
+test processes that deqp-runner started together at 22:21:34; Metal logged `IOGPUMetalError` in the
+same process 2 ms after the restart. A GPU page fault, then: the GPU read an address with nothing
+mapped there, not a hang. All five processes were in `sparse_resources.shader_intrinsics` when it
+happened (`2d_sparse_read.r64*`, `2d_sparse_read.r8*`, `2d_array_sparse_fetch.rg8ui.*`, `3d_sparse_fetch`;
+the logs are written in 4 KB blocks, so the last few tests of each are missing from them). The
+kernel's `IOGPUCommandDescriptor::prepare ... preparedBytes != requiredBytes` faults that came
+just before it are not a sign: the same message comes thousands of times in runs without a restart,
+2,000 a minute in other lists of this run and 988 in the aliasing runs below.
+
+The aliasing tests themselves are not it: they ran 1,696 at a time, one process, on three drivers
+below, without a restart. `shader_intrinsics` ran earlier in December, after the move, in #112's
+115,921 sparse and robustness cases (0096) and in #113's check of 0097; neither entry names the Mac,
+but test runs had moved to the mini by then, and neither saw what a restart leaves (failures in every
+process at once). So the fault is either new since 0097 or comes only sometimes, with five processes
+on the GPU: a race until shown otherwise.
+
+**The test that faults, found on 2026-12-23.** The one `shader_intrinsics` test that failed in the run
+before the restart was `2d_sparse_read.r16i.11_37_1_nontemporal` ("Residency comparison failed for
+plane=0 mipmap=0"); it passed in `040-vk-full`. Run alone (one test, one process, the candidate's
+driver with 0104, `--jobs 1`) it failed the same way, and as its process ended, at 00:25:24, the kernel
+restarted the GPU: the same report as the first time (`gpuEvent-deqp-vk-2026-12-23-002524.ips`: "BIF0
+page fault", a read, `guilty_dm` 3). The tripwire stopped the job within a second and is left
+tripped; the mini was fine (one restart, nothing else lost). So the fault needs no other test process:
+one 11x37 16-bit image read through `imageSparseRead` faulted in a process of its own.
+
+What is known about it: an 11x37 image of a 16-bit format lies whole in the mip tail, which the test
+binds whole (it leaves every other level unbound only before the tail, so at this size none), and it
+reads residency and texels from a compute shader. A writable sparse image's residency is read through a read-only twin texture (0026), whose
+tail is mapped separately (`kk_queue_map_tail_page`, mapping only as many of the twin's tail pages as
+`kk_sparse_tail_pages` counts) and whose views 0097 made arrays. A read past what is mapped in a
+twin's tail, or of a twin view whose layout does not match its texture, would be a GPU page fault
+where an unbound tile of the texture itself reads zero. Not tried: the same test without
+`_nontemporal`, other formats at 11x37, and the 0.4.1 driver on the M4 (whether it is a regression
+from 0097 or the move, or the M4), each of which needs the GPU again.
+
+**Read on 2026-12-23, without the GPU.** The cause is narrowed to three candidates. Telling them
+apart needs the GPU. The lead above, a twin tail mapped short, is ruled out.
+
+*What the test does* (`vktSparseResourcesShaderIntrinsicsBase.cpp`, `...Storage.cpp`). The image
+is 11x37 `R16_SINT` with 6 levels, made for storage and transfer, with sparse residency. KosmicKrisp
+reports `imageMipTailFirstLod` 0, so no level gets an image bind: the only bind is one opaque bind
+of the tail (`imageMipTailSize` at `imageMipTailOffset`), and every texel should read as resident.
+The rule that leaves every other level unbound applies only to levels before the tail, so at this
+size nothing is unbound. The test copies data into every level. Then, per level, one compute
+dispatch reads the image through a one-level view with `OpImageSparseRead`, writes the value to a
+texel image, and writes resident or not resident (`OpImageSparseTexelsResident`) to a residency
+image. The failure says level 0 read as not resident.
+
+`_nontemporal` changes two things only: the SPIR-V version (1.6) and the `Nontemporal` image
+operand, which `nir_to_msl` does not act on. The plain `11_37_1` test never ran in either run (it
+sat further down other processes' case lists). So the fault is not shown to need `_nontemporal`:
+this was simply the first writable 11x37 sparse read to run.
+
+*The solo run, read again.* deqp-runner's first try (`r1`) ended normally in 2.0 s with the
+residency failure. It lost no device, so its command buffers completed. The restart came about a
+second later, while the retry (`r2`) of the same test was running; `r2` was killed with an empty
+log. Both reports name the same access: a read, `requestor` 174, `sideband` 73, `level` 0, at
+`0x10000AC4000` and `0x100012F4000` (16 KB aligned, just above 2^40). So the same test gave a wrong
+residency once and a fault once. That fits a read through a bad address that is sometimes mapped.
+
+*Mapping, ruled out.* The sparse bind code (`kk_queue.c`), the twin's creation
+(`kk_image_sparse_init`) and `kk_sparse_tail_pages` are unchanged between 0.4.1 (Mesa `b7f7684`
+with its queue, applied) and the candidate (diff of `src/kosmickrisp`). On the M4,
+`tools/metal-probes/sparse-twin-tail.m` (CPU only: it creates textures and views and runs nothing)
+gives, for both textures, an 11x37 R16 image whole in a one-page (64 KB) tail from level 0, and so
+for R8, R32, RG16 and RGBA16. RGBA32 is the exception: the writable texture's tail is two pages, the
+twin's one. The bind maps page 0 of both textures to the same heap page, so no twin page is left
+unmapped. Every one-level view, 2D or 2D-array, reports tier 2 and the same tail for the twin.
+
+*What changed on this path since 0.4.1:* only 0097. The twin view the residency is read from and
+the writable texture's view the value is read from are 2D-array views now, and the MSL declares
+`texture2d_array<..., access::read>` with layer 0 (`nir_opt_access` makes the never-written image
+`access::read`). 0096 matters only with null descriptors, and `nir_to_msl` is otherwise unchanged.
+The Mac changed too: `040-vk-full` ran on the M2 Pro (macOS 27.0), this run on the M4 (27.2.1).
+
+*What passes on the M4 in the same run:*
+
+- `2d_sparse_fetch` and `2d_array_sparse_fetch` at 11x37 in every format, plain and nontemporal.
+  These are sparse reads of read-only (tier 2) textures that lie whole in the tail, through 2D-array
+  views, with sample access and no twin.
+- `2d_sparse_read.r16i.512_256_1`: the twin path, with the tails from levels 2 and 3, through
+  2D-array views with `access::read`.
+
+So 2D-array views of sparse textures do work for sparse reads. Two things are unique to the
+failing case:
+
+- the twin's `access::read` sparse read of a texture whose whole chain is in its tail;
+- the plain read of a tier 1 texture whose whole chain is in its tail, through a 2D-array view.
+
+The fault's signature matches `sparse-residency-fault.m` (M2 Pro): `sparse_read` on a tier 1
+11x37 texture faults whether or not the tail is mapped.
+
+*The candidates*, each needing the GPU to decide:
+
+1. 0097's 2D-array view of the twin, read with `access::read`.
+2. The M4 or macOS 27.2.1 for the twin's read, which would fail with 0.4.1's driver too.
+3. The plain read of the tier 1 texture through its 2D-array view.
+
+*To run once the tripwire is cleared*, smallest and safest first, three times each (the fault came
+on the second try). Stop everything at the first trip.
+
+`tools/metal-probes/sparse-twin-read.m` is built on the mini as `~/hadron-probes/sparse131/sparse131`.
+`probe-run.sh` there runs it under `gpu.lock` and `scripts/gpu-tripwire guard` and exits 75 on a
+trip:
+
+```
+cd ~/hadron-probes/sparse131
+./probe-run.sh p1 VIEW=array ACCESS=sample MAINREAD=0   # the fetch tests' shape, passes in the CTS
+./probe-run.sh p2 VIEW=2d    ACCESS=read   MAINREAD=0   # 0.4.1's twin read
+./probe-run.sh p3 VIEW=array ACCESS=read   MAINREAD=0   # the candidate's twin read
+./probe-run.sh p4 VIEW=2d    RES=none                   # 0.4.1's plain read of the tier 1 texture
+./probe-run.sh p5 VIEW=array RES=none                   # the candidate's plain read
+./probe-run.sh p6 VIEW=array ACCESS=read COPY=1         # the whole candidate shape
+```
+
+Every level should print all texels resident and "error: none". Then the CTS, one test process
+(`~/hadron-probes/rc042/g/ctsjob.sh NAME BUILD CASELIST 1`, fresh shader cache; `d932` is
+0.4.1-dev on Mesa `b7f7684`, `rc` the candidate), with case lists of:
+
+- `2d_sparse_read.r16i.11_37_1`, then `r16i.11_37_1_nontemporal`, on `d932` and then on `rc`;
+- the other formats at 11x37 (`r32i`, `r8i`, `rg16i`, `rgba16i`, `rgba32i`, `.11_37_1`) on `rc`.
+
+How to read them:
+
+- p3 bad and p1 good: the fix declares the twin's handle with sample access, the shape the fetch
+  tests prove at this size. The twin's usage is read-only anyway.
+- p3 bad and p2 good, p1 bad too: the twin's view goes back to 2D for a shader's plain 2D image.
+  The 8 free bytes of each descriptor can hold a second residency view.
+- p5 bad: the same choice, for the writable texture's plain read.
+- p2 bad, or `d932` failing the CTS test: the M4 itself. Then writable images need residency from a
+  map the driver keeps, as buffers already do (0018).
+
+*Can Direct3D 12 games reach it?* vkd3d-proton (dxil-spirv) turns a typed UAV `Load` with a status
+operand into `OpImageSparseRead`, and an SRV `Sample` or `Load` with a status operand into sparse
+sampling or a sparse fetch; `CheckAccessFullyMapped` tests that status. Reserved textures created
+with `ALLOW_UNORDERED_ACCESS` are writable sparse images, so any status read of one goes through
+the twin. A shader reaches the faulting shape when it reads such a texture, or a level of it, that
+lies whole in the mip tail: at most about one 64 KB tile at level 0, for example 256x128 at 16 bits.
+That is a narrow case. Texture-streaming feedback in games mostly reads SRV-only reserved textures,
+which have no twin and match the fetch tests that pass. Not known for a game. vkd3d-proton's own
+`test_sparse_default_mapping` and `test_texture_feedback_instructions_*` do read status, at sizes
+not checked here.
+
+**Sparse off for games is not a way out.** vkd3d-proton reports feature level 12_0 only with Tiled
+Resources Tier 2 (`d3d12_device_determine_max_feature_level`, `libs/vkd3d/device.c`), and its tier
+comes from the driver's sparse support. Without `sparse` in `MESA_KK_EXPERIMENTAL`, every Direct3D 12
+game that asks for 12_0, Teardown and Subnautica 2 among them, would fail to create its device.
+
+**The probes, run on 2026-12-23** on the mini (M4, macOS 27.2.1), after the user cleared the
+tripwire, in the order above, three times each, one process, under `gpu-tripwire guard`:
+
+| Probe | Shape | Result |
+|---|---|---|
+| p1 | array views, twin with sample access, no plain read | 3 pass |
+| p2 | 2D views, twin with `access::read`, no plain read | 3 pass |
+| p3 | array views, twin with `access::read`, no plain read | 3 pass |
+| p4 | 2D views, plain read of the tier 1 texture, no residency read | 3 pass |
+| p5 | array views, plain read of the tier 1 texture, no residency read | 3 pass |
+| p6 | array views, twin with `access::read` and the plain read, levels filled by blit first | **GPU restart on the first run** |
+
+p6's first run restarted the GPU at 10:59:33 ("BIF0 page fault", a read, `requestor` 174,
+`sideband` 73, `level` 0, `guilty_dm` 3, at `0x10000084000`, just above 2^40 like the CTS
+test's two; `gpuEvent-sparse131-2026-12-23-105933.ips`). Its command buffer failed
+(`MTL4CommandQueueErrorDomain` error 1) and no dispatch wrote anything. The tripwire stopped it
+within a second and is left tripped; one restart, WindowServer and the rest of the Mac were fine.
+Every passing level printed all texels resident and "error: none".
+
+So the fault needs no KosmicKrisp: a Metal 4 program of its own, the shape of the CTS test, faults.
+That does not make it a Metal bug (see "Evidence" in AGENTS.md): two textures of different usage,
+one of them writable and made with `allowGPUOptimizedContents`, are mapped to the same heap page,
+and whether Metal allows that for textures whose layouts may differ is not settled. It does put the
+cause below the driver's own code: none of #131's three candidates on its own (p2, p3, p5 pass).
+What p6 has that no passing probe has:
+
+- the blit copy into the tier 1 texture's levels (all in its tail) before the dispatches;
+- the residency read of the twin and the plain read of the tier 1 texture in one dispatch (p1 to
+  p3 leave out the plain read, p4 and p5 the residency read).
+
+The aliasing tests of #133 at 11x37 (1,696 runs without a restart) blit into such a texture and
+write it from a shader, but read it back only by blit, never from a shader, and have no twin; and
+`2d_sparse_read.r16i.512_256_1`, which passes, copies into a tier 1 texture whose first levels
+are bound by image binds, not into one that lies whole in its tail. One candidate, not tested:
+Apple's lossless compression. KosmicKrisp makes sparse images with `allowGPUOptimizedContents` when
+their tiling is optimal (`kk_image_layout_can_optimize` does not look at the sparse flags), a blit
+writes compressed data, and a compressed tail may need memory that the one mapped tail page does
+not cover. Nothing has shown this yet; if it holds, the fix is a sparse image without optimized
+contents, and its cost (bandwidth for sparse textures, which games stream) has to be measured.
+
+Not run, since the trip: the CTS single tests (`d932` and `rc`, the other formats) and everything
+after them. The probe takes `OPT=0` now (both textures without optimized contents), built on the
+mini as `sparse131-opt`; `probe-run.sh` runs it with `BIN=./sparse131-opt`. The next lines, each
+only after a person has cleared the tripwire, once each, stopping at the first trip:
+
+```
+cd ~/hadron-probes/sparse131
+BIN=./sparse131-opt ./probe-run.sh p11 VIEW=array ACCESS=read COPY=1 OPT=0   # p6 without compression
+BIN=./sparse131-opt ./probe-run.sh p10 VIEW=2d    ACCESS=read COPY=1         # p6 with 0.4.1's 2D views
+BIN=./sparse131-opt ./probe-run.sh p7  VIEW=array RES=none COPY=1            # blit, then the plain read only
+BIN=./sparse131-opt ./probe-run.sh p8  VIEW=array ACCESS=read MAINREAD=0 COPY=1   # blit, then the twin only
+BIN=./sparse131-opt ./probe-run.sh p9  VIEW=array ACCESS=read                # both reads, no blit
+```
+
+p11 passing would point at compression. p10 faulting would mean that 0.4.1's driver has the same
+fault and 0097 is not its cause, so it is not a 0.4.2 regression; the `d932` CTS run says the same
+for the whole driver. p7 to p9 tell which part of p6 it needs.
+
+## KosmicKrisp's shader keys left out depth clip, depth bounds and the attachment maps (fixed, #132)
+
+Of the 29 Vulkan tests that #131's run failed and `040-vk-full` passed, 25 are explained by state
+that KosmicKrisp compiles into its shaders but left out of the key that the pipeline caches look
+them up by, the gap of 0087 and 0102 again. The cache that serves the wrong shader need not be
+the disk cache: 0086 also gave the device a memory cache, which the CTS's tests share within one
+process, and which `040-vk-full` did not have (0086 is from 2026-12-05).
+
+Every input of the shader compile, against the key (`kk_hash_graphics_state`, which hashes the
+vertex key, the fragment key, the view mask and the feature bits; the runtime adds the SPIR-V,
+the specialization, robustness and the layouts):
+
+| Input | Read by | In the key before |
+|---|---|---|
+| Vertex input state, assembled primitive | `kk_lower_vs_vbo`, point size, passthrough GS | yes |
+| View mask | multiview lowering, render pipeline | yes |
+| Depth clamp and clip, static values and dynamic bits | `kk_lower_hw_vs` (viewport Z emulation when both can be off), `kk_lower_fs` (depth clamp when both can be on) | no |
+| Dynamic depth bounds enable bit; static enable when other depth/stencil state is dynamic | whether `kk_compile_shader` builds the depth bounds variant | no |
+| Static depth/stencil state | forced depth write, render pipeline's depth/stencil state | yes, when none of it is dynamic, which is the only case they read it |
+| Input attachment map (`ial`): color map and count | `msl_nir_lower_input_attachments` | no; only the depth and stencil indices |
+| Color attachment map (`cal`) | input attachment lowering, blend, output signedness, MSL output component counts, the render pipeline's color formats | no |
+| Color attachment count | the same loops | no (the formats array was) |
+| Color formats, blend state, samples, sample mask, sample shading, alpha to coverage/one | fragment lowering, render pipeline | yes (alpha ones since 0102) |
+| Depth/stencil attachment present | depth write removal, depth bounds | yes; the exact format is gathered but not used |
+| Device: GPU family, macOS version, workarounds, debug flags | several | in the disk cache's identity (0086) |
+
+0103 adds the decisions themselves (`kk_is_possible_both_depth_clip_clamp` for off and on,
+`kk_fs_may_use_depth_bounds`), the whole `ial` and `cal` and the color attachment count, so
+pipelines that compile the same way still share shaders. A CPU-only harness on the mini
+(`~/hadron-probes/fskey/keytest.c`; it hashes pairs of states through a verbatim copy of the key
+code) gives the same key for 10 of 12 such pairs before and for none after; equal states still
+give equal keys.
+
+The failures fit, and only the direction that needs the left-out lowering fails:
+
+- `extended_dynamic_state.*.depth_clip_enable_true_to_false_*` (16) end with clip and clamp both
+  off, which needs the vertex shader's viewport Z emulation; a shader compiled for a pipeline
+  without the dynamic clip bit has none. `false_to_true` ends with clip on and passes: a shader
+  that has the emulation only runs it when the draw asks.
+- `extended_dynamic_state.*.depth_bounds_test_enable` (3) and `ds_state.depth_bounds_1` need the
+  depth bounds variant, which a cached shader built without it lacks. `depth_bounds_1` collides
+  within itself: its two pipelines share shaders and differ only in depth/stencil state, which was
+  not keyed at all because the CTS's default dynamic states include the stencil masks; the second
+  one, with the bounds test, got the first one's shaders.
+- `local_read.max_input_attachments` read 540 where 1,296 is expected: with eight attachments
+  holding 1, 4, ..., 64, the shader sums (i + 1) times input i, 1,296 through the identity map and
+  540 exactly through the reversed one, which is the first read pipeline's map in
+  `max_attachments_remapped_repeatedly`. That test's three read pipelines differ only in the map;
+  all three read 540. `remap_single_attachment_monolithic` builds three pipelines from one
+  fragment shader that differ only in the color attachment locations (`cal`), in one test too.
+
+Not explained: `dynamic_rendering.primary_cmd_buff.*.attachment_allocation.roll.86` and `.99` (4
+tests; 500 others of the group pass). They have no input attachments, each subpass's fragment
+shader differs (the subpass index is in its expressions), the `dedicated_allocation` and
+`suballocation` copies are the same test, and the render pass versions (`renderpass1`,
+`renderpass2`) pass. A key gap would need two pipelines with the same shaders, so the cause is
+likely elsewhere: the Mesa move of #103 (its barrier rework; the `renderpasses` list was not among
+the groups compared there), secondary command buffers with attachment locations, or the M2 Pro
+against the M4. The run with every cache off below tells a cache problem from the others.
+
+To run once the GPU may be used again (each line from the checkout, with
+`VK_DRIVER_FILES` set to the build under test, old and new; `C=$(mktemp -d)` for a fresh cache).
+`MESA_SHADER_CACHE_DISABLE=true` turns off only the disk cache; `VK_ENABLE_PIPELINE_CACHE=false`
+also turns off the memory cache, which is what makes a single test's own pipelines collide:
+
+```
+# a caselist file per line of tests below, run with --jobs 1 so that they share one process in order
+scripts/cts.sh vk --jobs 1 --name k132-a --env MESA_SHADER_CACHE_DIR=$C --caselist <file>
+scripts/cts.sh vk --jobs 1 --name k132-b --env MESA_SHADER_CACHE_DISABLE=true --caselist <file>
+scripts/cts.sh vk --jobs 1 --name k132-c --env MESA_SHADER_CACHE_DISABLE=true --env VK_ENABLE_PIPELINE_CACHE=false --caselist <file>
+```
+
+- `local_read.max_attachments_remapped_repeatedly`, `remap_single_attachment_monolithic` and
+  `ds_state.depth_bounds_1`, each alone: fail before 0103 in a and b, pass in c; pass with 0103
+  in all three. Then `max_input_attachments` after it, in one process and,
+  with the same `$C`, in a second run: fails before 0103 (540), passes with it; alone from an
+  empty cache it passes either way.
+- The whole `dEQP-VK.pipeline.monolithic.extended_dynamic_state.*` and
+  `dEQP-VK.dynamic_state.monolithic.ds_state.*` groups from an empty `$C`, then the 19 failed
+  tests again with the same `$C`, then the 19 in the opposite order: before 0103 some fail, with it
+  all pass; with every cache off (c) they pass either way.
+- `roll.86` and `roll.99` in c: if they still fail, the cause is not a cache.
+
+**Run on 2026-12-22** on the mini (M4, macOS 27.2.1), each line with the candidate's driver before
+0103 (Mesa 0102, `098762a`) and with it, one test process unless said:
+
+| Tests | Before 0103: a, b, c | With 0103: a, b, c |
+|---|---|---|
+| `local_read.max_attachments_remapped_repeatedly` alone | fail, fail, pass | pass, pass, pass |
+| `local_read.remap_single_attachment_monolithic` alone | fail, fail, pass | pass, pass, pass |
+| `ds_state.depth_bounds_1` alone | fail, fail, pass | pass, pass, pass |
+| `attachment_allocation.roll.86` and `.99`, both copies (4) | 4 fail (a), 4 pass (c) | 4 pass (a), 4 pass (c) |
+
+- The two `extended_dynamic_state` and `ds_state` groups (4,037 tests, 2,702 not supported, four
+  processes) from an empty cache: 16 fail before 0103, the `depth_clip_enable_true_to_false_*`
+  ones; none with it. The 19 tests again with that cache, in order and reversed: 16 fail before,
+  none with it; with every cache off (c), 19 pass with either driver.
+- `max_attachments_remapped_repeatedly` then `max_input_attachments` in one process: the first
+  fails before 0103 and the second passes, and the second passes again from the same cache in
+  a second run; with 0103 both pass. So `max_input_attachments` did not pick up the other
+  test's shader here, as it did in #131's run, where more tests shared its process.
+- The `roll` tests are a cache collision too: they fail with the caches on and pass with every
+  cache off, and pass with 0103 either way. Which of 0103's fields tells their pipelines apart
+  was not worked out.
+
+All 29 failures of #131's earlier lists are explained and fixed.
+
+## Sparse images bound to the same memory read stale data after the barrier rework (fixed, #133)
+
+The 0.4.2 release candidate's Vulkan run on the mini failed 300 of the 480
+`dEQP-VK.sparse_resources.image_sparse_memory_aliasing` tests that run (`2d`, `2d_array`, `cube`,
+`cube_array`; 8, 16 and 32-bit formats), each with only "Failed"; `040-vk-full` (M2 Pro, 2026-11-24)
+passed all of them. Six of them, one process each, on the M4 (macOS 27.2.1):
+
+| KosmicKrisp | Mesa | Result |
+|---|---|---|
+| 0.4.1-dev `932d0f8` (test build of 2026-12-04) | `b7f7684`, before the barrier rework | 6 pass |
+| `test-0.4.2-np-race` | `ce503fb` (#103) | 3 fail |
+| release candidate, with 0102 and 0103 | `ce503fb` | 3 fail |
+
+So it is a regression from the move to Mesa main (#103), not a difference between the M2 Pro and
+the M4. The tests that pass are the small sizes (`11_37`, `11_11`), whose levels all lie in the mip
+tail, which the test binds separately for each image; only the larger ones alias anything.
+
+What the test does: two sparse images with the same parameters, the residency of both bound to the
+same memory; a copy fills the first, a compute dispatch writes every level of the second, and a copy
+reads the first back and expects the dispatch's values where the memory is shared. The copy and the
+dispatch are in one Metal compute encoder. Upstream's barrier rework (`2768560fc3f`) orders commands
+within an encoder with `barrierAfterEncoderStages:` and `MTL4VisibilityOptionDevice`, where the code
+before it used `MTL4VisibilityOptionResourceAlias`. The SDK says the device option "flushes caches to
+the GPU (device) memory coherence point" and the alias option "flushes caches to ensure that aliased
+virtual addresses are memory consistent", and `tools/metal-probes/alias-visibility.m` (#114) showed that
+a write through one sparse resource read through another address of the same memory is stale with
+`Device` and right with `ResourceAlias`. Two sparse images bound to the same memory are exactly that
+case: two virtual addresses for one page.
+
+The fix (Mesa 0104 in the release candidate, 0089 on the move's branch `mesa-upstream-bump`) uses the alias flush for that barrier too, as every other
+barrier in the driver does. A build of the candidate with the option chosen by an environment variable
+(a local experiment, not committed): the six tests fail with `Device` and pass with `ResourceAlias`; all
+1,696 aliasing cases (the device group copies are not supported): 480 pass, against 288 failures and 4
+flakes on `test-0.4.2-np-race`.
+
+Cost: this restores what the barrier cost before the rework. #114 measured that turning every one of
+the driver's alias flushes into device flushes gains Subnautica 2's menu about 5%; this one site is a
+part of that, not measured alone. A cheaper rule has to be correct for command buffers recorded before
+memory became aliased, which #114 found no way to tell. Upstream's main still has `Device` there
+(checked 2026-12-23), so this is worth reporting to KosmicKrisp.
+
+## Code in a view of a section that is not an image took an execute fault (fixed, #134, issue #232)
+
+Warcraft II: Remastered (Battle.net, 32-bit) stopped at start with `"ClientSdk.dll" failed to
+initialize`: an execute fault (`info[0]=8`) at `ClientSdk+0xD11D`, inside its own `.text` (issue
+#232, point 3). The reporter traced it with `+virtual`: during its initialization the DLL unmaps
+its image and maps a copy of itself at the same address from a `SEC_COMMIT` section with
+`PAGE_EXECUTE_READ`, and runs on from that view.
+
+FEX translates code only from ranges it knows to be executable (`InvalidationTracker::XIntervals`,
+`QueryExecutableRange`), and raises an execute fault for the rest, as an x86 CPU with DEP does. It
+learns of executable ranges from the image views it is told about (`BTCpuNotifyMapViewOfSection`,
+`NotifyMapViewOfSection` on ARM64EC), allocations and changes of protection. Wine's WoW64 and
+ARM64EC layers called the map notification for images only and nothing else for other views, so
+any view mapped with execute access was not executable to FEX. FEX's map notification takes every
+range it gets as an image, so the protection notification is the one that fits.
+
+`tests/win/exec-section-view.c` (32 and 64 bits) runs code from such views. Windows 11 26300 on the
+VM, both builds: every case passes. Mac mini M4, macOS 27.2.1, a copy of the 0.4.2 candidate's
+runtime (`0.4.1-dev.d9d7b6a`), one scratch prefix per run:
+
+| Case | Before | Wine 0081 |
+|---|---|---|
+| a second view of a pagefile section, read-execute | **execute fault** | 42 |
+| a read-write-execute view, then rewritten in place | **execute fault** | 42, then 43 |
+| an allocation freed and a read-execute view mapped at its address (`ClientSdk.dll`'s pattern) | **execute fault** | 43 |
+| a view of a file (not an image), read-execute | **execute fault** | 42 |
+| a read-only view at the address of an executable one | execute fault, as on Windows | the same |
+| double mapping (read-write and read-execute views, as .NET 7's W^X does), rewritten and flushed | **execute fault** | 42, then 43 |
+
+The same in 32 and 64 bits. Wine 0081 reports an executable view of a section that is not an image
+to the emulator as a change of protection of its range. The section query this needs is now made for
+views mapped with execute access as well as for images, so other views cost nothing more.
+Unchanged with it: `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `writecopy-image` and
+`writecopy-file` (both architectures), `hello`.
+
+A real JIT: a self-contained single-file .NET 10 console program (`dotnet publish -r win-x64
+--self-contained -p:PublishSingleFile=true`) that compiles and runs 2,000 expression trees. Windows:
+passes. The candidate's runtime: it hangs at start with every thread waiting, twice out of two (stopped
+after 90 s); with 0081 it passes, twice out of two. A `+seh,+virtual` trace of the hang shows why:
+.NET's single-file loader maps each section of a bundled assembly's ready-to-run image as a view
+of the bundle file into a placeholder (`NtMapViewOfSectionEx`, `MEM_REPLACE_PLACEHOLDER`), its code
+`PAGE_EXECUTE_READ`, and the first call into it took the execute fault, again and again. So every
+64-bit self-contained single-file .NET program (launchers, tools, some games) met this, and .NET 7
+and later double-map the code they generate too (W^X). The 32-bit build of the same program spins at 100% CPU on both runtimes after a burst of
+`InitializeContext2` calls on its main thread: a separate problem, a copy-on-write page of a
+file view that could not be copied (fixed by Wine 0082, #135).
+
+**Limit, not fixed.** Code rewritten through another view of the same memory without
+`FlushInstructionCache` runs stale under FEX (the test prints it, not counted): FEX finds writes to
+code by the address written, and a write through the alias has another address. An x86 CPU sees it.
+JITs that double-map call `FlushInstructionCache` after writing code, which FEX does handle. A fix
+would be FEX's.
+
+Not tested: Warcraft II itself (Battle.net needs an account, and the game is not owned). The
+reporter's experiment that notified the same way made it start and play.
+
+## A copy-on-write page of a shared file view could not be copied: 32-bit single-file .NET hung (fixed, #135)
+
+Found while testing #134 with a self-contained single-file .NET 10 program (`jitprobe`, 2,000
+expression trees compiled and run): its 32-bit build spun at 100% CPU at start on the 0.4.2
+candidate, with and without Wine 0081 (Windows 11: passes). `sample` showed the main thread in a
+signal loop in translated code, and a `+virtual` trace ended on
+`NtProtectVirtualMemory(0x5f91000, 0xdfb000, PAGE_WRITECOPY)`: .NET's single-file loader maps
+the code of a bundled ready-to-run image as a read-execute view of the bundle file and makes it
+copy-on-write to apply the image's relocations, which only a 32-bit image needs here.
+
+On Windows, a page of a file view that is made `PAGE_WRITECOPY` with `VirtualProtect` gets a private
+copy on its first write: the view sees the write, the file and other views of it do not, and the
+page is reported `PAGE_READWRITE` from then on. Wine on macOS maps the read-only pages of a file
+view shared (`map_file_into_view`; only Linux promises that private read-only mappings see later
+writes to the file), and a shared mapping cannot become a private copy: with the file opened for
+writing the write reached the file, and with the file opened read-only (as .NET opens its bundle)
+the mapping does not allow writing, so with Wine 0064's tracking the write faulted forever.
+
+`tests/win/writecopy-file-view.c` (32 and 64 bits): for views of a file opened read-only and one
+opened for writing, it makes the view copy-on-write, writes a byte, and checks the view, a second
+view, the file and the reported protection. Windows 11 26300, both builds: every case passes.
+Mac mini M4, macOS 27.2.1, a copy of the candidate's runtime:
+
+| Case | Before | Wine 0082 |
+|---|---|---|
+| read-only file, read-execute view made `WRITECOPY` | **write never completes** | passes |
+| the same, made `EXECUTE_WRITECOPY` | **never completes** | passes |
+| read-only file, read-only view made `WRITECOPY` | **never completes** | passes |
+| writable file, read-execute or read-only view made `WRITECOPY` | **the write reaches the file** (first run of the test) | passes |
+| `FILE_MAP_COPY` view (control) | passes | passes |
+
+Wine 0082 replaces such a host page with a private copy of itself before its first write, in one
+step (`mach_vm_remap` over it), so that other threads read it all along. Images are mapped
+copy-on-write already and are left alone, as is a host page that also holds pages mapped for
+writing (only with host pages larger than Wine's). Cost: one page copy at the first write of
+each such page, as copy-on-write costs anyway.
+
+`jitprobe`, the same program as #134, 60 s limit per run:
+
+| Runtime | 32-bit | 64-bit |
+|---|---|---|
+| the candidate | **spins** | **hangs** (#134's execute faults) |
+| with 0082 only | passes | **hangs** |
+| with 0081 (#134) and 0082 | passes | passes |
+| Windows 11 | passes | passes |
+
+The 32-bit program needs only 0082: it makes the code view executable again with `VirtualProtect`
+after the relocations, which FEX hears of. Unchanged with 0082: `writecopy-image`,
+`writecopy-file`, `writecopy-race`, `writecopy-random`, `writecopy-replies` (both architectures),
+`writecopy-syscall`, `shared-section`, `smc-rewrite`, `smc-hook-race`, `is-ec-code`, `hello`.
+
+## A scaled display gave games its backing size and macOS's "looks like" sizes as modes (open, #136, issue #223)
+
+**Reported** from a video (0.3.2, 16-inch MacBook Pro): Deus Ex offered 2056×1329, Resident Evil 7
+1776×1117, and The Witcher 3 chose 4112×2658. The panel is 3456×2234; macOS's "More Space" setting
+is 2056×1329 points drawn at 4112×2658 and scaled down to the panel.
+
+**Measured** on the mini with a HiDPI virtual display shaped like that panel (pixel modes 4112×2658,
+3456×2234, 3024×1964, 2992×1934, 2560×1600, each also offered by macOS at half its size in points),
+set to 2056×1329 points at 2×, rc d9d7b6a, `tests/win/display-report.exe list`:
+
+```
+\\.\DISPLAY1: monitor 4112x2658 at 0,0, current mode 4112x2658 @ 60 Hz, 135 modes up to 4112x2658
+  sizes: 400x300 512x331 512x384 640x414 640x480 672x434 672x504 800x517 800x518 800x600 960x540
+  1024x662 1024x768 1152x864 1280x720 1280x768 1280x800 1280x828 1280x960 1280x1024 1344x868
+  1344x1008 1440x900 1440x960 1496x967 1512x982 1600x900 1600x1034 1600x1200 1680x1050 1728x1117
+  1920x800 1920x1080 1920x1200 1920x1280 2560x1080 2560x1440 2560x1600 2880x1620 2992x1934
+  3024x1964 3200x1800 3456x2234 3840x1600 4112x2658
+primary screen 4112x2658, HORZRES 4112, system DPI 192
+```
+
+Two causes, both in winemac's Retina mode:
+
+- **The current mode is the backing size.** Retina mode doubles the points of the display's mode as
+  it was when the session started (`create_mode_dict`, `display_get_current_mode`): at a scaled
+  setting that is macOS's backing store, larger than the panel (4112×2658 here, 2880×1800 on a 13-inch
+  M1 MacBook Air's 2560×1600 panel at its default 1440×900). Windows reports the panel's own
+  pixels and leaves the scale to DPI. A game that takes the desktop's size draws 1.4 times the
+  panel's pixels and macOS scales them down. Fixing it means winemac converting between points and
+  pixels at the panel's ratio (3456 / 2056 = 1.68 here) instead of 2: every `cgrect_*` conversion,
+  the layers' `contentsScale`, the cursor clipping and the mode list, with window frames no longer
+  whole numbers of points. That is the per-display scale #85 and #118 left open, and too wide a
+  change for 0.4.2.
+- **The mode list mixes units.** Every other mode is listed at its size in points: macOS's HiDPI
+  modes (1728×1117, 1512×982, 1496×967, 1280×828, 512×331 and so on, the "looks like" sizes) come
+  out as if they were pixel modes, beside the 1x modes and win32u's standard sizes (emulated
+  modes, `get_screen_sizes`). Upstream Wine lists them in points because a real mode change to one
+  of them turns Retina mode off (`check_retina_status`), so the units agree after the change; with
+  Hadron's emulated mode changes no real change happens, and they do not. Listing HiDPI modes at
+  their pixel sizes would fit emulated changes and break real ones (`EmulateModeset=n`), so it
+  belongs with the first fix.
+
+Choosing one of the odd sizes works: the game gets an emulated mode of that size, scaled to the
+screen. The cost is the extra pixels of the first point. At the default setting of a 14- or
+16-inch MacBook Pro (1512×982 and 1728×1117 points, exactly half the panel) both are right: the
+current mode is the panel's size.
+
+`tests/win/display-report.c` takes `list` to print the sizes of the mode list.
+
+## A window minimized by macOS showed black in the Dock (fixed, #137, issue #228)
+
+**Symptom.** A game minimized with Cmd-M or the yellow button showed a black thumbnail in the Dock,
+with the small minimized caption bar in its corner, where a Mac app shows its last frame.
+
+**Cause.** When macOS minimizes the window, winemac tells win32u, which gives the window the
+rect Windows gives a minimized one: a 160×31 caption bar at -32000,-32000. The next flush of the
+window's surface wrote that small bitmap into the Cocoa window's content, and the client view of a
+Direct3D or Vulkan surface was moved to the new client rect. AppKit keeps the window at its full
+size while it is in the Dock and draws its contents there, so the thumbnail was what was left:
+black. A window that minimized itself (`ShowWindow(SW_MINIMIZE)`) kept its content in the same
+test; why that path differs was not looked into.
+
+Windows keeps the last frame of a minimized window for its taskbar thumbnail.
+
+**Fix** (wine 0083): while a top-level window has `WS_MINIMIZE`, winemac leaves its content and
+its client view as they were. The restored rects put them back.
+
+**Test.** `tests/win/minimize-thumbnail.c` with `mac` (the program waits for macOS to minimize it,
+then restores itself), checked in screenshots of the Dock on the mini. On the candidate, both GDI
+and a windowed Direct3D 9 device gave a black thumbnail. With the fix, both thumbnails showed the
+window's content, and the window came back with its content and at its rect (100,100-900,700) when
+restored.
+
+**A deadlock in the first version** (found 2026-12-23 in rc-0.4.2's second round, fixed in 0083
+itself). The flush asked win32u for the style (`NtUserGetWindowLongW`, which takes win32u's user
+lock), and win32u calls the flush with the surface's mutex held; `apply_window_pos` holds the user
+lock and takes that mutex to set a layered window's shape. So a thread that flushes surfaces
+(`flush_window_surfaces` from `PeekMessage`) and a thread that fades a layered window in deadlocked
+each other: `tests/win/layered-splash-race.c` hung, and with it any Unreal Engine splash screen
+(#141 has the stacks and the counts). Now the surface keeps a minimized flag that the flush reads
+without a lock: winemac sets it when it makes or reuses a surface (win32u sets `WS_MINIMIZE` before
+it moves the window to its minimized rect, so the style already says so then) and in
+`WindowPosChanged`. The client surface's own check stays: it runs under win32u's client surface
+lock, where upstream already calls win32u. After the fix minimize-thumbnail with `mac` showed the
+content in the Dock for GDI and Direct3D 9 again, and the window came back at 100,100-900,700. A
+review (given the code) found no lock cycle left, and three narrow cases where the thumbnail can still
+be wrong, all from the first version: a shape change while a small window whose surface is reused
+is minimized is not sent; a GL or Vulkan client surface made again while minimized hides the view
+that holds the last frame; a game that keeps presenting while minimized may show its smaller frame.
+
+## Portal's italic captions lost the bottom left of their letters: Wine's A and B widths for a simulated italic (fixed, #138)
+
+Reported on 0.4.2's candidate (M2 Pro, Portal fullscreen at 3024×1964): "the caption font in portal
+somehow has weird artifacts, like bottom of letters is cut off diagonally". Every line GLaDOS speaks
+is an italic caption (`<I>` in `closecaption_english.txt`, 354 of them), in Tahoma. Tahoma has no
+italic face, on Windows or in Wine (`tahoma.ttf`, `tahomabd.ttf`), so GDI simulates one: it slants the
+upright glyph with a shear, which moves a descender's ink to the left of where the upright glyph
+starts and an ascender's to the right of where it ends.
+
+Source renders each glyph into a cell of its font page from the A and B widths
+(`GetCharABCWidths`) and draws the cell. On Windows A and B are the slanted glyph's black box,
+the same numbers `GetGlyphOutline` gives as origin and black box width. Wine's `compute_metrics`
+measured the outline's side bearings carried along the baseline, where a shear moves nothing, so A
+and B stayed the upright glyph's while the ink moved out of them. A cell cut at A and A + B then cuts
+a slanted descender off along its own slant: the bottom left of g, j, p, q, y, and the top right of
+f and T. `tests/win/gdi-italic-abc.c` draws f g j p q y F T W at 13 to 80 pixels and checks that the
+ink lies in [A, A + B) and that A and B are the black box:
+
+| | Tahoma italic, 45 cases |
+|---|---|
+| Windows 11 (build 26300, the ghostty-win11 VM) | all pass |
+| Hadron 0.4.2 candidate (`d9d7b6a`) | all fail; at 52 px y is ABC 0 26 0 with ink at 3..32 |
+| with Wine patch 0084 | all pass; y is ABC −3 36 −7, its black box |
+
+In the game, on the mini with a 3024×1964 HiDPI virtual display and Portal fullscreen at 3024×1964
+as the user runs it, chamber 00, `cc_emit portal.00_part1_entry-1` and `-5`: with the candidate
+the slanted strokes of l, d, i, r and the ends of f and y are cut by a vertical edge, the cell's;
+with only `win32u.so` from patch 0084 swapped into a copy of the same runtime, the same frame's
+letters are whole. The text moves by up to a pixel, since Source places each cell at A.
+
+Wine patch 0084 takes A and B from the transformed black box when the baseline stays horizontal and
+there is no escapement. For an upright glyph, scaled or not, those are the values the old code gave;
+only a slant changes them, and the advance (A + B + C) is unchanged, so text layout does not move.
+Rotated text keeps the old measurement along the baseline. Upstream Wine's `compute_metrics` is the
+same (checked 2026-12-23), so this is worth sending upstream.
+
+The user's logs ruled out the first suspect, mtld3d's MetalFX upscale on present: their Portal runs
+fullscreen at 3024×1964 into a 3024×1964 drawable (`present: guest 3024x1964, ... drawable
+3024x1964` in `mtld3d-logs`), a 1:1 copy. MetalFX does change small text where it does run (a game
+below the panel's resolution, or not DPI aware on a Retina display): its edge reconstruction gives
+glyphs a dark rim and angles the ends of some strokes. That is a separate question, not this bug.
+
+## Trackpad scrolling did nothing in Teardown, Portal and Terraria: fractions of a notch reach games that count notches (fixed, #139)
+
+**Symptom.** On the 0.4.2 candidate (d9d7b6a), on a MacBook's trackpad: "scrolling just does
+nothing, or I have to scroll a lot to move something, very inconsistent" (Teardown). A regression
+from 0.4.1: wine 0074 (#91) made the trackpad send fractions of WHEEL_DELTA by default.
+
+**What Windows does**, measured on a Windows 11 VM (build 26300) with `tests/win/wheel-log.c send` (SendInput,
+the window's thread taking messages as they come) and from Microsoft's documentation (outputs: `tests/win/reference/win11-26300-wheel-send.txt`, `hadron-wheel-send.txt`):
+
+- A wheel input is delivered as sent: a delta of 10 arrives as 10, in `WM_MOUSEWHEEL` and in raw
+  input (`RI_MOUSE_WHEEL`, `usButtonData`), with no adding up into notches.
+- Raw input gets every input on its own. `WM_MOUSEWHEEL` messages still queued are merged into
+  one with the sum (16 inputs sent at once arrived as 70 and 290; Wine's server does the same,
+  `merge_mousewheel`, and Hadron gave 360 for the same burst).
+- `SPI_GETWHEELSCROLLLINES` is 3 on both.
+- A precision touchpad sends "ultra-high precision" wheel messages by default, deltas down to 1
+  ("Windows precision touchpad devices", Compatibility Cookbook). A program opts out in its
+  manifest: `highResolutionScrollingAware` true gets multiples of 40, `ultraHighResolutionScrollingAware`
+  false whole notches of 120. Microsoft notes that programs not written for it "may either
+  over-scroll or not scroll correctly". Wine parses both settings (`ntdll/actctx.c`) and nothing
+  uses them.
+
+**What Teardown does.** It takes each message on its own, as whole notches: on the mini, in its
+mod manager's list, with scripted trackpad swipes (macagent `tscroll`), the candidate's fractions
+did not move the list for a 120-pixel swipe (20 messages of 24, 4 notches in all) or three
+30-pixel swipes (10 messages of 12 each), and the list jumped to its end for a fast 600-pixel
+swipe (10 messages of 240). With whole notches (`UsePreciseScrolling=n` in the prefix, which is
+what wine 0085 makes the default) the same swipes moved it 8 lines, 6 lines and to the end.
+`teardown.exe` declares neither manifest setting, so on a Windows laptop's precision touchpad it
+would get fractions too; on a Mac the trackpad is the usual way to scroll.
+
+**Two more engines behave the same way.** On the same candidate, with the same scripted swipes:
+
+- Portal (Source, VGUI), in the Options > Keyboard key list: two 120-pixel swipes and one
+  600-pixel swipe did nothing, while wheel notches scrolled it.
+- Terraria (XNA), in the in-world hotbar: a 150-pixel swipe did nothing, while two notches moved
+  the selection two slots.
+
+The same `tscroll` scrolls Mac Steam's library list, so the synthetic events themselves are valid.
+With whole notches (`UsePreciseScrolling=n` in each game's prefix):
+
+- Portal: a 120-pixel swipe moved the key list from Movement to Miscellaneous, a 600-pixel swipe
+  moved it further, and a swipe back returned it to the top.
+- Terraria: a 30-pixel swipe moved the hotbar one slot (slot 1 to 2), and a 150-pixel swipe moved
+  it five slots (2 to 7).
+
+`wheel-log.exe` on the mini, the same scripted swipes, what a program counting per message gets:
+
+| Swipe | Candidate (fractions) | Whole notches (0.4.1, wine 0085) |
+|---|---|---|
+| 30 px in 10 events | 10 × 12: 0 notches | 1 × 120 |
+| 8 px in 4 events | 4 × 8: 0 | 1 × 120 |
+| 120 px in 20 events | 20 × 24: 0 | 4 × 120 |
+| 600 px in 10 events | 10 × 240: 20 | 10 × 240: 20 |
+| 3 wheel clicks | 3 × 120 | 3 × 120 |
+
+**Fix** (wine 0085): a trackpad's movement is added up into whole notches by default again, as
+in 0.4.1 and as Windows sends them to a program that asks; `UsePreciseScrolling=y` or
+`HADRON_PRECISE_SCROLLING=1` sends the fractions. A mouse wheel was never affected.
+
+**Open.** This is not Windows' default: Windows sends fractions to every program that does not
+opt out. Hadron chooses notches because games count them and a Mac's trackpad is what most players
+scroll with. The manifest settings above are not read: a program that declares
+`highResolutionScrollingAware` could get multiples of 40 with them. What a
+precision touchpad sends for a given swipe (#91's open question) is still not measured.
+
+**Scrolling down jumped up one step (fixed, wine 0094, 24 Dec).** On 912f420, in Subnautica, with a
+trackpad: "when scrolling it sometimes goes up for a moment but then continues in the direction
+down". The cause was winemac's whole-notch code, which is upstream Wine's.
+
+- *What it did.* It rounded the movement it had added up *away* from zero (`ceil`), so any movement
+  at all sent a whole notch at once. The rest was kept as a debt of the opposite sign. A trackpad
+  often reports a small movement against the scroll while the fingers rest or lift. Wine's
+  reversal rule then cleared the debt, added the small movement, and `ceil` made a whole notch of
+  it in the wrong direction. The next movement in the scroll's direction counted as a reversal
+  again, so the scroll went on.
+- *What Windows does* (measured on a virtual precision touchpad, branch
+  `trackpad-windows-measured`). For a program that asks for whole notches
+  (`ultraHighResolutionScrollingAware` false), it sends a notch only once 120 of movement has
+  built up, and drops what is left at the end of a swipe.
+- *Fix.* Round toward zero: send `120 * trunc(sum / 120)`, and keep the remainder, which is under
+  a notch, with the movement's sign. It is still cleared when the direction reverses or after 1 s
+  without scrolling. A clicky wheel is unchanged: its detents arrive as exactly 120 each.
+- *Measured* with `wheel-log.exe` on the mini, the same macagent sequence on the installed 912f420
+  and on the 476d1d3 package's runtime (window at 1100,650). Up is positive and down negative, in
+  macagent's `tscroll` pixels. The logs are in `rc042/wheel/base912b.txt` and `new476.txt`.
+
+| Sequence | 912f420 (`ceil`) | 476d1d3 (round toward zero) |
+|---|---|---|
+| 3 wheel clicks down | 3 × -120 | 3 × -120 |
+| -120 px in 20 events, +2 px, -120 px in 20 | 4 down, **1 up**, 4 down | 8 down |
+| -8 px in 4 events | 1 × -120 | nothing |
+| -30 px in 10 events | 1 × -120 | 1 × -120 |
+| +120 px in 20, -1 px, +120 px in 20 | 4 up, **1 down**, 4 up | 8 up |
+| -60 px in 10, +3, -60, +1, -60 | 2 down, **1 up**, 2 down, **1 up**, 2 down | 6 down |
+| 3 wheel clicks up | 3 × 120 | 3 × 120 |
+
+- *The cost.* A swipe of less than a notch's movement (30 of macOS's pixels, after its own
+  acceleration) now sends nothing, as on Windows for such a program; before, it sent a notch. If
+  real trackpads feel unresponsive at slow speed, the scale is the place to look (item 5 on the
+  measurement branch), not the rounding.
+- *Not changed.* A small movement against the scroll still clears the remainder (under a notch),
+  so the next notch in the scroll's direction can come up to one notch's movement later.
+
+## Ultimate Custom Night's tooltips had stray dots after r and f: Wine measured monochrome glyphs as grey ones (fixed, #140)
+
+On the 0.4.2 candidate (`d9d7b6a`) the character tooltips of Ultimate Custom Night (Clickteam
+Fusion, D3D9 through mtld3d) showed a dot or two after most r and next to most f: "your:light",
+"however;,", "r.eset", "monitor:for:". The same with the bilinear and MetalFX presents, so in the
+rendered frame. A `+font` trace of the game on the mini: the tooltip font is Arial at −16 (macOS's
+`Arial.ttf`, version 5.01), drawn without antialiasing (its `gasp` table turns grey off at 16 ppem).
+The game measures each line with `GetTextExtentExPoint` and draws every glyph alone, with
+`ExtTextOut(ETO_GLYPH_INDEX)` of one glyph at 0,0 into a cache DC; Wine's only `GetGlyphOutline`
+calls for that font were `GGO_METRICS`.
+
+Two Wine bugs, both in `dlls/win32u/freetype.c`:
+
+1. **Measured as grey, drawn as monochrome.** `get_load_flags` loads a glyph with
+   `FT_LOAD_TARGET_MONO` for `GGO_BITMAP`, which is what GDI draws a non-antialiased font with, and
+   with the default target for `GGO_METRICS`, which `GetCharABCWidths`, `GetCharWidth` and the text
+   extents go through. FreeType hints the two differently (the v40 interpreter hints a grey glyph only
+   vertically), so the black box, origin and A and B widths named other columns and rows than the
+   bitmap drawn: Arial's r at 16 px is ABC 1 5 −1 measured, 4 pixels wide drawn. On Windows
+   `GGO_METRICS`, `GGO_BITMAP`, `GGO_GRAY8_BITMAP` and `GetCharABCWidths` give one box, at every
+   quality (default, non-antialiased, antialiased, ClearType).
+2. **The control box, not the outline.** FreeType's metrics of a hinted glyph are its control box
+   rounded out, and Wine used them as the black box. It holds off-curve points the outline does not
+   reach (the hook of an f) and pixels whose centres the outline does not cover: Arial's f at 16 px
+   was 5 wide with an empty last column and C = −1 (Windows: 4, C = 0). Windows' box agrees with the
+   outline's own extent rounded to the nearest pixel edges, widened to every pixel the rasterizer sets.
+
+`tests/win/gdi-mono-metrics.c` checks the first and counts the second; `GetGlyphOutline` probes
+compared the boxes glyph by glyph with Windows (Arial and Tahoma at 10 to 20 px, printable ASCII,
+1034 glyphs each, `NONANTIALIASED_QUALITY`):
+
+| | measured otherwise than drawn (Arial / Tahoma) | black box as Windows' (Arial / Tahoma) | empty edge columns (Arial) |
+|---|---|---|---|
+| Windows 11 (build 26300, ghostty-win11) | 0 / 0 | — | 10 |
+| Hadron 0.4.2 candidate | 900 / 908 | 922 / 1002 (`GGO_METRICS`: 126 / 141) | 108 |
+| with Wine patch 0086 | 0 / 0 | 922 / 1002 | 108 |
+| with 0086 and 0087 | 0 / 0 | 1025 / 1031 | 9 |
+
+Times New Roman, Verdana and Courier New: 859, 848 and 786 mismatches on the candidate, 0 with
+the patches. The remaining box differences are a pixel where Windows' outline (Windows 11 has Arial
+7.00, macOS 5.01) or rounding differs, for V, w, ~ and a few others.
+
+In the game, on the mini through Steam's launch path (`scripts/steam-run`, `HADRON_GPU_TRIPWIRE=1`),
+a copy of the candidate's runtime with only `win32u.so` changed, hovering Old Man Consequences and
+Nightmare BB on the main screen with Show Char Info on: the candidate draws the dots; with 0086 alone
+the dots after r are gone and the f's keep theirs ("f.or", "fi.sh"); with 0086 and 0087 the tooltips
+are clean. The lines also wrap a word earlier or later, since the widths changed.
+
+Patch 0086 decides when a font is selected whether it is drawn as bitmaps (its quality, the smoothing
+setting and its `gasp` table, before a device that can't antialias, such as an 8 bpp DIB, overrides
+it) and measures such a font with `GGO_BITMAP`'s hinting. Fonts drawn in grey keep their measurements,
+so their `GGO_BITMAP` boxes still differ from their metrics, as before. Patch 0087 still renders a
+glyph in the control box and copies the black box out of it, so no glyph sets other pixels: text
+drawn with `DrawText` in Arial and Tahoma at 9 to 24 px, monochrome and default quality, is
+pixel-identical to the candidate's. It applies only to hinted, untransformed monochrome outlines;
+rotated, scaled, emboldened and embedded-bitmap glyphs keep the old box. Wine's gdi32 font tests fail
+the same 37 checks with and without both patches. Wine 11.23's `freetype.c`, which Hadron builds on, is the same in both
+places (Hadron's patches don't touch them), so both are worth sending upstream.
+
+## Unreal Engine games could hang on their splash screen: a lock-order inversion in winemac's surface flush (fixed, #141)
+
+Brick Rigs (552100, Unreal Engine 4, DXMT) stayed on its splash screen in two launches out of three
+on the 0.4.2 release candidate (Mac mini M4, macOS 27.2.1, 2026-12-23), the game process idle at
+1-2% CPU; the third launch reached the menu and played at 110-120 fps. `sample` showed two threads
+waiting on each other's mutex (function names from a build of the same source with symbols,
+matched instruction by instruction):
+
+- the main thread: `NtUserCreateWindowEx` → `apply_window_pos` → `macdrv_WindowPosChanged` (or
+  `macdrv_WindowPosChanging` → `create_cocoa_window`), holding winemac's `win_data_mutex`, →
+  `set_cocoa_window_properties` → `NtUserGetWindowLongW` → `user_lock`, waiting;
+- the splash thread: `NtUserSetLayeredWindowAttributes` → `update_window_state` →
+  `apply_window_pos`, holding win32u's user lock, → `update_surface_region` →
+  `window_surface_set_shape` → `window_surface_flush` → `macdrv_surface_flush` → `get_win_data`,
+  waiting.
+
+The driver everywhere takes `win_data_mutex` first and then calls win32u, which takes the user
+lock. Upstream's "winemac.drv: Hide client_view when flushing window surfaces." (`1a1d1f3f382`,
+August 2026, for the Elite Dangerous launcher) made the surface flush take `win_data_mutex`, and
+win32u flushes with its user lock held when it applies a window position, so the flush takes them
+in the other order. Upstream's master still has it (checked 2026-12-23). An Unreal Engine splash
+thread fades its layered window in while the main thread creates the game window, which is the
+pattern that meets it.
+
+`tests/win/layered-splash-race.c` does that in a loop: a thread sets a layered window's alpha and
+repaints it, the main thread creates, restyles and destroys top-level windows, and a watcher
+reports a hang when either stops for ten seconds. Through the release candidate's runtime it hung
+in both runs, at once (`HANG splash_steps=0 main_steps=0`, then `splash_steps=8 main_steps=1`),
+with the same two stacks as Brick Rigs; with the fix as committed, three runs of 40 s passed (12,400
+to 14,600 splash steps and 1,800 to 2,100 windows each; four more passed with the first version), and
+`tests/win/gltri.c` (a client surface, Zink) and `tests/win/d3d11tri.c` (DXMT's external view) drew
+their triangles at 60 fps through the same runtime.
+
+The fix (Wine 0088) takes the hide out from under the lock: the Cocoa window keeps (retains) the
+client view it shows, set on the main thread after the request that shows it, and the flush queues a
+main-thread block that hides that view, unless an external Metal layer presents into it, as before.
+The flush counts its request in an atomic at once, not when the block runs; the window's data stores
+the count it saw when it last showed a view and treats the view as hidden when the count has moved
+(unless an external layer presents into it), which is what the flush's `client_view = NULL` did. So
+a present or a DXMT lookup after the flush queues its show after the hide, and the last request wins,
+as under the lock. A review of the first version (given the code, not the conclusion) found that it
+counted the hide only when the block ran, so a DXMT device made right after a GDI paint could attach
+to a view about to be hidden; it also found a missing check for a window surface without a Cocoa
+window, and that a Cocoa window made again by `SetParent` never learned of the view. All three are
+fixed in the version committed. The flush now takes no driver lock and doesn't wait. Cost: one queued
+main-thread block per flush where there was a lock and a queued `setHidden:`; nothing on the present
+path but an atomic load.
+
+Not yet checked: Brick Rigs itself with the fix, which needs it in a runtime Steam starts (the
+runtime link was not changed for this). The fix is general (any program with a layered window on one
+thread and window creation on another), and worth sending upstream.
+
+**A second inversion, from Wine 0083** (rc-0.4.2, 2026-12-23, second round). The release candidate
+at `9f9a10e` still hung in layered-splash-race: one run of three in a row, and run in pairs at the
+same time, 7 of 8 with hardware TSO (now the default) and 1 of 8 with `HADRON_HARDWARE_TSO=0`.
+`114bc65`'s runtime hung 2 of 8 with TSO off, so it was there before; hardware TSO only changes the
+timing, and the round's three serial passes had missed it. A sample of a hung process (symbols from
+a build of the same source):
+
+- the main thread: `NtUserPeekMessage` → `flush_window_surfaces` → `window_surface_flush`, holding
+  the surface's mutex, → `macdrv_surface_flush` → `NtUserGetWindowLongW` → `user_lock`, waiting;
+- the splash thread: `NtUserSetLayeredWindowAttributes` → `update_window_state` →
+  `apply_window_pos`, holding the user lock, → `window_surface_set_shape` → the surface's mutex,
+  waiting. wineserver was idle.
+
+The call was 0083's minimized check (#137): a flush must not call into win32u at all, since win32u
+can hold its user lock around one. 0083 now reads a flag on the surface. With it, 32 runs (8 pairs
+with TSO on, 8 with it off) all passed.
+
+## Steam DRM (CEG) games waited for a start handshake nobody answered (fixed, #142, issue #214)
+
+Call of Duty: Black Ops (42700, 42710) exited by itself with status 173 about 30 s after starting,
+before a window, with nothing in Wine's log (#214, from a HadronDB report). Black Ops uses Steam's
+CEG DRM: Steam writes each user an executable of their own, and that executable asks the running
+Steam to acknowledge its start. The request is a small protocol over named objects. The game makes
+an event whose name begins with `STEAM_START_ACK_EVENT_`, releases a semaphore named
+`STEAM_DIPC_CONSUME` and waits for the event; Steam sets the event and releases
+`SREAM_DIPC_PRODUCE` (Steam's spelling) to take the next request. All of these names, with
+`STEAM_DRM_IPC`, `.STEAMSTART` and `STEAM_TERM_EVENT_`, are strings in Valve's Windows
+`steamclient.dll` (the copy Hadron fetches into `Hadron/valve/bridge`), and the client logs
+"App %u is using legacy k_EDRM_IPC_Startup". On Windows the Steam process answers. Under Hadron
+the game's Steam is the Mac client, which never sees Windows named objects, and
+`hadron-steam.exe` did not answer, so the game waited and gave up.
+
+Proton answers it in its `steam.exe` (steam_helper): "Create a thread to signal DIPC objects"
+(`7d37e79`, November 2021, CW-Bug-Id #15930) makes the two semaphores, waits on the first, finds
+the `STEAM_START_ACK_EVENT_` event by listing the session's named objects, sets it and releases the
+second; `db9e6ff` (2026) opens the event with `EVENT_MODIFY_STATE`, without which setting it fails.
+Proton's other changes for the same bug create `C:\Program Files (x86)\Steam\config`, which "is
+checked by CEG", and return the game's exit status. Proton's Wine has no CEG patch.
+
+`hadron-steam.exe` now does the same, in its own code: it makes the semaphores before it starts
+the game, so a first request cannot come too early; a thread answers each request by setting
+every `STEAM_START_ACK_EVENT_` event in the session's `BaseNamedObjects`, looked up afresh each
+time (a game that starts another executable asks again with a new event), and logs
+`hadron-steam: acknowledged a Steam DRM start request (<name>)`. It also creates Steam's `config`
+directory. It already returned the game's exit status. Nothing is checked in Steam's place: the
+answer says only that a Steam is running, which it is.
+
+Tested on the mini (M4, macOS 27.2.1) with a scratch copy of the 0.4.2 candidate's runtime
+(`d9d7b6a`) holding the new `hadron-steam.exe`:
+
+- `tests/win/steam-drm-start.c`, a 32-bit program doing the game's side twice as Proton's helper
+  expects it: exit 1 with the installed build (no semaphores), 0 with the new one, which logged
+  `STEAM_START_ACK_EVENT_388_1` and `_2`.
+- No owned game that fits on the mini makes the request. The library's apps with a
+  `cegpublickey` in Steam's app info are Counter-Strike 2, Dota 2, Portal 2 (12.7 GB) and the
+  Serious Sam HD dedicated server (41005, 10 MB plus 1.1 GB of the game's content). The server runs
+  to its first level with either build and never asks; its log's "Executable signature
+  verification failed" is there with both. Undertale has no CEG key. So the fix is not yet seen
+  working on a real CEG game: Black Ops' reporter, or Portal 2 on a Mac with room, is the test.
+- Games that do not ask are unchanged, each started with Steam's own environment for it through
+  the new build: Five Nights at Freddy's to its menu, Portal to its menu with Steam showing it
+  running (`steam_api` through lsteamclient), Among Us to its menu, and Teardown (SteamStub DRM,
+  a `.bind` section) to its warning screen. None logged a request.
+
+## 32-bit programs could hang when a thread suspended another inside a memory call: FEX's WoW64 lock (fixed, #143)
+
+This bug was found while looking for the cause of Terraria's occasional stall at start, but it is
+not that stall's cause (see Open below). Terraria (105600, XNA under Wine Mono, 32-bit) stopped at
+start in about one launch in three on the 0.4.2 release candidate (`d9d7b6a`, Mac mini M4,
+2026-12-23): no window, the process idle at 0% CPU, its log ending just after Wine Mono loaded
+`Microsoft.Xna.Framework.Xact.dll`. The stalls were all in Steam launches where the game started its
+own wineserver (3 of 7 such launches, 0 of 9 that joined the one Steam's install-script helper had
+started). A 32-bit Mono program can hang the way described below, which is what this entry fixes.
+
+FEX's WoW64 frontend (`Source/Windows/WOW64/Module.cpp`) takes its `ThreadCreationMutex` in the
+"before" memory notifications that Wine's wow64 calls around `NtAllocateVirtualMemory`,
+`NtProtectVirtualMemory`, `NtFreeVirtualMemory` and `NtUnmapViewOfSection`, and lets it go in the
+"after" ones, so it holds it across the syscall; other callbacks (image maps, instruction cache
+flushes, thread start and end) hold it while they run. None of that is translated code, so
+`InSimulation` is 0, and Wine (`usr1_handler` in `signal_arm64.c`) suspends such a thread at once:
+inside the syscall, or in the callback. A thread that suspends another and then allocates, as a
+garbage collector stopping the world does (Mono's SGen calls `SuspendThread`, `GetThreadContext`,
+and allocates), then waits for the mutex the suspended thread holds, and never resumes it. Every
+other thread that touches memory, or makes FEX translate, waits behind it.
+
+`tests/win/suspend-alloc-race.c` does that: two threads change the protection of their pages and
+allocate and free, a third suspends one of them, reads its context, allocates, frees and resumes it.
+`sample` of a hang shows the suspended worker in `NtFreeVirtualMemory` → `_sigtramp` → the wait for
+the server's resume, and the suspender and the other worker in `NtWaitForAlertByThreadId` (FEX's
+`std::mutex`). Results (12 s runs, a hang is 5 s without progress):
+
+| Build | 32-bit (WoW64) | 64-bit (ARM64EC) |
+|---|---|---|
+| 0.4.1 release | 3 of 3 hang | |
+| 0.4.2 RC (`d9d7b6a`) | 10 of 10 hang, within the first ten suspensions | 2 of 2 ok, ~200,000 suspensions |
+| with FEX 0014 | 10 of 10 ok, 33,000-178,000 suspensions | |
+| Windows 11 (x64 VM) | 2 of 2 ok, ~200,000 suspensions | |
+
+A Mono program shows it through the collector itself: `tests/win/gc-suspend-stress.cs` (four
+threads allocate managed garbage and call `VirtualAlloc`, `VirtualProtect` and `VirtualFree` through
+P/Invoke, with `MONO_GC_PARAMS=nursery-size=64k` in the prefix's environment so that collections are
+frequent) hung in 6 of 6 20-second runs on the installed candidate and 2 of 2 on 0.4.1, and ran in 6
+of 6 with FEX 0014 (67,000-103,000 collections each). On Windows (.NET Framework, x86) it ran.
+
+So 0.4.1 has the same bug; FEX did not change between the two (0013 is ARM64EC only).
+
+The fix (FEX 0014) marks the thread as in a syscall callback (`InSyscallCallback`, a count kept in
+the thread's frontend data) for as long as it holds the mutex outside translated code, as FEX's
+ARM64EC callbacks already do. Wine then rings the doorbell instead of suspending the thread there,
+and the thread suspends itself once it has let go: at once through `NtContinue` when the count
+drops to zero, as Wine's `leave_syscall_callback` does for ARM64EC, since it may be on its way into
+a syscall that waits. A review (given the code, not this conclusion) found that the first version
+did not take the pending suspension when the count dropped, that `BTCpuThreadInit` was left
+unmarked, and asked for the count to live outside the `BOOLEAN`; the version committed does all
+three. Finding the thread's data through `ThreadState()` instead of the CPU area made every run
+hang at start (BTCpuThreadTerm frees the thread state it leaves in the TEB); it is found from the
+CPU area, which BTCpuThreadTerm clears.
+
+Cost: two stores and a compare per memory notification. Risk: a thread can now be suspended a
+little later than it was asked, after its memory call; `GetThreadContext` waits for that, as on
+Windows for a thread in the kernel.
+
+Open:
+- **Terraria's stall at the Xact stage is a different bug**, fixed in #150: no thread is
+  suspended there, so it is not this deadlock. Its main thread deadlocks on itself, in FEX's
+  decoder, on a page that is only reserved.
+- Before that sample, Terraria was not seen to stall in tests of this fix, before or after. In one
+  launch with the fix and the 64k nursery (`gcf-1b`), Terraria stopped after `steamclient.dll` loaded,
+  its main thread in a loop of timed `NtWaitForAlertByThreadId` and `NtSetEvent`; the same launch
+  without the fix was not made, so it isn't known whether that is this change or the forced nursery.
+- A Mono program sometimes doesn't exit (1 in 20 of `xactprobe`): after `NtTerminateProcess(0)`
+  killed the other threads, the last one waits in FEX's `CompileBlock` for `CodeInvalidationMutex`,
+  which a killed thread held. FEX's `BTCpuProcessTerm` is empty; it should stop the other threads
+  where they hold no FEX lock, as `BTCpuThreadTerm` does for one.
+
+## Events, semaphores and mutexes in memory shared with wineserver: msync (on by default since 0.4.2, #144, issue #148)
+
+On macOS every wait on, and every signal of, an event, semaphore or mutex is a request to
+wineserver: about 13 µs for a `SetEvent` and `ResetEvent` pair from x86-64 code under FEX on the
+M4, 18 µs for one thread waking another and being woken back. Proton on Linux keeps these objects
+in the kernel (ntsync), where Wine 11 has a framework for it: `dlls/ntdll/unix/sync.c` keeps a
+cache of in-process objects per handle and calls `linux_*_obj` functions for them, and
+`server/inproc_sync.c` creates them for the server's objects and signals them. macOS has no ntsync.
+
+Wine patch 0090 puts ntsync's object model in memory that wineserver shares with every process of
+the prefix (`WINEMSYNC=1`, `HADRON_MSYNC=1` in `scripts/play` and from Steam). It replaces the
+framework's ntsync calls, so what is shared with upstream stays as it is:
+
+- One POSIX shared-memory region per wineserver (`include/wine/msync.h`): 2^20 objects (type,
+  generation, state) and 16,384 waiter slots, one per thread that waits. Objects are named by
+  index and generation; the server sends that number where ntsync sends a file descriptor.
+- One lock over all of it, taken with signals blocked. Its word holds the holder's pid; a waiter
+  that finds it held for 100 ms checks that process (`proc_pidinfo`) and takes the lock over from
+  a dead or zombie one, so a process killed inside the lock does not hang the prefix.
+- A signal does the waits it satisfies at once, oldest first (each waiter has a sequence number),
+  the way ntsync does: the waiter wakes with its objects already acquired and its result set.
+  Waiters sleep in `os_sync_wait_on_address` (macOS 14.4) with the `SHARED` flag; the wake is
+  sent before the signaller unblocks its signals.
+- Mutexes keep their owner's thread id; when a thread ends, wineserver abandons the mutexes it
+  owns and frees its waiter slot (`abandon_inproc_mutexes`), and frees the slots of a killed
+  process. A mutex whose last handle is closed while a thread waits on it is kept until then, so
+  that the waiter still sees it abandoned (kernel32's `sync.c` tests this).
+- Alerts (APCs) use the thread's alert event as on Linux: a wait that ends on it goes to the
+  server for the APCs.
+- Objects are reused in FIFO order, so a stale number of a freed object is not soon valid again.
+
+Wine's conformance tests in a scratch prefix, the patched runtime with `WINEMSYNC` 0 and 1, three
+runs each of the latter: `ntdll:sync` (433 tests, 0 failures), `ntdll:om` (7,745 in 64-bit and
+5,055 in 32-bit, 0 failures), `ntdll:thread`, and kernel32's `sync`, `thread` and `process` in
+64 and 32-bit with the same failures in both modes. Those are the cross-process tests that fail
+in this prefix with the server too (`test_apc_deadlock`, `CreateRemoteThread` with error 998), not
+this patch's.
+Again on a clean configure and build of the queue through 0090 (the first version left the new
+header out of `include/Makefile.in`): `ntdll:sync` and `ntdll:om` in 64 and 32-bit pass in both
+modes, and kernel32's `sync` fails only in `test_apc_deadlock`'s lines, in both.
+
+A benchmark (x86-64 under FEX, µs per operation, the server's path against msync):
+
+| Operation | Server | msync |
+|---|---|---|
+| `SetEvent` + `ResetEvent` | 13.07 | 0.65 |
+| `ReleaseSemaphore` + `WaitForSingleObject(0)` | 14.24 | 0.65 |
+| `WaitForMultipleObjects`, any of 64 | 8.68 | 0.63 |
+| Ping-pong between two threads, one round | 17.98 | 7.14 |
+| A frame of 8 jobs handed to worker threads | 90.80 | 24.19 |
+
+A stress test of four processes with six threads each, sharing a mutex, a semaphore and events
+for 60 s, one process killed while it held the mutex: 19.0 million operations against 4.2 million
+through the server, no thread ever saw the mutex held by another, the kill seen as one abandoned
+mutex. With five processes and four of them killed with SIGKILL during 90 s: five abandonments,
+no hang. The lock takeover from a dead holder has not been seen to happen in a test.
+
+Games on the mini, started the way Steam starts them, in the same menu scene each way, CPU time
+over 30 s (100% is one core) and Metal HUD; msync's shared mapping checked in wineserver:
+
+| Game (scene) | Game process, off / on | wineserver, off / on |
+|---|---|---|
+| Kerbal Space Program (main menu) | 90% / 72% | 16% / 1% |
+| Subnautica (main menu) | 84% / 68% | 8% / 1% |
+| Among Us (main menu) | 59% / 57% | 3% / 2% |
+
+Subnautica's menu is GPU-bound at 24 to 25 ms a frame either way, and the frame rate did not
+change in these menus; the saving is CPU time, which matters most where a game is CPU-bound.
+
+Known limits, as with ntsync: a timeout given as an absolute time does not follow a change of the
+wall clock; a wake scans all waiters (fine at the thread counts of games). A process killed while
+it holds the lock can leave one object half updated.
+
+Cost: nothing when off. When on, one 37 MB shared mapping per prefix (32 MB of it objects, touched only as they are made),
+and the lock is shared by every thread of every process of the prefix.
+
+**On by default (24 Dec).** The user decided that 0.4.2 ships with msync on. `scripts/play` and
+`scripts/steam-run` set `WINEMSYNC=1` unless `HADRON_MSYNC` is something other than `1`, so
+`HADRON_MSYNC=0` turns it off; `tests/mac/test-play-msync.sh` checks both scripts. Tested on the
+candidate with msync on:
+- the regression programs, 41 runs: `layered-splash-race` passed 16 of 16 in pairs, and
+  `suspend-alloc-race` and `steam-drm-start` in 32 and 64-bit; wineserver mapped the region in
+  every run;
+- `ntdll:sync`, `om` and `thread`, 32 and 64-bit: 0 failures in both modes;
+- the game round in the round-5 ledger.
+
+Not tested: kernel32's tests again, games outside that round, and any Mac other than the M4 mini.
+
+**A killed process's thread took a mutex after it was abandoned (fixed).**
+
+*Symptom.* A new test, `tests/win/msync-abandoned.c`, kills a child that holds a named mutex.
+- Parts 1 and 2, a wait during the kill and one after it, returned `WAIT_ABANDONED` as on Windows.
+- Part 3 runs rounds of a child whose four threads take and release the mutex, and kills it at a
+  random moment. It hung in its first round in 32 and 64-bit: the parent's wait never got the
+  mutex.
+- With the server's sync, part 3 passed: all but a few rounds were abandoned.
+
+*Cause.* wineserver abandons a terminated thread's mutexes at once, but the unix thread runs on
+until the SIGQUIT, or its process's SIGKILL, lands. With msync that thread could take the mutex
+again in shared memory, without a request that the server would refuse. The mutex then stayed
+owned by a dead thread id.
+
+*Proof.* A scratch hook left the SIGQUIT out, so the killed threads ran on for about a second.
+- With msync, part 3 then hung in 6 of 6 runs. No round was abandoned before the hang: the killed
+  threads took the abandoned mutex and cleared its state.
+- With the server's sync it passed, 195 of 200 rounds abandoned.
+
+*Fix, in 0090.*
+- wineserver marks the terminated thread's alert object under the lock before it abandons the
+  thread's mutexes and drops its wait. The alert object is one per thread and already in the
+  region.
+- Every msync wait checks its own thread's mark under the lock before it takes anything or
+  registers. A thread that finds the mark ends itself as the SIGQUIT would (`abort_thread`).
+- A wait that wineserver took back ends the thread the same way, but only if the mark is set.
+- The alert id is fetched when the thread starts, outside any lock, because a terminated thread's
+  server call ends it.
+
+*How it got there.* The first version checked only waits that took a mutex at once, and it still
+hung in 6 of 6 runs with the hook: a killed thread could register a wait and then be handed the
+mutex by the thread that released it. Four independent read-only reviews, one per version, gave
+the rest:
+- the check covers every wait, so a killed thread can't consume an event or a semaphore either;
+- the alert fetch moved out of the wait;
+- the fetch takes no lock;
+- only the server's mark can end a thread.
+
+*Results with the fix, 200 rounds a part.*
+- With the hook, part 3 passed in every run, in 32 and 64-bit.
+- Without the hook, parts 1 to 6 pass with msync on and off, in 32 and 64-bit:
+  - part 4 is `ExitThread` with the mutex held: abandoned, as on Windows;
+  - part 5 runs rounds of `TerminateThread` on four threads of the same process that take a mutex;
+  - part 6 interrupts a live thread's mutex wait with a user APC (`WAIT_IO_COMPLETION`), a timed
+    wait and 20 suspend and resume cycles. The thread then gets the mutex and exits normally,
+    before the fix as after it, and with the server's sync.
+- `ntdll:sync`, `om` and `thread` still pass in both modes.
+- The benchmark is unchanged: 0.63 to 0.66 µs for the cases in the table above, and 0.64 µs for
+  an uncontended mutex wait and release.
+
+*Left as they are.*
+- A killed thread can still signal an event or release a semaphore in that moment. Wine lets it
+  write memory then too.
+- Waiter slots are freed by unix pid when a process is killed, so a live thread of a new process
+  with the same pid would see a spurious timeout, as before. It would not end.
+
+## Hardware TSO on by default: equal or faster in every game measured (#145)
+
+Findings #11 made hardware TSO (`HADRON_HARDWARE_TSO=1`, Apple silicon's x86 memory ordering for a
+thread) opt-in after Portal became "unplayably slow" with it, and #128 found that those runs most
+likely loaded code FEX's disk cache had built for software ordering. With a cache for each mode
+(#128), the question was measured again: every game below was run in both modes through Steam on
+the 0.4.2 candidate (`0.4.1-dev.d9d7b6a-1c0f36a9`), Mac mini M4, macOS 27.2.1, 1920x1080, with the
+GPU tripwire on. Each mode had a warm cache of its own (a first start filled it, a second
+measured), the scene was the same in both, CPU is `top`'s average over 15 to 20 s for the game's
+process, and memory is the watchdog's peak footprint.
+
+| Game | Scene | fps, software / TSO | CPU, software / TSO | Peak |
+|---|---|---|---|---|
+| Portal (D3D9, 32-bit) | menu and first room | 60 / 60 | 29% / 15% | 1.6 GB |
+| Half-Life (OpenGL on Zink, 32-bit) | tram ride | 55-60 / 55-60 | 34-35% / 33% | 2.0-2.4 GB |
+| Terraria (XNA on D3D9, 32-bit) | menu | 60 / 60 | 32% / 32% | 4.9 GB |
+| Among Us (D3D11) | freeplay, the Skeld | 60 / 60 | 43-47% / 38% | 1.8-2.0 GB |
+| Geometry Dash (OpenGL on Zink) | Stereo Madness | 60 / 60 | 103% / 103% | 1.5 GB |
+| Kerbal Space Program (D3D11) | menu; Mun Orbit scenario | 60 / 60 | 66% / 65%; 121% / 115% | 5.0 GB |
+| Subnautica (D3D11) | menu | 56 / 56 | 62% / 63% | 2.0 GB |
+| SpaceEngine (OpenGL on Zink) | menu; Saturn | 60 / 60; 27 / 27 | 29% / 26%; 51% / 51% | 7.6 / 7.4 GB |
+| Teardown (D3D12, vkd3d-proton) | menu; Lee Chemicals sandbox spawn | 34 / 34; 40 / 40 | 37% / 38%; 51% / 48% | 4.9 / 4.7 GB |
+
+No game was slower with TSO and none drew or behaved differently. Where the game is GPU-bound
+(Subnautica, SpaceEngine at Saturn, Teardown) or spins a core by design (Geometry Dash) the two are
+the same; where the CPU limits, TSO saves CPU (Portal halves it). The native-code cost #11
+suspected does not show in the games heaviest in native graphics code (SpaceEngine and Half-Life
+through Zink, Teardown through vkd3d-proton, all on KosmicKrisp). Pathologic and White Knuckle were not
+measured.
+
+Correctness: `tests/win/mp-litmus.c`, x86-64 and i386 builds, one fresh prefix, alternating the
+modes three times: 0 reorderings in all 12 runs (60 to 126 M reads each), each mode in its own
+cache folder. The same with the new default (variable unset) against `HADRON_HARDWARE_TSO=0`: 0 in
+12 runs, and the i386 build ran about twice as fast with TSO (0.27-0.32 s against 0.56 s).
+
+Coverage: the Wine side (patch 0006) sets the mode in ntdll's unix side at process and thread
+start, which 64-bit and WoW64 (32-bit) processes share, and FEX's TSO handler (FEX 0004) keeps FEX
+from emitting ordering once the Mach call succeeds; both act only when the variable is exactly `1`.
+So `scripts/play` now sets `HADRON_HARDWARE_TSO=1` unless the user set it, and passes it on as
+before; `HADRON_HARDWARE_TSO=0` (or any value other than `1`) is the opt-out and keeps FEX's own
+`DiskCache`. `tests/mac/test-play-hardware-tso.sh` checks the default, the opt-out, the return to
+the default and a user's own `FEX_DISKCACHEPATH`.
+
+Costs: a prefix run in both modes keeps two caches, each up to FEX's 4 GiB per file. Terraria
+fills that in each mode, 8 GB in all; most games stay near 100 MB per mode (Among Us, KSP,
+Subnautica), Teardown 57 and 27 MB. Every existing prefix starts the TSO cache empty, so each game's
+first start after the update translates its code again. Terraria's occasional stall at start
+(about one launch in three, after `Microsoft.Xna.Framework.Xact.dll` loads) happened in both modes
+and is not TSO's.
+
+## A crashed game stayed "running" in Steam behind Wine's crash dialog (fixed, #146)
+
+**Symptom.** On the 0.4.2 candidate (`d9d7b6a`) on the mini, Half-Life 2: Deathmatch (320, the
+64-bit `hl2mp_win64.exe`, D3D9 on mtld3d) quit from its menu after a map left Wine's "Program
+Error" dialog ("A program on your system has crashed, but WineDbg was unable to attach to the
+process to obtain a backtrace") and a "Wine Debugger" window saying `Can't attach process 0144:
+error 998`. Until OK was clicked, winedbg and the prefix's wineserver ran on and Steam showed the
+game as running.
+
+**The crash.** Two quits out of two after a local server on dm_lockdown; a quit from the main menu
+without a map exits cleanly. The engine unloads its own DLLs on the main thread (`serverbrowser`,
+`GameUI`, `server`, `scenefilecache`, `soundemittersystem`, `client`, then `unicode`) and next
+executes address 0: `Unhandled page fault on execute access to 0000000000000000`. Whose pointer
+it is is open: winedbg could not attach to the x86-64 process (error 998), so there is no
+backtrace, and the same quit has not been tried on Windows. Nothing is lost by it; the game has
+saved its settings by then. Half-Life Deathmatch: Source (360, `hl1mp_win64.exe`) does the same on the
+newer candidate (`114bc65`): the same DLLs unloaded in the same order, then address 0, then the
+same dialog. Both are Valve's 64-bit Source multiplayer builds, so it is their shared engine's
+shutdown, or Wine under it, not one game's.
+
+**Why the dialog.** winedbg shows it unless `HKCU\Software\Wine\WineDbg\ShowCrashDialog` is 0.
+Proton's `loader/wine.inf.in` sets that value in its `[Debugger]` section, and NotProton's run
+script set it with `reg add`; Hadron's `steam-run`, which replaced that script, did not carry it
+over. On Windows a crashed game's process ends and Windows Error Reporting handles the report.
+
+**Fix** (wine 0091): Proton's line in `wine.inf.in`. `[Debugger]` is part of `BaseInstall`, so a
+prefix gets the value when it is made and existing prefixes at the next `wineboot --update`, which
+steam-run runs once after every Wine build. `winedbg --auto` still runs on a crash and still writes
+what it can to the session log. Tested with the value set in the game's prefix by hand
+(`reg add`): the same crash on quit then ended the session at once, with no window, and Steam
+showed the game stopped. The patch itself was checked with `git am` on `wine.inf.in`; a runtime
+built with it has not been run yet.
+
+## Doki Doki Literature Club flipped between windowed and fullscreen without end: a key's release was lost with its window (fixed, #147)
+
+Pressing F in Doki Doki Literature Club (698780, Ren'Py 6.99 on SDL 2, OpenGL on Zink) on the 0.4.2
+release candidate (114bc65, Mac mini M4, macOS 27.2.1, 2026-12-23) seemed not to switch to
+fullscreen, and each try added about 1.7 GB of footprint (0.96, 2.2, 3.9, 5.3 GB). Ren'Py's own
+`log.txt` showed what happened: 255 OpenGL starts in 26 s, alternating `Fullscreen mode.` and
+`Windowed mode.`, 10 to 20 a second. Each switch is a new window and context: Ren'Py's
+`set_mode` calls `pygame.display.quit()` and `init()`. The game was switching, all the time.
+
+The cause is in winemac. A key's press reaches Wine, Ren'Py answers it by destroying the window, and
+the key's release is lost in one of two places:
+
+- `macdrv_destroy_cocoa_window` discards every event queued for the window, a `KEY_RELEASE` that
+  arrived while the thread was busy remaking its display among them;
+- a `keyUp` AppKit delivers after the window has closed has no window, or no `WineWindow`, and
+  `-[WineApplicationController handleEvent:]` posted a release only through a `WineWindow`.
+
+The key then stays down for wineserver (`GetAsyncKeyState('F')` reads `0x8000` from then on), and
+its repeats each look like a new press to SDL, which forgets its keyboard state when its window
+goes away (`SDL_SetKeyboardFocus(NULL)`); Ren'Py's keymap ignores only SDL's own repeats. With +key
+the session showed one `key press` for F, no `key release`, and the switching went on until the
+game was stopped (5.4 GB after 40 s).
+
+`tests/win/gl-mode-toggle.c` switches an OpenGL window the same way: in `key` mode, a captioned
+800x600 window or a borderless popup the size of the screen, new window and context on each press
+of F, with every key message and the key's async state logged. One press must give one switch and
+one key-up. Pressed once through macagent (key down, 30 ms, key up):
+
+| build | key-ups after presses | F after the presses | DDLC after one F |
+|---|---|---|---|
+| 0.4.1 (622a5fb) | 0 of 1 (the next press read as a repeat) | down | 101 switches in 10 s, 2.7 GB |
+| d9d7b6a | not run | | 97 switches in 10 s, 2.4 GB |
+| 114bc65 (RC) | 0 of 1 | down | 236 switches in 15 s, 5.4 GB |
+| 114bc65 + Wine 0092 | 6 of 6 | up | 6 presses, 6 switches, ends windowed, 1.1 GB |
+
+So it is not a regression: 0.4.1 and d9d7b6a do the same, and earlier sessions had just never
+pressed F. A first version of the fix, which sent a window-less release through the frontmost Wine
+window, still lost it when the press went from the fullscreen popup back to a window (no Wine window
+was on screen yet); the one committed doesn't need a window.
+
+The fix (Wine 0092) keeps a queued `KEY_RELEASE` when the window is destroyed, and notes the event
+queue of the thread that had the last key press: a release that comes with no `WineWindow` is posted
+there with no window, and win32u sends it to the focus window, as Windows sends a release to
+whichever window has the focus. A release for a destroyed window carries its old hwnd, which
+wineserver ignores for keyboard input (it uses the focus). The noted queue is retained and let go
+when its thread unregisters it (a queue holds global hot keys until it is freed). A review of the
+patch (given the code, not this entry) found no race or lifetime problem; it pointed out that queue,
+fixed as above, and that a press and its release both still queued when the window goes keep only
+the release, a stray key-up that programs ignore. Modifier releases come through `flagsChanged:` on
+a window and are not covered when no Wine window is left, as before. With the fix,
+Ren'Py's switch shows the 1920x1080 fullscreen at 60 fps and comes back to its 1280x720 window.
+
+Half-Life (70, GoldSrc, Zink) through 114bc65 + 0092, in a copy of its prefix: switching from
+fullscreen to windowed in Options > Video remade the window once (no repeated switching), but the
+1920x1080 window on the mini's 1920x1080 screen (its caption above the screen, at y -32) stayed
+black. Started windowed through 114bc65 itself, the same window is black too, so that is older than
+0092; Wine 0093 fixes it (#148). Half-Life also logs the two swapchain failures described below.
+
+Three things seen on the way, all older than this (the third is Half-Life's above, since fixed by #148):
+
+- **Each switch leaks.** `gl-mode-toggle auto 40` (40 switches in 20 s, no key involved) grew from
+  about 630 MB to 1,050 MB through 114bc65 + 0092 and from 600 MB to 1,120 MB through 0.4.1: roughly
+  10 to 15 MB per window and context made and destroyed, and DDLC grew about 45 MB per switch. With
+  the fix that is per press instead of 15 times a second. Where it leaks (Wine's drawables, winemac's
+  client views, or Zink's per-layer display targets) is not yet measured.
+- **Two `CreateSwapchainKHR failed with VK_ERROR_FORMAT_NOT_SUPPORTED` per OpenGL start** on the
+  game's window, followed by a drawable that works (the same two lines in every DDLC session since
+  12-13). Kopper creates the swapchain in the format of the EGL config without checking the
+  surface's formats, and Mesa 0030 gives every pbuffer visual the window bit, R16G16B16A16_UNORM and
+  B5G6R5 among them, which the Metal WSI can't present (it takes BGRA8, RGBA16F and the two 10-bit
+  formats). That is a likely reason, not yet read from the driver: which format DDLC's two failing
+  drawables ask for is still to be checked (WINEDEBUG=+wgl lists the pixel formats).
+
+## Half-Life windowed at the screen's size was black: winemac's menu bar hiding looped (fixed, #148)
+
+Half-Life (70, GoldSrc on SDL 2, OpenGL on Zink) windowed at 1920x1080 on the mini's 1920x1080
+screen showed a black window, started windowed (`-windowed -w 1920 -h 1080`) or switched from
+fullscreen in Options > Video; fullscreen and windowed 1280x720 were fine. 114bc65 (the 0.4.2
+candidate) showed it, so it is older than 0.4.2's changes.
+
+It is not OpenGL. With `WINEDEBUG=+wgl` the game set up its drawable and swapped twice (at 640x480,
+then 1920x1080), and then never again; `sample` of the game showed its Cocoa main thread busy in
+`-[NSApplication _setPresentationOptions:]`, called from a window-frame notification inside AppKit's
+`-[NSWindow _displayChangedSoAdjustWindows:]`, inside another `_setPresentationOptions` (winemac's
+`-[WineApplicationController updateMenuBarHiding]`, through `adjustWindowLevels` from
+`-[WineWindow updateFullscreen]`). With `+macdrv,+event` the game's thread handled 3,401
+`REASSERT_WINDOW_POSITION` events in about 20 s, for its window and its IME window, and nothing
+else. It is the shape of the loop #116 fixed, by another way in.
+
+SDL makes a 640x480 captioned window with its client area at (0,0); Cocoa moves it below the menu
+bar, and its title bar in the menu bar's strip hides the menu bar (Wine 0061, #86). SDL then sizes
+it so that its client area covers the screen, with the caption above it. That window is
+fullscreen by its Cocoa frame, and `updateMenuBarHiding` leaves fullscreen windows out, so the menu
+bar comes back; Cocoa re-places the window for the new layout, where it is no longer fullscreen,
+and now it counts as reaching into the menu bar (on its Wine frame), which hides the menu bar; Wine
+puts the window back, and so on. The function decided on where Wine put a window (`wineFrame`,
+because of #116) except for this one test, on the Cocoa frame.
+
+Wine 0093 leaves out a window whose Wine frame has a client area covering a screen
+(`wineFrameCoversScreen`), so the decision no longer follows Cocoa's moves. A window that covers the
+screen stays fullscreen as before (above the menu bar while the app is active).
+
+`tests/win/gl-window-sizes.c` draws green and a red triangle in a window of a given size and
+style; `grow 0 0 20 -4 -30` does what SDL does. The loop shows as `REASSERT_WINDOW_POSITION` with
+`WINEDEBUG=+event` (the test keeps drawing through it; Half-Life starves). On the mini, scratch
+runtime of 114bc65 with and without 0093's `winemac.so`, started in the desktop session:
+
+| Case | 114bc65 | + 0093 |
+|---|---|---|
+| `grow 0 0 20 -4 -30` | 3,439 reasserts in 20 s | 5 |
+| Half-Life `-windowed -w 1920 -h 1080` | black, 3,401 reasserts, 2 frames | main menu drawn, 4 reasserts |
+| Half-Life `-windowed -w 1280 -h 720` | menu | menu |
+| Half-Life `-full -w 1920 -h 1080` | menu | menu |
+| `caption 1280 720`, `popup 0 0`, `caption 0 0` | drawn | drawn (caption 0 0: 0 reasserts before, too) |
+
+A captioned window created at the screen's size without the 640x480 step (`caption 0 0`) did not
+loop on 114bc65 either, so the order matters: the menu bar has to be hidden first.
+
+Seen on the way, left as they were:
+
+- **The two `CreateSwapchainKHR failed with VK_ERROR_FORMAT_NOT_SUPPORTED` at each OpenGL start**
+  come from the two windows SDL makes while it probes WGL, which take pixel format 128: 5/6/5 with
+  a 16-bit depth buffer (`ChoosePixelFormat` for SDL's defaults), double-buffered, flagged
+  `PFD_DRAW_TO_WINDOW`. Kopper makes the swapchain in the config's format without checking the
+  surface's, and the Metal WSI takes only BGRA8, RGBA16F and the 10-bit formats. The game window
+  takes format 110 (8/8/8/8, depth 24) and works. Two layers give the window bit to every format:
+  Mesa 0030 (all of the surfaceless platform's visuals) and win32u's `describe_egl_config`, which
+  adds `EGL_WINDOW_BIT` to every config on `EGL_PLATFORM_SURFACELESS_MESA`, where upstream draws a
+  window through a framebuffer object. Windows lists no 16-bit window format (#93, NVIDIA and
+  software); 16/16/16/16 UNORM was not checked there. Dropping the window bit for formats the
+  surface can't present needs both layers and changes which format `ChoosePixelFormat` returns for
+  every OpenGL program, so it is left for after 0.4.2. It is not why the window was black.
+- A first version of the test, whose window `CreateWindow` kept to 1920x1048 below the menu bar,
+  went see-through partway through in three of its first four runs on 114bc65 (after about 7, 10
+  and 16 s; screenshots, the desktop behind), once with presenting stopped, twice with the program
+  still drawing 60 frames a second; there were 2 reasserts, no loop. It was not seen in the two
+  runs after that (114bc65 and + 0093), nor with the window at the screen's size. Not understood,
+  not shown to be the menu bar's, and a race until shown otherwise.
+
+## Half-Life's menu ran at 10 fps: each quad drawn ended KosmicKrisp's render pass (fixed, #149)
+
+The library sweep found Half-Life's main menu at 10 fps with 96 ms of GPU time a frame on the mini.
+It looked like a cost of the 2x display's 3840×2160 drawable, but the same menu at 1x on a
+1920×1080 display took 95 ms as well. The game draws into a 1920×1080 framebuffer with 4x
+multisampling (Wine's framebuffer surface for the window).
+
+A Metal System Trace of three seconds: about 3,600 render encoders from the game in 22 command
+buffers, one command buffer a frame, so some 160 render passes a frame. Almost every pass took
+between 0.5 and 1 ms (0.78 ms on average), and together they make up the 95 ms; the vertex work
+was 7 ms a second. That is what loading and storing a 4x multisampled 1920×1080 attachment
+costs, once per pass.
+
+Counting where passes end in a local build of Zink and KosmicKrisp (an experiment, not
+committed): Zink ends only three a frame (its clears, the framebuffer change and the resolve
+blit). The rest end in KosmicKrisp's `cs_get_compute`, which closes the render encoder when a draw
+needs compute work first. None of those draws were triangle fans, 8-bit indices, primitive
+restart or flat shading, the cases KosmicKrisp unrolls with a compute pass. They were quads:
+Zink draws `GL_QUADS` through a geometry shader of its own when the driver has triangle fans and
+geometry shaders, and KosmicKrisp runs geometry shaders as compute work before the draw. GoldSrc
+draws its menu, text and HUD as quads, one small draw each.
+
+Mesa patch 0105 leaves quads out of the primitive modes Zink reports on KosmicKrisp, so Mesa's
+front end turns them into triangle lists, as on every driver without quads, and no quad draw
+needs compute work. Half-Life's menu with it: 4.3 ms of GPU time a frame instead of 95, and 60 fps
+(the display's rate) instead of 10.
+
+A first version also treated KosmicKrisp as a driver without triangle fans, which took the menu to
+3.5 ms. It failed one OpenGL 4.6 conformance test that passes without it,
+`pipeline_statistics_query_tests_ARB.functional_primitives_vertices_submitted_and_clipping_input_output_primitives`:
+a fan of 7 vertices converted to a list submits 15, and `GL_VERTICES_SUBMITTED` must count 7. Fans
+stay native, then, and KosmicKrisp still unrolls each fan draw with a compute pass that ends the
+render pass; a game that draws many fans pays for that until KosmicKrisp unrolls fans without
+compute work (the indices of a fan drawn without an index buffer are known on the CPU).
+
+The OpenGL suites on the mini with it match the release candidate's: OpenGL 4.6 15,303 pass and
+the 2 known failures, 4.2 (compatibility) 10,954, ES 3.1 35,078, ES 3 42,494 with its 5 warnings.
+
+Cost: the conversion of quads runs on the CPU, in the front end, as on every driver without them.
+Lines with stipple or smoothing, edge flags and wide points still take Zink's geometry shader on
+KosmicKrisp, with the same cost per draw.
+
+## Terraria stalled at start: FEX counted reserved memory as code and deadlocked on itself in its decoder (fixed, #150)
+
+Terraria (105600, XNA under Wine Mono, 32-bit) stopped at start in about half of all cold launches
+on the 0.4.2 release candidate (`069d535`, Mac mini M4): no window, 0% CPU, its log ending after
+`Microsoft.Xna.Framework.Xact.dll` loaded (#143 has the first reports). `sample` showed the main
+thread, FEX's disk cache writer and Mono's SGen worker in `NtWaitForAlertByThreadId` and nothing
+suspended; the last two are idle there in a good start too.
+
+Neither `sample` nor winedbg (its attach failed with error 998) shows the Windows side of a WoW64
+thread, and suspending the main thread to read its context never returned. A small ARM64 program
+(`stackdump64`, scratch, not committed) read each thread's state without suspending it: Wine's
+syscall frame at TEB+0x378, the 64-bit stack above it, and the x86 context in the WoW64 CPU area.
+In every stall read this way the main thread was inside FEX, not in the game:
+
+    CompileBlock -> CompileCode -> GenerateIR -> Decoder::DecodeLoop
+      -> access violation, read, at 0x26280000 (or 0x26570000)
+      -> Wow64PrepareForException -> BTCpuResetToConsistentStateImpl (takes ThreadCreationMutex)
+      -> InvalidationTracker::HandleRWXAccessViolation -> CodeInvalidationMutex.lock() -> WaitOnAddress
+
+`CompileBlock` holds `CodeInvalidationMutex` shared while it decodes. The decoder read a byte of guest
+code on a page that could not be read, and FEX's fault handler took the read for a write to a page
+it had write-protected for self-modifying code detection, since the address lay in a range it
+tracks as writable and executable. It then waited for the same mutex exclusively, which this thread
+holds: a deadlock on itself, and with `ThreadCreationMutex` held, every other thread that touches
+memory waits behind it. The fault address was a 64 KB boundary each time, the start of the next
+allocation after a block of code.
+
+FEX learns which ranges hold code from the memory notifications. `BTCpuNotifyMemoryAlloc` recorded an
+allocation's protection whether it was committed or only reserved, so `VirtualAlloc(MEM_RESERVE,
+PAGE_EXECUTE_READWRITE)` made the whole reservation executable and writable to FEX although none of
+it can be touched until it is committed. The decoder, following both ways of a conditional branch,
+checks that a page is executable before reading from it; for a reserved page FEX said yes.
+
+`tests/win/reserved-code-neighbour.c` does that alone: it reserves 128 KB, commits the first 64 KB,
+and runs `test ecx, ecx; jnz` back into the committed part from the last four bytes, so that the
+never-taken fall-through is the first reserved page. On Windows the call returns.
+
+| Build | reserved `PAGE_EXECUTE_READWRITE` | reserved `PAGE_EXECUTE_READ` | reserved `PAGE_NOACCESS` |
+|---|---|---|---|
+| 0.4.2 RC (`069d535`), 32-bit | hangs | crashes (exit 5) | returns |
+| with FEX 0015, 32-bit | returns | returns | returns |
+| 0.4.2 RC (`069d535`), 64-bit (ARM64EC) | hangs | crashes (exit 5) | returns |
+| with FEX 0015, 64-bit (ARM64EC) | returns | returns | returns |
+
+FEX 0015 is upstream FEX's ba800514b2 ("wow64/arm64ec: Stop tracking reserve only allocations",
+2026-11-17), picked back: a notification for a reservation without `MEM_COMMIT` no longer adds
+anything, in the WoW64 and ARM64EC frontends; the later commit, with its protection, does. Upstream
+made it to save work; here it is what keeps the decoder off reserved pages.
+
+Cold Terraria starts through the Steam launch path (fresh clones of the game's prefix, so each
+starts its own wineserver, `HADRON_GPU_TRIPWIRE=1`), alternating, the base being a clone of the
+installed runtime and the fix the same clone with FEX 0015 (12 pairs, alternating which went first):
+
+| Build | Cold starts | Stalled |
+|---|---|---|
+| 0.4.2 RC (`069d535`) | 12 | 4 |
+| with FEX 0015 | 12 | 0 |
+
+Before the pairs, 15 more cold starts on the base stalled 7 times. Eight stalls were read with
+`stackdump64` once it could find FEX's frames; all eight had that stack, and the seven whose exception
+record it printed had faulted at one of the same two addresses. Each start with the fix presented
+frames (`present_composited` in its log).
+
+Why it hit cold starts more than warm ones (#143) is not known; where Mono's allocations land
+depends on what ran before.
+
+The test programs of the same area give the same results with FEX 0015 as without it:
+`suspend-alloc-race` (32- and 64-bit), `smc-rewrite`, `smc-hook-race`, `exec-section-view` (32 and
+64), `writecopy-image`, `-race`, `-random`, `-file-view` and `-replies`, and the Mono GC stress test
+of #143 with a 64 KB nursery.
+
+Cost: none; one compare per allocation notification. Still possible: the fault handler treats any
+access violation in a writable executable range as a write, so a read fault there while compiling
+(code memory decommitted or freed by another thread while it is being compiled) would still
+deadlock the same way; checking the access type in `HandleRWXAccessViolation` would turn that into
+a crash, which is what Windows would give for the same program anyway.

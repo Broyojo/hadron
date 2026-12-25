@@ -9,9 +9,21 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winternl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
+
+/* ntdll's object directory calls, which the toolchain's headers leave out */
+typedef struct
+{
+    UNICODE_STRING ObjectName;
+    UNICODE_STRING ObjectTypeName;
+} OBJECT_DIRECTORY_ENTRY;
+NTSTATUS NTAPI NtOpenDirectoryObject( HANDLE *dir, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr );
+NTSTATUS NTAPI NtQueryDirectoryObject( HANDLE dir, void *buffer, ULONG size, BOOLEAN single, BOOLEAN restart,
+                                       ULONG *context, ULONG *ret_size );
+#define DIRECTORY_QUERY 0x0001
 
 static void set_dword( HKEY key, const WCHAR *name, DWORD value )
 {
@@ -126,6 +138,75 @@ static void register_steam_process( const WCHAR *steam_dir )
     RegCloseKey( key );
 }
 
+/* Steam's DRM (CEG) start handshake. A game whose executable Steam made for its user's licence
+ * asks the running Steam to acknowledge its start: it makes an event whose name begins with
+ * STEAM_START_ACK_EVENT_, releases the STEAM_DIPC_CONSUME semaphore and waits for the event. On
+ * Windows the Steam process answers (the names are in Valve's Windows steamclient.dll, with
+ * SREAM_DIPC_PRODUCE spelt that way); here nothing did, and Call of Duty: Black Ops quit with
+ * status 173 about 30 s after starting (#214). As Proton's steam.exe does: set the event and
+ * release SREAM_DIPC_PRODUCE for the next request. That only tells the game a Steam is running,
+ * which it is; nothing is checked in Steam's place. */
+static HANDLE drm_consume, drm_produce;
+
+/* Set every start event that a game has made: the request does not say whose it is. */
+static int ack_drm_start(void)
+{
+    static const WCHAR prefix[] = L"STEAM_START_ACK_EVENT";
+    const size_t prefix_len = ARRAYSIZE(prefix) - 1;
+    union { OBJECT_DIRECTORY_ENTRY entry; BYTE bytes[1024]; } buffer;
+    WCHAR path[64], name[MAX_PATH];
+    UNICODE_STRING str;
+    OBJECT_ATTRIBUTES attr;
+    ULONG context, size;
+    DWORD session = 0;
+    HANDLE dir, event;
+    BOOLEAN restart = TRUE;
+    int acked = 0;
+
+    ProcessIdToSessionId( GetCurrentProcessId(), &session );
+    swprintf( path, ARRAYSIZE(path), L"\\Sessions\\%lu\\BaseNamedObjects", session );
+    RtlInitUnicodeString( &str, path );
+    InitializeObjectAttributes( &attr, &str, 0, NULL, NULL );
+    if (NtOpenDirectoryObject( &dir, DIRECTORY_QUERY, &attr )) return 0;
+    while (!NtQueryDirectoryObject( dir, &buffer, sizeof(buffer), TRUE, restart, &context, &size ))
+    {
+        const UNICODE_STRING *n = &buffer.entry.ObjectName;
+        size_t len = n->Length / sizeof(WCHAR);
+
+        restart = FALSE;
+        if (len < prefix_len || len >= ARRAYSIZE(name) || wcsncmp( n->Buffer, prefix, prefix_len )) continue;
+        memcpy( name, n->Buffer, len * sizeof(WCHAR) );
+        name[len] = 0;
+        if (!(event = OpenEventW( EVENT_MODIFY_STATE, FALSE, name ))) continue;
+        SetEvent( event );
+        CloseHandle( event );
+        fwprintf( stderr, L"hadron-steam: acknowledged a Steam DRM start request (%ls)\n", name );
+        acked++;
+    }
+    CloseHandle( dir );
+    return acked;
+}
+
+static DWORD WINAPI drm_thread( void *arg )
+{
+    while (WaitForSingleObject( drm_consume, INFINITE ) == WAIT_OBJECT_0)
+    {
+        if (!ack_drm_start()) fwprintf( stderr, L"hadron-steam: Steam DRM start request without an event\n" );
+        ReleaseSemaphore( drm_produce, 1, NULL );
+    }
+    return 0;
+}
+
+/* Made before the game starts, so that its first request finds them. */
+static void start_drm_handshake(void)
+{
+    HANDLE thread;
+
+    if (!(drm_consume = CreateSemaphoreW( NULL, 0, 512, L"STEAM_DIPC_CONSUME" ))) return;
+    if (!(drm_produce = CreateSemaphoreW( NULL, 1, 512, L"SREAM_DIPC_PRODUCE" ))) return;
+    if ((thread = CreateThread( NULL, 0, drm_thread, NULL, 0, NULL ))) CloseHandle( thread );
+}
+
 static void clear_steam_process(void)
 {
     HKEY key;
@@ -219,7 +300,7 @@ int wmain( int argc, WCHAR **argv )
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi;
     HANDLE job, port;
-    WCHAR *cmdline;
+    WCHAR *cmdline, config_dir[MAX_PATH];
     DWORD exit_code = 1, flags = CREATE_SUSPENDED;
 
     if (forwarded >= 0) return forwarded;
@@ -232,6 +313,10 @@ int wmain( int argc, WCHAR **argv )
 
     register_steam_process( steam_dir );
     keep_vc_runtime_versions();
+    /* Steam's config directory, which a Windows Steam always has: the DRM looks for it */
+    swprintf( config_dir, MAX_PATH, L"%ls\\config", steam_dir );
+    CreateDirectoryW( config_dir, NULL );
+    start_drm_handshake();
 
     /* A game may start its real executable and exit (DOOM (2016) starts DOOMx64vk.exe), and
      * that one finds Steam through the pid registered above: stay registered until every

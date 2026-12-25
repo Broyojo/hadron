@@ -1,4 +1,4 @@
-From bafa7cb7e569c73aa6bb7c361fc27bfb18d5e977 Mon Sep 17 00:00:00 2001
+From a08a8b61622565b74ed2d9218736a27bec07c9dc Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 13:38:33 -0400
 Subject: [PATCH] kk: Check that a buffer reports its sparse tier before

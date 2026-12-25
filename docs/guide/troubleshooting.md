@@ -14,6 +14,29 @@ finish."*
 
 `hadron status` tells you from a terminal whether Steam is set up.
 
+If you take part in Steam's client beta, a beta build can change what Hadron hooks in Steam. When
+Hadron does not recognise the build it leaves Steam alone, so Steam starts but without Hadron's
+games, and `~/Library/Application Support/notproton/notproton.log` says which probe failed.
+Repair does not help then: leave the beta (Steam **Settings → Interface → Client Beta
+Participation**) until Hadron supports that build.
+
+## Games say "Update Required" or "Invalid platform" after Steam updated
+
+With Hadron 0.4.1, Steam's client of December 2026 (build 1797451042) could start before Hadron's
+setup was in place. Steam then saw Steam Play as off and marked every installed Windows game
+**Update Required**, and a game could fail with *"Invalid platform"*. Your game files and saves are
+not lost. Update Hadron, then start Steam again, open **Downloads** and choose **Update** on each
+game it lists (or wait for Steam to run the updates). Each update only checks the files and
+downloads nothing for the game itself; Steamworks Shared downloads about 160 MB again.
+
+The same can happen after a later Steam update that Hadron does not support yet. When Hadron does
+not recognise how a new Steam build is laid out, it leaves Steam alone rather than risk a crash:
+Steam starts and signs in, but runs without Hadron, so it again marks Windows games **Update
+Required**. Hadron's window then says **Hadron needs an update** (`hadron status` prints the same),
+and `~/Library/Application Support/notproton/notproton.log` says which probe failed. Repair does
+not help here. Nothing is lost, and it is recoverable: update Hadron once a version that supports
+the new Steam is out, restart Steam, then choose **Update** on each game in **Downloads**, as above.
+
 ## Setup fails with "Operation not permitted"
 
 macOS did not let Hadron change Steam. Allow Hadron under **System Settings → Privacy & Security →
@@ -66,15 +89,16 @@ While a game runs, Hadron's watchdog checks the Mac's memory once a second.
   2 to 4 GB (depending on your Mac's memory), or memory pressure rises, macOS shows a notification,
   *"Hadron memory warning"*, once. The game keeps running.
 - **Stopping the game.** Hadron stops the game only at an emergency: when macOS reports critical
-  memory pressure, or when less than 1 GB of disk space is left. You then see *"Hadron stopped the
+  memory pressure for 3 seconds in a row, or when less than 1 GB of disk space is left. A moment of
+  critical pressure while a large game loads does not stop it. You then see *"Hadron stopped the
   game"* with the reason.
 
 This protects the Mac: a game that fills unified memory fast enough can otherwise freeze it. You
 can make the limits stricter with [settings](./settings#memory-watchdog). A memory log of each
 session is kept next to its log, as `~/Library/Logs/Hadron/<app id>-<date>.mem.log`.
 
-Keep some disk space free. FEX's cache of translated code lives in each game's prefix and can grow
-to several GB for a large game.
+Keep some disk space free. FEX's cache of translated code and the graphics driver's cache of
+compiled shaders live in each game's prefix, and each can grow to several GB for a large game.
 
 ## Save a report
 

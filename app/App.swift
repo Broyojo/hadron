@@ -44,7 +44,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum Programs {
     static func choose() {
         let panel = NSOpenPanel()
+        // Programs, and what a double-click opens on Windows: installers, batch files, shortcuts.
         panel.allowedContentTypes = [UTType("com.microsoft.windows-executable") ?? .executable]
+            + ["msi", "bat", "cmd", "lnk"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Windows program to run."
         if panel.runModal() == .OK { start(panel.urls) }
@@ -142,6 +144,8 @@ struct ContentView: View {
     private var isSetUp: Bool { model.state == "installed" }
     private var hasSteam: Bool { model.state != "no-steam" }
     private var needsRepair: Bool { model.state == "outdated" || model.state == "broken" }
+    /// Set up, but Steam runs without Hadron: its library did not recognise this Steam build.
+    private var needsUpdate: Bool { model.state == "unsupported" }
     /// macOS asks before one app may change another; a refusal shows up as this error.
     private var blockedByMacOS: Bool { model.failed && model.output.contains("Operation not permitted") }
 
@@ -173,7 +177,7 @@ struct ContentView: View {
                     .font(.title2)
                     .foregroundStyle(isSetUp ? .green : .orange)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(isSetUp ? "Ready to play" : needsRepair ? "Steam needs repair" : hasSteam ? "Set up Steam Play" : "Steam is needed")
+                    Text(isSetUp ? "Ready to play" : needsUpdate ? "Hadron needs an update" : needsRepair ? "Steam needs repair" : hasSteam ? "Set up Steam Play" : "Steam is needed")
                         .font(.headline)
                     Text(model.message)
                         .font(.subheadline)
@@ -199,7 +203,7 @@ struct ContentView: View {
 
             HStack(spacing: 10) {
                 if hasSteam {
-                    if isSetUp {
+                    if isSetUp || needsUpdate {
                         Button("Open Steam") { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Steam.app")) }
                             .buttonStyle(.borderedProminent)
                             .keyboardShortcut(.defaultAction)

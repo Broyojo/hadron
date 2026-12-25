@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 14 Dec 2026 11:54:01 -0500
+Subject: [PATCH] vkd3d-shader/hlsl: Pass a sampler to a parameter of a sampler
+ type with a dimension.
+
+Microsoft's compiler (d3dx9_35, August 2007) accepts a "sampler" as the
+argument for a "sampler2D", "sampler3D" or "samplerCUBE" parameter, and
+writes the sampler to the constant table with the dimension it is
+sampled with. vkd3d-shader found no compatible declaration for the call,
+so a shader that declares untyped samplers and calls NVIDIA's FXAA 3.11
+(whose FxaaPixelShader() takes sampler2D parameters) did not compile.
+
+Measured with d3dx9_35's D3DXCompileShader for ps_3_0, Microsoft's DLL
+against this one:
+
+- sampler to a sampler2D, sampler3D or samplerCUBE parameter: compiles,
+  the constant table names the sampler sampler2D, sampler3D, samplerCUBE;
+- sampler2D to a sampler parameter, or to a sampler3D parameter: error;
+- one sampler to a sampler2D and a sampler3D parameter: error;
+- overloads for sampler and sampler2D, given a sampler: the sampler one;
+- overloads for sampler2D and sampler3D, given a sampler: ambiguous.
+
+The argument is not cast: it is the same object, so the parameter
+refers to the sampler itself. An argument of the parameter's own
+non-numeric type now ranks before one that needs a conversion.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ libs/vkd3d/libs/vkd3d-shader/hlsl.y | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/libs/vkd3d/libs/vkd3d-shader/hlsl.y b/libs/vkd3d/libs/vkd3d-shader/hlsl.y
+index da6b62ecee..79e3de553f 100644
+--- a/libs/vkd3d/libs/vkd3d-shader/hlsl.y
++++ b/libs/vkd3d/libs/vkd3d-shader/hlsl.y
+@@ -306,6 +306,13 @@ static bool implicit_compatible_data_types(struct hlsl_ctx *ctx, struct hlsl_typ
+         }
+     }
+ 
++    /* A "sampler" can be passed where a "sampler2D" or another sampler of a
++     * dimension is expected; how it is sampled then gives its dimension. The
++     * reverse needs an explicit type, as does one dimension for another. */
++    if (src->class == HLSL_CLASS_SAMPLER && dst->class == HLSL_CLASS_SAMPLER
++            && src->sampler_dim == HLSL_SAMPLER_DIM_GENERIC && dst->sampler_dim != HLSL_SAMPLER_DIM_COMPARISON)
++        return true;
++
+     if (src->class == HLSL_CLASS_NULL)
+     {
+         switch (dst->class)
+@@ -358,6 +365,12 @@ static struct hlsl_ir_node *add_cast(struct hlsl_ctx *ctx, struct hlsl_block *bl
+     if (src_type->class == HLSL_CLASS_NULL)
+         return node;
+ 
++    /* An object is not converted: a "sampler" given for a "sampler2D" is
++     * still the same sampler. */
++    if (src_type->class == HLSL_CLASS_SAMPLER && dst_type->class == HLSL_CLASS_SAMPLER
++            && src_type->sampler_dim == HLSL_SAMPLER_DIM_GENERIC)
++        return node;
++
+     return hlsl_block_add_cast(ctx, block, node, dst_type, loc);
+ }
+ 
+@@ -3000,9 +3013,11 @@ static uint32_t get_argument_conversion_mask(const struct hlsl_ir_var *parameter
+     } p, a;
+     uint32_t mask = 0;
+ 
+-    /* TODO: Non-numeric types. */
++    /* TODO: Rank conversions between non-numeric types. For now, prefer an
++     * exact match, as for a "sampler" argument given overloads for "sampler"
++     * and "sampler2D". */
+     if (!hlsl_is_numeric_type(arg->data_type))
+-        return 0;
++        return hlsl_types_are_equal(arg->data_type, parameter->data_type) ? 0 : COMPONENT_TYPE_MISMATCH;
+ 
+     p.type = parameter->data_type->e.numeric.type;
+     p.class = hlsl_base_type_class(p.type);
+-- 
+2.54.0 (Apple Git-157)
+

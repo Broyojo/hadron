@@ -1,0 +1,270 @@
+From ca02cc225c0ff94b6df6c303c1f7700f6f18970a Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 12 Dec 2026 22:53:20 -0500
+Subject: [PATCH 11/11] hooks: Leave Steam Play off when the compat layout does
+ not probe
+
+The compat hooks read and write the client's tool entries and its
+manager at offsets read out of the client's code. A probe that failed
+was logged and ignored: the hooks installed anyway, on the baseline
+offsets, and np_compat_force_enable wrote a byte at a guessed place in
+the manager on every compat query. On a client that moved those fields
+this reads and writes other fields, which is how Steam 1795048523
+crashed before sign-in.
+
+Install the compat and webui hooks only when the tool layout, the tool
+name and the enabled flag all probe; otherwise log the Steam build and
+the probe that failed and leave Steam to run without them. Refuse to
+register the tool when a live entry is larger than the buffer it is
+registered from.
+
+Log the running client's build (from the newest client manifest in its
+package folder) next to the signature database chosen, with a warning
+when the client is newer than the database.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/core/loader.c  | 18 ++++++++--
+ dylib/feats/compat.c |  7 ++++
+ dylib/hooks/hooks.c  | 36 +++++++++++++++----
+ dylib/util/file.c    | 82 ++++++++++++++++++++++++++++++++++++++++++++
+ dylib/util/file.h    |  5 +++
+ 5 files changed, 139 insertions(+), 9 deletions(-)
+
+diff --git a/dylib/core/loader.c b/dylib/core/loader.c
+index a9f9e6f..3c8d7f6 100644
+--- a/dylib/core/loader.c
++++ b/dylib/core/loader.c
+@@ -173,6 +173,20 @@ static void *install_thread(void *unused) {
+     char sig_path[512];
+     sigdb_path_for(sig_path, sizeof(sig_path));
+ 
++    // The newest database is used whatever the client, and a client newer than it may
++    // have moved what the hooks touch: the signatures and the layout probes decide.
++    const char *build = np_steam_build();
++    const char *sig_name = strrchr(sig_path, '/');
++    sig_name = sig_name ? sig_name + 1 : sig_path;
++    unsigned long long sig_build = strtoull(sig_name, NULL, 10);
++    unsigned long long client_build = strtoull(build, NULL, 10);
++    if (client_build && sig_build && client_build > sig_build)
++        NP_WARN("install_thread: Steam build %s is newer than the signature database "
++                "(%s); hooks install only where this client still matches it",
++                build, sig_name);
++    else
++        NP_LOG("install_thread: Steam build %s, signature database %s", build, sig_name);
++
+     if (np_load_profile(sig_path, &sigdb) != 0) {
+         NP_ERR("install_thread: cannot load signature database from %s", sig_path);
+         return NULL;
+@@ -188,8 +202,8 @@ static void *install_thread(void *unused) {
+     // Safety feature :)
+     if (resolved_count < required) {
+         NP_ERR("install_thread: %d/%d signatures resolved, installing nothing; "
+-               "the signature database is out of date for this Steam build",
+-               resolved_count, required);
++               "the signature database is out of date for Steam build %s",
++               resolved_count, required, build);
+         np_free_resolution(&resolved);
+         np_free_profile(&sigdb);
+         return NULL;
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index 57289ba..779f80c 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -629,6 +629,13 @@ void np_compat_register_crossover(void *compat_mgr) {
+     // keeps it, and appid 0 marks a manager-local tool the resolver routes to the
+     // local run script.
+     static uint8_t tool[COMPAT_TOOL_STRIDE + 64];
++    if (np_compat_tool_stride() > sizeof(tool)) {
++        registered = 1;
++        NP_ERR("np_compat_register_crossover: a tool entry is 0x%zx bytes on this client, "
++               "more than the 0x%zx registered from; %s is not registered",
++               np_compat_tool_stride(), sizeof(tool), TOOL_DIR_NAME);
++        return;
++    }
+     memset(tool, 0, sizeof(tool));
+ 
+     static const char name[]        = TOOL_DIR_NAME;
+diff --git a/dylib/hooks/hooks.c b/dylib/hooks/hooks.c
+index 6dbf382..9c28eae 100644
+--- a/dylib/hooks/hooks.c
++++ b/dylib/hooks/hooks.c
+@@ -5,6 +5,7 @@
+ #include "../feats/webui.h"
+ #include "../feats/compat.h"
+ #include "../util/log.h"
++#include "../util/file.h"
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -129,12 +130,23 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
+         np_lookup_address(resolved, "CCompatManager::FindMapping"),
+         np_lookup_address(resolved, "CCompatManager::GetWildcardMapping"));
+ 
+-    np_compat_probe_tool_layout(
+-        np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
+-        np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate"));
+-    np_compat_probe_head_shift(np_lookup_address(resolved, "CCompatManager::YldRegisterTool"));
+-    np_compat_probe_enabled_off(
+-        np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled"));
++    // The compat hooks read and write the client's tool entries and its manager at
++    // offsets these probes read out of the client's code. A probe that fails leaves
++    // the offsets at the baseline, which on a client that moved them points at other
++    // fields: a name read there crashed Steam 1795048523 before sign-in. So the hooks
++    // that depend on them (compat, and webui, which serves the tool list) install only
++    // when every probe agrees, and otherwise Steam runs as it would without them.
++    const char *failed = NULL;
++    if (!np_compat_probe_tool_layout(
++            np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
++            np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate")))
++        failed = "tool layout (CCompatManager::ResolveCompatToolForApp.local_redirect)";
++    else if (!np_compat_probe_head_shift(
++                 np_lookup_address(resolved, "CCompatManager::YldRegisterTool")))
++        failed = "tool name (CCompatManager::YldRegisterTool)";
++    else if (!np_compat_probe_enabled_off(
++                 np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled")))
++        failed = "enabled flag (CCompatManager::BIsCompatibilityToolEnabled)";
+ 
+     uintptr_t register_fn = np_lookup_address(resolved,
+                                              "CWebUIJobDispatcher::RegisterHandler");
+@@ -146,8 +158,18 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
+     np_hooks_webui_bind(mh, slide, register_fn, dispatch_fn);
+ 
+     int total  = 0;
+-    int landed = install_groups(np_groups, sizeof(np_groups) / sizeof(np_groups[0]),
++    int landed = 0;
++    if (failed) {
++        for (size_t g = 0; g < sizeof(np_groups) / sizeof(np_groups[0]); g++)
++            total += np_groups[g].count();
++        NP_ERR("hooks: Steam build %s: the %s probe failed, so this client's compatibility "
++               "tool layout is unknown. Steam Play integration stays off: the compat and "
++               "webui hooks are not installed and Steam runs without them",
++               np_steam_build(), failed);
++    } else {
++        landed = install_groups(np_groups, sizeof(np_groups) / sizeof(np_groups[0]),
+                                 resolved, &total);
++    }
+ 
+     np_hooks_compat_publish_originals();
+ 
+diff --git a/dylib/util/file.c b/dylib/util/file.c
+index 541964f..f0afd5e 100644
+--- a/dylib/util/file.c
++++ b/dylib/util/file.c
+@@ -1,12 +1,16 @@
+ // File/Path Helpers.
+ #include "file.h"
+ 
++#include <ctype.h>
++#include <dirent.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <pwd.h>
+ #include <sys/stat.h>
++#include <mach-o/dyld.h>
+ 
+ #define NP_READ_CEILING (16u * 1024u * 1024u)
+ 
+@@ -63,3 +67,81 @@ void np_support_path(char *buf, size_t bufsz, const char *home, const char *rel)
+     else
+         snprintf(buf, bufsz, "%s%s", home, base);
+ }
++
++// The client keeps one manifest per branch it has run (steam_client_osx.manifest,
++// steam_client_signed-2_osx.manifest, a beta's own), and rewrites the one it updates
++// to, so the newest of them names the running build.
++const char *np_steam_build(void) {
++    static char build[32];
++    static int done;
++    if (done)
++        return build;
++    done = 1;
++    snprintf(build, sizeof(build), "unknown");
++
++    char exe[1024];
++    uint32_t cap = sizeof(exe);
++    if (_NSGetExecutablePath(exe, &cap) != 0)
++        return build;
++    char *slash = strrchr(exe, '/');
++    if (!slash)
++        return build;
++    *slash = '\0';
++
++    char dir[1100];
++    snprintf(dir, sizeof(dir), "%s/package", exe);
++    DIR *dh = opendir(dir);
++    if (!dh)
++        return build;
++
++    char newest[1400] = "";
++    struct timespec newest_time = {0, 0};
++    struct dirent *e;
++    while ((e = readdir(dh)) != NULL) {
++        size_t len = strlen(e->d_name);
++        if (strncmp(e->d_name, "steam_client_", 13) != 0 || len < 9 ||
++            strcmp(e->d_name + len - 9, ".manifest") != 0)
++            continue;
++        char path[1400];
++        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
++        struct stat st;
++        if (stat(path, &st) != 0)
++            continue;
++        if (!newest[0] || st.st_mtimespec.tv_sec > newest_time.tv_sec ||
++            (st.st_mtimespec.tv_sec == newest_time.tv_sec &&
++             st.st_mtimespec.tv_nsec > newest_time.tv_nsec)) {
++            newest_time = st.st_mtimespec;
++            snprintf(newest, sizeof(newest), "%s", path);
++        }
++    }
++    closedir(dh);
++    if (!newest[0])
++        return build;
++
++    size_t len = 0;
++    char *text = (char *)np_read_whole_file(newest, &len);
++    if (!text)
++        return build;
++    // "version"<tabs>"1794536281", near the top of the file.
++    static const char key[] = "\"version\"";
++    for (size_t i = 0; i + sizeof(key) - 1 < len; i++) {
++        if (memcmp(text + i, key, sizeof(key) - 1) != 0)
++            continue;
++        size_t j = i + sizeof(key) - 1;
++        while (j < len && (text[j] == ' ' || text[j] == '\t'))
++            j++;
++        if (j >= len || text[j] != '"')
++            break;
++        j++;
++        size_t n = 0;
++        while (j + n < len && n < sizeof(build) - 1 && isdigit((unsigned char)text[j + n]))
++            n++;
++        if (n > 0 && j + n < len && text[j + n] == '"') {
++            memcpy(build, text + j, n);
++            build[n] = '\0';
++        }
++        break;
++    }
++    free(text);
++    return build;
++}
+diff --git a/dylib/util/file.h b/dylib/util/file.h
+index 48d2872..f59e785 100644
+--- a/dylib/util/file.h
++++ b/dylib/util/file.h
+@@ -12,4 +12,9 @@ const char *np_home_dir(void);
+ 
+ void np_support_path(char *buf, size_t bufsz, const char *home, const char *rel);
+ 
++// The build of the running Steam client, from the newest client manifest in the
++// package folder next to the executable, or "unknown". For logs: it says which
++// client a failure was seen on.
++const char *np_steam_build(void);
++
+ #endif // NOTPROTON_UTIL_FILE_H
+-- 
+2.54.0 (Apple Git-157)
+

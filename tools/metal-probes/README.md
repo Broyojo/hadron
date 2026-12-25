@@ -6,6 +6,20 @@ checked on M2 Pro and M4 instead of assumed. Build one with
     clang -fobjc-arc -framework Metal -framework Foundation <probe>.m -o /tmp/probe && /tmp/probe
 
 - `counter-sets.m`: counter sets and counter heap types (only timestamps exist, so pipeline statistics are counted in software)
+- `resolve-storage.m`: what a command buffer keeps of `resolveCounterHeap` (a pass of its own, about
+  48 KiB in two pieces per call, kept by the command buffer object for its next use) and whether a
+  command allocator needs `reset` to give memory back (no: it levels off with what is in flight)
+- `counter-heap-limit.m`: how many timestamp counter heaps a process may create (32, of at most 4096
+  entries each)
+- `timestamp-granularity.m`: timestamps in one compute encoder: relaxed ones fill only the first four
+  entries, with one value, and leave the rest 0; precise ones after dispatches are all filled
+- `timestamp-cost.m`: what a timestamp costs the GPU by how it is written (a precise one in a compute
+  encoder about nothing, one on the command buffer 7 to 20 µs, one with its resolve in the same
+  command buffer about 100 µs)
+- `resolve-cost.m`: what `resolveCounterHeap` costs (about 75 µs a call between two command buffers'
+  work, whatever the number of entries; almost nothing in one command buffer after the work), that
+  resolves in a later command buffer read every earlier command buffer's timestamps, and that
+  precise timestamps in overlapping command buffers can decrease while command-buffer ones do not
 - `sparse.m`, `heap.m`, `ptr.m`: placement sparse buffers, heaps and mapping updates
 - `tiles.m`, `tail.m`, `view.m`: sparse texture tile shapes, mip tails, residency through views
 - `tb.m`, `tb2.m`, `tb3.m`: texel-buffer views of sparse buffers
@@ -67,6 +81,16 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   fault does not depend on it
 - `sparse-twin.m`: mip tail layouts of read-only and writable sparse textures of one shape, and a
   read-only texture mapped to the same heap pages as a writable one reporting residency for it
+- `sparse-twin-tail.m`: CPU only, nothing runs on the GPU: the sparse tier, first mip in the tail
+  and tail size of KosmicKrisp's writable sparse texture, its read-only twin, and their one-level
+  2D and 2D-array views, for 11x37 and three larger sizes in eight formats (findings #131). On the
+  M4 an 11x37 image lies whole in a one-page tail in both textures (two pages in the writable one
+  for RGBA32)
+- `sparse-twin-read.m`: the residency read of a writable 11x37 sparse image as KosmicKrisp makes it
+  (value from the writable texture, residency from the twin, one dispatch per level through
+  one-level views), with the view type, the twin's access qualifier and each read chosen by
+  environment variables, to tell which of them faults the GPU (findings #131). Not run yet: it
+  needs the GPU, under `scripts/gpu-tripwire`
 - `sparse-mapping-order.m`: three `updateTextureMappings` calls in a row on one queue, mapping a
   read-only sparse texture, a writable one and the read-only one again, crash inside Metal
   (`EXC_BAD_ACCESS` in `updateTextureMappings`, with validation on and nothing reported); a signal,
@@ -131,4 +155,13 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   operation (`OPS=x:page,...`, `X0`, `WIDTH`, `FMT=R8|RGBA8|RGBA32`, args `w h d`): positions cover
   several pages each and positions from 3 up do nothing for 1024x128x8 RGBA8; mapped one position
   per operation back to back, the tail fills exactly `tailSizeInBytes` and every level is right,
-  while the single whole-tail operation skips a page and writes one past the tail
+  while the single whole-tail operation skips a page and writes one past the tail- `alias-visibility.m`: which barrier visibility option makes a write through one GPU address
+  visible to a read of the same memory through another (args: path `pp|ps|sp|ss|tb|bt|tt`,
+  `none|device|alias`, `encoder|queue`). A placed buffer and a placement-sparse buffer mapping the
+  same heap pages need `ResourceAlias`: with `Device` or none, every word reads stale. One buffer,
+  one sparse buffer, and a texture and a buffer placed at the same heap offset read correctly
+  with `Device` and even with no flush
+- `encoder-cost.m`: GPU cost of encoder boundaries, command buffers and barriers on Metal 4 and the
+  legacy API (modes in its header). On M4: an ordered compute encoder about 16-18 µs however little
+  it holds, a command buffer about 21 µs, an empty render encoder 40-50 µs, an intra-encoder barrier
+  about 1.3 µs; legacy encoders cost 1 µs only when nothing orders them (23-31 µs with a fence)

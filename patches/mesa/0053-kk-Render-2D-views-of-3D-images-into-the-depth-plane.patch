@@ -1,4 +1,4 @@
-From 13713bc2b766ea0b90f8f65f42916142cf5f7079 Mon Sep 17 00:00:00 2001
+From d531048c1312c7fc0fd41e81ce7890d864b80966 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 00:21:09 -0400
 Subject: [PATCH] kk: Render 2D views of 3D images into the depth plane of the
@@ -49,10 +49,10 @@ index 13c06c830b0..a1af91d6849 100644
  mtl_render_pass_attachment_descriptor_set_load_action(
     mtl_render_pass_attachment_descriptor *descriptor,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 07f88134757..9b6120dc3ce 100644
+index f5fbb9d1d10..985b9b0519d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -131,12 +131,18 @@ kk_fill_common_attachment_description(
+@@ -132,12 +132,18 @@ kk_fill_common_attachment_description(
        descriptor, iview->planes[0].mtl_handle_render);
     /* If a view is being used e.g. for format change, it already points to the
      * required slice and level */

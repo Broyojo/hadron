@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 12:43:22 -0500
+Subject: [PATCH] ntdll: Give a copy-on-write page of a shared file view a
+ private copy on its first write.
+
+On macOS, map_file_into_view maps the read-only pages of a view of a file shared, so that they see
+later writes to the file. When NtProtectVirtualMemory makes such a page PAGE_WRITECOPY (or
+PAGE_EXECUTE_WRITECOPY) and the program writes it, Windows gives the page a private copy: the
+view sees the write, the file and other views do not, and the page is reported PAGE_READWRITE.
+Here the page could not become a private copy: with the file opened for writing, the write reached
+the file; with the file opened read-only, the mapping does not allow writing, and the write
+faulted forever. .NET's single-file loader does this to apply the relocations of a 32-bit
+ready-to-run image it maps from its bundle, and such programs hung at start.
+
+Before the first write to such a page, replace the host page with a private copy of itself, in one
+step. Images are mapped copy-on-write already and are left alone, as are host pages that also hold
+pages mapped for writing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/ntdll/unix/virtual.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 25992549a4..66266bb7c3 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1386,6 +1386,41 @@ static BOOL is_file_view_page( const void *addr )
+ }
+ 
+ 
++#ifdef __APPLE__
++/***********************************************************************
++ *           make_file_page_private
++ *
++ * map_file_into_view maps the read-only pages of a view of a file (not an image) shared here, so
++ * that they see later writes to the file. Such a page that NtProtectVirtualMemory made
++ * copy-on-write can't be made writable in place: the write would reach the file, or the mapping
++ * does not allow it and the write faults forever. Before its first write, give the host page a
++ * private copy of itself, as Windows does; from then on it no longer sees the file, also as on
++ * Windows. A host page that also holds pages mapped for writing stays shared. virtual_mutex must
++ * be held.
++ */
++static void make_file_page_private( char *page )
++{
++    struct file_view *view = find_view( page, 0 );
++    mach_vm_address_t copy = 0, target = (mach_vm_address_t)page;
++    vm_prot_t cur_prot, max_prot;
++    kern_return_t ret;
++    char *addr;
++
++    if (!view || !(view->protect & SEC_FILE) || (view->protect & SEC_IMAGE)) return;
++    for (addr = page; addr < page + host_page_size; addr += page_size)
++        if (get_page_vprot( addr ) & VPROT_WRITE) return;
++
++    if (mach_vm_allocate( mach_task_self(), &copy, host_page_size, VM_FLAGS_ANYWHERE )) return;
++    memcpy( (void *)copy, page, host_page_size );
++    /* replace the page in one step, so that other threads can read it all along */
++    ret = mach_vm_remap( mach_task_self(), &target, host_page_size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
++                         mach_task_self(), copy, FALSE, &cur_prot, &max_prot, VM_INHERIT_COPY );
++    if (ret) WARN( "could not copy %p: %d\n", page, ret );
++    mach_vm_deallocate( mach_task_self(), copy, host_page_size );
++}
++#endif
++
++
+ /***********************************************************************
+  *           find_view_range
+  *
+@@ -5080,6 +5115,10 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+             mprotect_range( page, host_page_size, 0, VPROT_EXEC );
+             ret = STATUS_SUCCESS;
+         }
++#ifdef __APPLE__
++        if (ret != STATUS_IN_PAGE_ERROR && (vprot & VPROT_WRITECOPY) && (get_unix_prot( vprot ) & PROT_READ))
++            make_file_page_private( page );
++#endif
+         if (ret != STATUS_IN_PAGE_ERROR && (vprot & VPROT_WRITECOPY) &&
+             make_pages_copied( page, host_page_size ))
+         {
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 12:16:35 -0500
+Subject: [PATCH] winemac.drv: Add a trackpad's scrolling up into whole notches
+ by default again.
+
+Fractions of WHEEL_DELTA are what a Windows precision touchpad sends, but
+games count whole notches: Teardown, which takes the wheel per message,
+did nothing for a slow swipe and jumped for a fast one. Windows sends
+whole notches to a program whose manifest asks for them, and a Mac's
+trackpad is its usual way to scroll, so add the movement up into notches
+by default, as before. UsePreciseScrolling=Y, or
+HADRON_PRECISE_SCROLLING=1, sends the fractions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/macdrv_main.c | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index 7fc62d1b2a..82cb9d1812 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -49,11 +49,13 @@ bool allow_software_rendering = false;
+ bool allow_immovable_windows = true;
+ bool use_confinement_cursor_clipping = true;
+ bool cursor_clipping_locks_windows = true;
+-/* A trackpad sends fractions of WHEEL_DELTA, as a Windows precision touchpad does, so that programs
+-   which scale by the delta scroll smoothly; a clicky wheel still sends one notch per detent. Games
+-   that move a fixed step per wheel message are as sensitive as with a touchpad on Windows;
+-   UsePreciseScrolling=N sends whole notches instead. */
+-bool use_precise_scrolling = true;
++/* A Windows precision touchpad sends fractions of WHEEL_DELTA, unless the program's manifest asks
++   for whole notches. Games count whole notches, most without saying so: a fraction is nothing to a
++   game that takes delta / WHEEL_DELTA from each message, and a whole step to one that moves once
++   per message. A Mac's usual way to scroll is its trackpad, so its movement is added up into whole
++   notches by default, as Windows sends them to a program that asks; UsePreciseScrolling=Y, or
++   HADRON_PRECISE_SCROLLING=1, sends the fractions. A clicky wheel sends one notch per detent. */
++bool use_precise_scrolling = false;
+ bool scroll_momentum = false;
+ bool accelerate_scroll_wheel = false;
+ int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,4 +1,4 @@
-From 54a80b2bfa0f1c153719acbaa4d3e8ab8d2f0da3 Mon Sep 17 00:00:00 2001
+From cd4bce9b56e0f71486aab1fe48cc800b708694a3 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 15:33:09 -0400
 Subject: [PATCH] kk: Allow storage usage on sparse residency images

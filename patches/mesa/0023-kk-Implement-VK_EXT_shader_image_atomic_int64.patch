@@ -1,4 +1,4 @@
-From 1d448caaba34c97863a1eb1e1b0e1c49c020c9fa Mon Sep 17 00:00:00 2001
+From bc72264e3727a6fc90768fb14ddf8e611082a4e7 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 15:18:12 -0400
 Subject: [PATCH] kk: Implement VK_EXT_shader_image_atomic_int64
@@ -19,7 +19,7 @@ Generated-by: LLM
  11 files changed, 183 insertions(+), 15 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index c1b108d26e1..a2e36bc3a33 100644
+index 262e3187cfd..1cd1895158f 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -730,6 +730,9 @@ tex_type_name(nir_alu_type ty)
@@ -434,7 +434,7 @@ index 4f3b4f34b59..3de30bb01c9 100644
     return true;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 6c813d0bee8..3a390d68d95 100644
+index 33e8e3b62fa..0c1d1b0fa15 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -202,6 +202,7 @@ kk_get_device_extensions(const struct kk_instance *instance,

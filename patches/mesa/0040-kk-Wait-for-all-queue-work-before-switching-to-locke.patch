@@ -1,4 +1,4 @@
-From 6d6efa170e3471d76a0dd97d7f44149cda0c5bea Mon Sep 17 00:00:00 2001
+From ce91268a77e0e2a5b35eb380202a56d02be991a3 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 21:33:00 -0400
 Subject: [PATCH] kk: Wait for all queue work before switching to locked
@@ -12,7 +12,7 @@ Generated-by: LLM
  3 files changed, 45 insertions(+), 9 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 43dad7c0895..de3367855f1 100644
+index c7ff2f1cde4..5d71b934794 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -260,11 +260,11 @@ kk_device_lock_atomic64(struct kk_device *dev, uint32_t classes)

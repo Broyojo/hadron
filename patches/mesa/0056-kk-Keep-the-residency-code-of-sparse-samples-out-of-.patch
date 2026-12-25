@@ -1,4 +1,4 @@
-From be4d1dda6b4a610c47804647171c9e237e3de5fe Mon Sep 17 00:00:00 2001
+From 223c788a59c9446094bb5d09cebad718f184bdd3 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 02:27:05 -0400
 Subject: [PATCH] kk: Keep the residency code of sparse samples out of custom

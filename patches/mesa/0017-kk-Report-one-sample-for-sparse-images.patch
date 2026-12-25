@@ -1,4 +1,4 @@
-From fdd0606095cedfe0d169d9745f6b1f0832926775 Mon Sep 17 00:00:00 2001
+From cd66ec77be238fe7399925879c784c6f58500978 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 10:33:07 -0400
 Subject: [PATCH] kk: Report one sample for sparse images

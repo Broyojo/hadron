@@ -31,3 +31,8 @@ MetalFX upscaling is not available on this path.
 
 Each game's prefix holds its own copy of mtld3d. Hadron brings it up to date on every launch, so a
 game always runs the mtld3d of the Hadron version you have.
+
+A Direct3D 9 game in exclusive fullscreen minimises to the Dock when you switch to another app
+(Command-Tab, or clicking another window), and the desktop goes back to its own resolution, as on
+Windows. Click the game in the Dock to go back to it; the game sets its display mode again. A game
+in a window or in borderless fullscreen is not minimised.

@@ -1,4 +1,4 @@
-From c4551042eda8bf0b3d8d17c01ffa8a1cceeec623 Mon Sep 17 00:00:00 2001
+From 33d3ac1bb69ca606b411f26406668a45e81e23bc Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 19:54:38 -0400
 Subject: [PATCH] kk: Dispatch indirect tessellation VS and TCS with exact
@@ -51,10 +51,10 @@ index c4a9cae2cd0..2e6ee31e15d 100644
 +   grids[14] = 1;
  }
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index dbbd5df308a..8306323a69d 100644
+index 4dfa095b8c9..bbceb01dc7c 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1258,8 +1258,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
+@@ -1322,8 +1322,7 @@ kk_upload_tess_params(struct kk_cmd_buffer *cmd, struct poly_tess_params *out,
        args.counts = addr + count_offs;
     } else {
        /* Allocate 3x indirect global+local grids for VS/TCS/tess */
@@ -64,7 +64,7 @@ index dbbd5df308a..8306323a69d 100644
  
        struct kk_ptr ptr = kk_pool_alloc(cmd, draw_stride_B, 4);
        gfx->tess.out_draws_addr = ptr.gpu;
-@@ -2111,6 +2110,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+@@ -2196,6 +2195,7 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
           .vp = gfx->per_draw_data.vertex_params,
           .vertex_outputs = vs->info.outputs_written,
           .tcs_statistic = 0,
@@ -72,9 +72,9 @@ index dbbd5df308a..8306323a69d 100644
        };
  
        if (draw.index.el_size_B) {
-@@ -2122,12 +2122,10 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
- 
-       libkk_tess_setup_indirect_struct(cmd, kk_grid_1d(1), true, args);
+@@ -2210,12 +2210,10 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
+                                        MTL_STAGE_DISPATCH,
+                                        MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
  
 -      uint32_t grid_stride = sizeof(uint32_t) * 3;
 -      grid_vs = kk_grid_indirect(gfx->tess.indirect_ptr.gpu + 0u * grid_stride);

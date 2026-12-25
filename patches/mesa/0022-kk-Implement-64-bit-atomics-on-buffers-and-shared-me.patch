@@ -1,4 +1,4 @@
-From 97683fcabb41f9ee24f74553b25b30d8fd606e0c Mon Sep 17 00:00:00 2001
+From 23b6de564e5fe16fc4b31cfc3522ff00f18be012 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 14:45:15 -0400
 Subject: [PATCH] kk: Implement 64-bit atomics on buffers and shared memory
@@ -21,7 +21,7 @@ Generated-by: LLM
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_atomic64.c
 
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 7011952833f..c1b108d26e1 100644
+index dddb8374390..262e3187cfd 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -751,6 +751,8 @@ instrinsic_needs_dest_type(nir_intrinsic_instr *instr)
@@ -52,10 +52,10 @@ index 7011952833f..c1b108d26e1 100644
        P(ctx, "&shared_data[%u + ", nir_intrinsic_base(instr));
     src_to_msl(ctx, &instr->src[0]);
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index e67e5e7c7d9..b39f4572dfc 100644
+index fefd14a5915..e9e3bf78880 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -848,6 +848,7 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
+@@ -1075,6 +1075,7 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
     root->addr = root_ptr.gpu;
     root->sparse_residency =
        dev->sparse_residency.bo ? dev->sparse_residency.bo->gpu : 0u;
@@ -64,7 +64,7 @@ index e67e5e7c7d9..b39f4572dfc 100644
     memcpy(root_ptr.cpu, root, sizeof(*root));
     desc->root_dirty = false;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index 9cac5bb538d..fc71b9da7cd 100644
+index 338de4dccc4..a6195dd30c0 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -62,6 +62,7 @@ struct kk_root_descriptor_table {
@@ -76,7 +76,7 @@ index 9cac5bb538d..fc71b9da7cd 100644
  };
  
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index da3befb73a0..43dad7c0895 100644
+index 37135e9cc75..c7ff2f1cde4 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -253,6 +253,22 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
@@ -140,7 +140,7 @@ index da3befb73a0..43dad7c0895 100644
  
     if (dev->has_queue) {
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index fbba47d0277..f4d44baa8f7 100644
+index 290b7af1efc..32ccb02579d 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -116,8 +116,16 @@ struct kk_device {
@@ -520,7 +520,7 @@ index 00000000000..1a630c727a4
 +   return progress;
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index e4cc3bd3d5d..6c813d0bee8 100644
+index 6b923ddbb68..33e8e3b62fa 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -311,6 +311,8 @@ kk_get_device_features(
@@ -559,10 +559,10 @@ index ddc9a3cb9c4..f9f990af9ea 100644
  
  #endif
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 534f2b093df..c4cc44b6aa4 100644
+index c88c8f50dbb..dc806bee5f3 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -1092,9 +1092,11 @@ kk_nir_count_fs_invocations(nir_shader *nir)
+@@ -1100,9 +1100,11 @@ kk_nir_count_fs_invocations(nir_shader *nir)
  static void
  kk_compile_msl(struct kk_physical_device *pdev, nir_shader *nir,
                 const struct vk_graphics_pipeline_state *state,
@@ -575,7 +575,7 @@ index 534f2b093df..c4cc44b6aa4 100644
  
     if (nir->info.float_controls_execution_mode &
         FLOAT_CONTROLS_DENORM_PRESERVE_FP32) {
-@@ -1268,20 +1270,23 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1276,20 +1278,23 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
           count->info.stage = MESA_SHADER_COMPUTE;
           memset(&count->info.cs, 0, sizeof(count->info.cs));
           count->xfb_info = NULL;
@@ -602,7 +602,7 @@ index 534f2b093df..c4cc44b6aa4 100644
  
        /* From here on, nir is the rasterization VS of the GS */
        nir = rast;
-@@ -1301,14 +1306,18 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1309,14 +1314,18 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
     if (stage == MESA_SHADER_FRAGMENT) {
        nir_shader *counted = nir_shader_clone(NULL, nir);
        kk_nir_count_fs_invocations(counted);
@@ -623,7 +623,7 @@ index 534f2b093df..c4cc44b6aa4 100644
  
     *shader_out = shader;
  
-@@ -2253,6 +2262,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
+@@ -2261,6 +2270,7 @@ kk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
        goto fail;
  
     shader->info = info;

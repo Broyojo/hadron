@@ -1,4 +1,4 @@
-From b9531b6b358eae40934cad001826c0e8ccf9bbee Mon Sep 17 00:00:00 2001
+From 101a6f2e0897cefcfeab1bf491b0b851d73fae97 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 15:40:05 -0400
 Subject: [PATCH] kk: Key vertex shaders on the assembled primitive type
@@ -9,10 +9,10 @@ Generated-by: LLM
  1 file changed, 11 insertions(+), 7 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index c4cc44b6aa4..c355071ae1c 100644
+index dc806bee5f3..e49a428ec91 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -107,17 +107,24 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
+@@ -115,17 +115,24 @@ has_static_depth_stencil_state(const struct vk_graphics_pipeline_state *state)
  }
  
  struct kk_vs_key {
@@ -40,7 +40,7 @@ index c4cc44b6aa4..c355071ae1c 100644
     key->vi = *state->vi;
  }
  
-@@ -1958,10 +1965,7 @@ kk_create_passthrough_gs(struct kk_device *dev, nir_shader *prev,
+@@ -1966,10 +1973,7 @@ kk_create_passthrough_gs(struct kk_device *dev, nir_shader *prev,
        else
           key->prim = MESA_PRIM_TRIANGLES;
     } else {

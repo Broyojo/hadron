@@ -1,0 +1,86 @@
+From 01c1479bc9516875f6c880b85443a6bba3b914c2 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 02:16:41 -0500
+Subject: [PATCH] winemac.drv: Deliver mouse moves without a window-server
+ query and unmerged.
+
+While the cursor is clipped inside a window, that window is the one under the
+cursor, so handleMouseMove: takes it from the event as it does for a drag,
+instead of asking the window server with windowNumberAtPoint: for every move.
+And turn off AppKit's merging of mouse-moved events (it never merges dragged
+ones): Windows gives raw input every report and merges only queued
+WM_MOUSEMOVE, which wineserver does too.
+
+Diagnosis by DevSeldron (Hadron issue #218).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/cocoa_app.m | 37 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 7e65cb905b..569853b374 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1409,6 +1409,26 @@ - (void) handleWindowDrag:(WineWindow*)window begin:(BOOL)begin
+         macdrv_release_event(event);
+     }
+ 
++    /* Whether the cursor is clipped to a rect inside window's content area, so that the
++       window is the one under the cursor wherever it moves. */
++    - (BOOL) cursorClippedToWindow:(WineWindow*)window
++    {
++        CGRect clip;
++        NSRect content;
++        NSPoint corner1, corner2;
++
++        if (!self.clippingCursor || ![window isKindOfClass:[WineWindow class]] || ![window isVisible])
++            return FALSE;
++        clip = clipCursorHandler.cursorClipRect;
++        if (CGRectIsNull(clip) || CGRectIsInfinite(clip))
++            return FALSE;
++        content = [window contentRectForFrameRect:[window frame]];
++        /* The centres of the clip rect's first and last pixels, flipped to Cocoa's space. */
++        corner1 = [self flippedMouseLocation:NSMakePoint(CGRectGetMinX(clip) + 0.5, CGRectGetMinY(clip) + 0.5)];
++        corner2 = [self flippedMouseLocation:NSMakePoint(CGRectGetMaxX(clip) - 0.5, CGRectGetMaxY(clip) - 0.5)];
++        return NSPointInRect(corner1, content) && NSPointInRect(corner2, content);
++    }
++
+     - (void) handleMouseMove:(NSEvent*)anEvent
+     {
+         WineWindow* targetWindow;
+@@ -1420,6 +1440,14 @@ - (void) handleMouseMove:(NSEvent*)anEvent
+             targetWindow = mouseCaptureWindow;
+         else if (drag)
+             targetWindow = (WineWindow*)[anEvent window];
++        else if ([self cursorClippedToWindow:(WineWindow*)[anEvent window]])
++        {
++            /* The cursor cannot leave the window: it is the one under the cursor.
++               Asking the window server is a synchronous round trip per event, at the
++               mouse's polling rate, which stalls the input in bursts while a game
++               presents frames. */
++            targetWindow = (WineWindow*)[anEvent window];
++        }
+         else
+         {
+             /* Because of the way -[NSWindow setAcceptsMouseMovedEvents:] works, the
+@@ -2332,6 +2360,15 @@ static void DisplayReconfigCallback(CGDirectDisplayID display, CGDisplayChangeSu
+     - (void)applicationDidFinishLaunching:(NSNotification *)notification
+     {
+         CGDisplayRegisterReconfigurationCallback(DisplayReconfigCallback, NULL);
++
++        /* Windows hands raw input every mouse report and merges only the queued
++           WM_MOUSEMOVE, which wineserver does too. AppKit merges mouse-moved events
++           (not dragged ones) before they reach us, so motion arrived in lumps unless
++           a button was held. Deprecated, but still honoured. */
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        [NSEvent setMouseCoalescingEnabled:NO];
++#pragma clang diagnostic pop
+     }
+ 
+     - (void)applicationDidBecomeActive:(NSNotification *)notification
+-- 
+2.54.0 (Apple Git-157)
+

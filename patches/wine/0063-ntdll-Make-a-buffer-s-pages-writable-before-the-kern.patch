@@ -1,0 +1,118 @@
+From 73ccedbceedcac6519fd829c73c9c9ba2f4093a3 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 4 Dec 2026 18:57:49 -0500
+Subject: [PATCH 63/64] ntdll: Make a buffer's pages writable before the kernel
+ writes into it.
+
+The kernel does not fault on a page that the process may write but has
+mapped read-only, as Wine maps write-watched pages: a server reply, a
+getsockopt() or a scatter read into such a buffer failed with EFAULT. For a
+server reply that ended the thread (server_protocol_perror). Write to each
+page of the buffer from user space first, atomically and without changing
+it; the write faults, and the fault makes the page writable. Scatter reads
+use virtual_locked_read() and virtual_locked_pread(), as NtReadFile does.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/ntdll/unix/file.c         |  7 ++++---
+ dlls/ntdll/unix/server.c       |  3 +++
+ dlls/ntdll/unix/socket.c       |  1 +
+ dlls/ntdll/unix/unix_private.h |  1 +
+ dlls/ntdll/unix/virtual.c      | 20 ++++++++++++++++++++
+ 5 files changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 9eb3e74c93..7799049d7a 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -6111,10 +6111,11 @@ NTSTATUS WINAPI NtReadFileScatter( HANDLE file, HANDLE event, PIO_APC_ROUTINE ap
+     while (length)
+     {
+         if (offset && offset->QuadPart != FILE_USE_FILE_POINTER_POSITION)
+-            result = pread( unix_handle, (char *)segments->Buffer + pos,
+-                            min( length - pos, page_size - pos ), offset->QuadPart + total );
++            result = virtual_locked_pread( unix_handle, (char *)segments->Buffer + pos,
++                                           min( length - pos, page_size - pos ), offset->QuadPart + total );
+         else
+-            result = read( unix_handle, (char *)segments->Buffer + pos, min( length - pos, page_size - pos ) );
++            result = virtual_locked_read( unix_handle, (char *)segments->Buffer + pos,
++                                          min( length - pos, page_size - pos ) );
+ 
+         if (result == -1)
+         {
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index 606d024921..96fc9e774e 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -300,9 +300,12 @@ unsigned int server_call_unlocked( void *req_ptr )
+  */
+ unsigned int CDECL wine_server_call( void *req_ptr )
+ {
++    struct __server_request_info * const req = req_ptr;
+     sigset_t old_set;
+     unsigned int ret;
+ 
++    /* the reply is read into the caller's buffer, which may be a page the kernel can't write */
++    virtual_touch_for_write( req->reply_data, req->u.req.request_header.reply_size );
+     pthread_sigmask( SIG_BLOCK, &server_block_set, &old_set );
+     ret = server_call_unlocked( req_ptr );
+     pthread_sigmask( SIG_SETMASK, &old_set, NULL );
+diff --git a/dlls/ntdll/unix/socket.c b/dlls/ntdll/unix/socket.c
+index 37810f93ae..0fda4ddb4d 100644
+--- a/dlls/ntdll/unix/socket.c
++++ b/dlls/ntdll/unix/socket.c
+@@ -1598,6 +1598,7 @@ static NTSTATUS do_getsockopt( HANDLE handle, IO_STATUS_BLOCK *io, int level,
+     if ((status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, NULL )))
+         return status;
+ 
++    virtual_touch_for_write( out_buffer, out_size );
+     ret = getsockopt( fd, level, option, out_buffer, &len );
+     if (needs_close) close( fd );
+     if (ret) return sock_errno_to_status( errno );
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index b943b268d3..1b5b629026 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -326,6 +326,7 @@ extern NTSTATUS virtual_clear_tls_index( ULONG index );
+ extern NTSTATUS virtual_alloc_thread_stack( INITIAL_TEB *stack, ULONG_PTR limit_low, ULONG_PTR limit_high,
+                                             SIZE_T reserve_size, SIZE_T commit_size, BOOL guard_page );
+ extern void virtual_map_user_shared_data(void);
++extern void virtual_touch_for_write( void *addr, size_t size );
+ extern void virtual_init_user_shared_data(void);
+ extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
+ extern unsigned int virtual_locked_server_call( void *req_ptr );
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 49758175c9..9e541fca84 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5186,6 +5186,26 @@ unsigned int virtual_locked_server_call( void *req_ptr )
+ }
+ 
+ 
++/***********************************************************************
++ *           virtual_touch_for_write
++ *
++ * Write to each page of a buffer the kernel is about to write into, without changing it. The
++ * kernel does not fault on a page that the process may write but has mapped read-only (a
++ * write-watched page, a copy-on-write page before its first write): read() and the like fail
++ * with EFAULT. A write from user space faults, and the fault makes the page writable. The
++ * write is atomic so that it can't undo another thread's.
++ */
++void virtual_touch_for_write( void *addr, size_t size )
++{
++    char *ptr = addr, *end = ptr + size;
++
++    if (!size) return;
++    __atomic_fetch_or( ptr, 0, __ATOMIC_RELAXED );
++    for (ptr = ROUND_ADDR( ptr, page_mask ) + page_size; ptr < end; ptr += page_size)
++        __atomic_fetch_or( ptr, 0, __ATOMIC_RELAXED );
++}
++
++
+ /***********************************************************************
+  *           virtual_locked_read
+  */
+-- 
+2.54.0 (Apple Git-157)
+

@@ -26,8 +26,9 @@ list, with its date.
 ## Good to know
 
 - **The first launch is slow**, and so is the first launch after an update that changes the
-  driver, while the game's pipelines compile. vkd3d-proton keeps them in the game's prefix
-  (`pfx/shadercache`) for later launches.
+  driver, while the game's pipelines compile. vkd3d-proton and the graphics driver keep them in the
+  game's prefix (`pfx/shadercache`) for later launches: Subnautica 2's own shader step took 29
+  minutes on the first launch and 7 on later ones.
 - **One frame ahead.** A game that waits for each frame to be shown before it starts the next gets
   to run one frame ahead, which keeps the GPU from idling at its lowest clock. Teardown went from
   16 to about 60 fps with it. `VKD3D_SWAPCHAIN_MIN_LATENCY_FRAMES=1` gives a game exactly the

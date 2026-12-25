@@ -1,4 +1,4 @@
-From 1b3a08d46d045c5e4c0f0caf13b8199cf4a10563 Mon Sep 17 00:00:00 2001
+From 9dce87bf3afb97775c033fdbba426f9a35e96397 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 11:10:05 -0400
 Subject: [PATCH] kk: Report the 6 bits of mipmap precision Apple GPUs have
@@ -9,7 +9,7 @@ Generated-by: LLM
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 30e31a24b38..2bde82d34a6 100644
+index 6684d440339..2018f4e451e 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -646,7 +646,7 @@ kk_get_device_properties(

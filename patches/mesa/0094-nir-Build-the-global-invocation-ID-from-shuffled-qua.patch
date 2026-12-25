@@ -1,0 +1,46 @@
+From 3984f0cb4c0c50ca28e4816d948d94e16efc2e37 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Tue, 8 Dec 2026 12:46:33 -0500
+Subject: [PATCH] nir: Build the global invocation ID from shuffled quad local
+ IDs
+
+With shuffle_local_ids_for_quad_derivatives, the local invocation ID is
+remapped so that each run of four lanes forms a 2x2 quad, but a backend
+with has_cs_global_id kept reading the global invocation ID from the
+hardware, where it still follows the unshuffled layout. A compute
+shader with quad derivatives that addresses its data by global ID then
+saw its quad operations and derivatives pair the wrong invocations.
+vkd3d-proton's SM 6.6 quad op and compute derivative tests, which use
+SV_DispatchThreadID, failed on KosmicKrisp this way.
+
+Compute the global ID from the workgroup ID and the shuffled local ID
+whenever the shuffle applies. KosmicKrisp and panvk use the shuffle
+with a hardware global ID.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/compiler/nir/nir_lower_system_values.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/compiler/nir/nir_lower_system_values.c b/src/compiler/nir/nir_lower_system_values.c
+index 6dbc0acc732..85648b91132 100644
+--- a/src/compiler/nir/nir_lower_system_values.c
++++ b/src/compiler/nir/nir_lower_system_values.c
+@@ -699,7 +699,12 @@ lower_compute_system_value_instr(nir_builder *b,
+       }
+ 
+    case nir_intrinsic_load_global_invocation_id: {
+-      if (!b->shader->options->has_cs_global_id) {
++      /* Quad derivatives shuffle the local IDs, so a global ID taken from the
++       * hardware would no longer match them: build it from the local ID.
++       */
++      if (!b->shader->options->has_cs_global_id ||
++          (options && options->shuffle_local_ids_for_quad_derivatives &&
++           b->shader->info.derivative_group == DERIVATIVE_GROUP_QUADS)) {
+          nir_def *group_size = nir_load_workgroup_size(b);
+          nir_def *group_id = nir_load_workgroup_id(b);
+          nir_def *base_group_id = nir_load_base_workgroup_id(b, bit_size);
+-- 
+2.54.0 (Apple Git-157)
+

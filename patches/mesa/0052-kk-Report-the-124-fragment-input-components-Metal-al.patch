@@ -1,4 +1,4 @@
-From 5d5478e9418445534a78bbcf1cff8d717caa686a Mon Sep 17 00:00:00 2001
+From e00e6f7d211bd63d86a8f85173d46b1612e4961f Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 00:14:21 -0400
 Subject: [PATCH] kk: Report the 124 fragment input components Metal allows
@@ -9,7 +9,7 @@ Generated-by: LLM
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 02806102a32..54f573cf72b 100644
+index e817348cd16..b5ac74a50a0 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -634,7 +634,7 @@ kk_get_device_properties(

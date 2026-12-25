@@ -1,4 +1,4 @@
-From 3fb42ddf8eabf5062fb7adcf3876bb00ec0bc84d Mon Sep 17 00:00:00 2001
+From 875d80e8821c5436991dc4e9bd63c42b0124a424 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 22:01:36 -0400
 Subject: [PATCH] kk: Emulate sampler min/max reduction before Apple family 10
@@ -25,10 +25,10 @@ Generated-by: LLM
  create mode 100644 src/kosmickrisp/vulkan/kk_nir_lower_sampler_minmax.c
 
 diff --git a/src/compiler/nir/nir.c b/src/compiler/nir/nir.c
-index 14c5b03c536..7eac0594195 100644
+index 31eff078345..e37423d6cba 100644
 --- a/src/compiler/nir/nir.c
 +++ b/src/compiler/nir/nir.c
-@@ -3547,6 +3547,7 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
+@@ -3616,6 +3616,7 @@ nir_tex_instr_result_size(const nir_tex_instr *instr)
     case nir_texop_fragment_mask_fetch_amd:
     case nir_texop_image_min_lod_agx:
     case nir_texop_has_custom_border_color_agx:
@@ -36,7 +36,7 @@ index 14c5b03c536..7eac0594195 100644
     case nir_texop_sparse_residency_intel:
     case nir_texop_sparse_residency_txf_intel:
        return 1;
-@@ -3603,6 +3604,7 @@ nir_tex_instr_is_query(const nir_tex_instr *instr)
+@@ -3672,6 +3673,7 @@ nir_tex_instr_is_query(const nir_tex_instr *instr)
     case nir_texop_image_min_lod_agx:
     case nir_texop_custom_border_color_agx:
     case nir_texop_has_custom_border_color_agx:
@@ -45,10 +45,10 @@ index 14c5b03c536..7eac0594195 100644
     case nir_texop_tex_type_nv:
     case nir_texop_sample_pos_nv:
 diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
-index 1106533627e..982c1486fa6 100644
+index f0394a8a539..1605ad88066 100644
 --- a/src/compiler/nir/nir.h
 +++ b/src/compiler/nir/nir.h
-@@ -2702,6 +2702,8 @@ typedef enum nir_texop {
+@@ -2704,6 +2704,8 @@ typedef enum nir_texop {
     nir_texop_has_custom_border_color_agx,
     /** Returns the sampler's custom border colour (if has_custom_border_agx) */
     nir_texop_custom_border_color_agx,
@@ -72,10 +72,10 @@ index 75b6715ffd8..5be1ec6c875 100644
        fprintf(fp, "hdr_dim_nv ");
        break;
 diff --git a/src/compiler/nir/nir_validate.c b/src/compiler/nir/nir_validate.c
-index b6cbf447c7a..ae3954b96c2 100644
+index c9dd2286aee..c7d4a0c299a 100644
 --- a/src/compiler/nir/nir_validate.c
 +++ b/src/compiler/nir/nir_validate.c
-@@ -1108,6 +1108,7 @@ validate_tex_src_texture_deref(nir_tex_instr *instr, validate_state *state,
+@@ -1117,6 +1117,7 @@ validate_tex_src_texture_deref(nir_tex_instr *instr, validate_state *state,
     case nir_texop_descriptor_amd:
     case nir_texop_sampler_descriptor_amd:
     case nir_texop_custom_border_color_agx:
@@ -479,7 +479,7 @@ index 00000000000..723bf7a934e
 +                              nir_metadata_none, NULL);
 +}
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index def66e2b424..081ab7b4d7e 100644
+index 045c4da29c2..fef37a51a94 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -88,7 +88,7 @@ kk_get_device_extensions(const struct kk_instance *instance,
@@ -571,10 +571,10 @@ index 15f3de9e582..e6a436b1ea3 100644
     struct {
        struct kk_rc_sampler *hw;
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index d9ad1bda016..62b06ba6416 100644
+index 88d172376c7..854725576b5 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -172,6 +172,7 @@ enum kk_feature_key {
+@@ -180,6 +180,7 @@ enum kk_feature_key {
     KK_FEAT_CUSTOM_BORDER = BITFIELD_BIT(0),
     KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
     KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED = BITFIELD_BIT(2),
@@ -582,7 +582,7 @@ index d9ad1bda016..62b06ba6416 100644
  };
  
  static enum kk_feature_key
-@@ -179,6 +180,8 @@ kk_make_feature_key(const struct vk_features *feats,
+@@ -187,6 +188,8 @@ kk_make_feature_key(const struct vk_features *feats,
                      const struct kk_physical_device *pdev)
  {
     enum kk_feature_key key = 0;
@@ -591,7 +591,7 @@ index d9ad1bda016..62b06ba6416 100644
     if (feats->customBorderColors)
        key |= KK_FEAT_CUSTOM_BORDER;
     if (feats->nullDescriptor)
-@@ -803,6 +806,9 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -811,6 +814,9 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
     if (features & KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED)
        NIR_PASS(_, nir, kk_nir_lower_image_view_min_lod);
  

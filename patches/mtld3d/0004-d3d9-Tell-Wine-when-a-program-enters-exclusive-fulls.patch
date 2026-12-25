@@ -1,0 +1,78 @@
+From e9fa8c022ca81844f32f3586fe3a7413740f6647 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 11:06:41 -0500
+Subject: [PATCH] d3d9: Tell Wine when a program enters exclusive fullscreen
+
+On Windows, a program that enters Direct3D exclusive fullscreen becomes
+per-monitor DPI aware at once if it never set an awareness, so the
+mode's pixels are its own, and Windows records the HIGHDPIAWARE
+compatibility layer for it, so every later launch is too. Hadron's Wine
+does both in user32.__wine_enter_exclusive_fullscreen; call it at the
+start of fullscreen::enter, before the mode or the window changes, when
+the export is there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ windows/d3d9/src/fullscreen.rs | 38 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/windows/d3d9/src/fullscreen.rs b/windows/d3d9/src/fullscreen.rs
+index f4c7ba8..1012f61 100644
+--- a/windows/d3d9/src/fullscreen.rs
++++ b/windows/d3d9/src/fullscreen.rs
+@@ -980,6 +980,43 @@ pub fn activate_focus_window(focus: *mut c_void) {
+     }
+ }
+ 
++// ── Windows' DPI behaviour on entering exclusive fullscreen ──
++
++unsafe extern "system" {
++    fn GetModuleHandleA(module_name: *const u8) -> *mut c_void;
++    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
++}
++
++/// Tell Wine the program enters Direct3D exclusive fullscreen, before the
++/// mode or the window changes. On Windows that makes a program that never
++/// set a DPI awareness per-monitor aware at once, so the mode's pixels are
++/// its own, and records the `HIGHDPIAWARE` compatibility layer so every later
++/// launch is too (Hadron findings #86). Wine does it in
++/// `user32.__wine_enter_exclusive_fullscreen`; a Wine without that export
++/// is left as it is.
++fn wine_enter_exclusive_fullscreen() {
++    static ENTRY: LazyLock<Option<unsafe extern "C" fn() -> i32>> = LazyLock::new(|| {
++        // SAFETY: both names are NUL-terminated; a null module or address is
++        // handled, and the export, when present, takes no arguments.
++        unsafe {
++            let user32 = GetModuleHandleA(c"user32.dll".as_ptr().cast());
++            if user32.is_null() {
++                return None;
++            }
++            let entry =
++                GetProcAddress(user32, c"__wine_enter_exclusive_fullscreen".as_ptr().cast());
++            (!entry.is_null())
++                .then(|| core::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(entry))
++        }
++    });
++    if let Some(entry) = *ENTRY {
++        // SAFETY: the export takes no arguments and returns a BOOL.
++        unsafe { entry() };
++    } else {
++        debug!(target: LOG_TARGET, "no __wine_enter_exclusive_fullscreen in user32");
++    }
++}
++
+ /// Take `hwnd` fullscreen: set `mode`, then no decoration, covering the monitor.
+ ///
+ /// The window's pre-fullscreen style and rect are captured first so [`leave`]
+@@ -993,6 +1030,7 @@ pub fn enter(hwnd: *mut c_void, manage_window: bool, mode: Option<ModeRequest>)
+     // synchronously from inside it, and a game handler that answers by
+     // resizing its window bounces a `WM_SIZE` the subclass would otherwise
+     // auto-resize on; the window is placed right after anyway.
++    wine_enter_exclusive_fullscreen();
+     let _driving = DrivingGuard::new(hwnd);
+     let mut saved = SavedWindow {
+         hwnd,
+-- 
+2.54.0 (Apple Git-157)
+

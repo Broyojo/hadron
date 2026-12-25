@@ -1,4 +1,4 @@
-From c51684ac2088e74f7fd6a5e7fdf5a53837db4668 Mon Sep 17 00:00:00 2001
+From 28670890870a3c10f898e47bdfea3bcf00cb571d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 19:20:36 -0400
 Subject: [PATCH] zink: Lower all subgroup operations to one invocation in
@@ -10,7 +10,7 @@ Generated-by: LLM
  1 file changed, 68 insertions(+), 1 deletion(-)
 
 diff --git a/src/gallium/drivers/zink/zink_compiler.c b/src/gallium/drivers/zink/zink_compiler.c
-index fa9683e82a9..7787a7ed93a 100644
+index 644872d9f22..35fd12bb3fe 100644
 --- a/src/gallium/drivers/zink/zink_compiler.c
 +++ b/src/gallium/drivers/zink/zink_compiler.c
 @@ -116,6 +116,69 @@ fields[member_idx].offset = offsetof(struct zink_gfx_push_constant, field);
@@ -83,7 +83,7 @@ index fa9683e82a9..7787a7ed93a 100644
  static bool
  lower_basevertex_instr(nir_builder *b, nir_intrinsic_instr *instr, void *data)
  {
-@@ -5869,7 +5932,9 @@ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
+@@ -5874,7 +5937,9 @@ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
        subgroup_options.ballot_bit_size = 32;
        subgroup_options.ballot_components = 4;
        subgroup_options.lower_subgroup_masks = true;
@@ -94,7 +94,7 @@ index fa9683e82a9..7787a7ed93a 100644
           subgroup_options.subgroup_size = 1;
           subgroup_options.lower_vote_trivial = true;
        }
-@@ -5880,6 +5945,8 @@ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
+@@ -5885,6 +5950,8 @@ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
        subgroup_options.lower_shuffle = !(screen->base.caps.shader_subgroup_supported_features & PIPE_SHADER_SUBGROUP_FEATURE_SHUFFLE);
  
        NIR_PASS(_, nir, nir_lower_subgroups, &subgroup_options);

@@ -1,4 +1,4 @@
-From f0eb03accaf1c0daf3ab3c9b8be72e2fb030008e Mon Sep 17 00:00:00 2001
+From c8a8c31074066cfe09a746fd700189207f665c15 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sun, 4 Oct 2026 03:33:07 -0400
 Subject: [PATCH] nir,kk: Add the sampler LOD bias as a 32-bit float
@@ -16,10 +16,10 @@ Generated-by: LLM
  8 files changed, 22 insertions(+), 14 deletions(-)
 
 diff --git a/src/compiler/nir/nir.h b/src/compiler/nir/nir.h
-index e6baf4168fb..6041c6c50c2 100644
+index 864268897b8..07aca43ae4b 100644
 --- a/src/compiler/nir/nir.h
 +++ b/src/compiler/nir/nir.h
-@@ -6670,6 +6670,12 @@ typedef struct nir_lower_tex_options {
+@@ -6691,6 +6691,12 @@ typedef struct nir_lower_tex_options {
      */
     bool lower_sampler_lod_bias;
  
@@ -33,10 +33,10 @@ index e6baf4168fb..6041c6c50c2 100644
      * without implicit derivatives (like the vertex shader) to have an explicit
      * LOD with a value of 0.
 diff --git a/src/compiler/nir/nir_lower_tex.c b/src/compiler/nir/nir_lower_tex.c
-index 1009a4fcb0a..33129be35fb 100644
+index 3138e85fa2e..bc7346cb601 100644
 --- a/src/compiler/nir/nir_lower_tex.c
 +++ b/src/compiler/nir/nir_lower_tex.c
-@@ -1458,11 +1458,12 @@ nir_lower_lod_zero_width(nir_builder *b, nir_tex_instr *tex)
+@@ -1471,11 +1471,12 @@ nir_lower_lod_zero_width(nir_builder *b, nir_tex_instr *tex)
  }
  
  static void
@@ -52,7 +52,7 @@ index 1009a4fcb0a..33129be35fb 100644
  
     if (tex->op == nir_texop_txd) {
        /* For txd, the computed level-of-detail is log2(rho) where rho should
-@@ -1486,7 +1487,7 @@ lower_sampler_lod_bias(nir_builder *b, nir_tex_instr *tex)
+@@ -1499,7 +1500,7 @@ lower_sampler_lod_bias(nir_builder *b, nir_tex_instr *tex)
  
        nir_def *orig = nir_steal_tex_src(tex, src);
        if (orig) {
@@ -61,7 +61,7 @@ index 1009a4fcb0a..33129be35fb 100644
        }
  
        nir_tex_instr_add_src(tex, src, bias);
-@@ -1814,7 +1815,7 @@ nir_lower_tex_block(nir_block *block, nir_builder *b,
+@@ -1827,7 +1828,7 @@ nir_lower_tex_block(nir_block *block, nir_builder *b,
        /* Although tg4 takes a sampler, it ignores the LOD bias. */
        if (options->lower_sampler_lod_bias &&
            nir_tex_instr_need_sampler(tex) && tex->op != nir_texop_tg4) {

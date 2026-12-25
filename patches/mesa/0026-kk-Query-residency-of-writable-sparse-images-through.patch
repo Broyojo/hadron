@@ -1,4 +1,4 @@
-From 4e729b317a47ef2250aee9a493fd87696a75921f Mon Sep 17 00:00:00 2001
+From 3d21d98205e58ef04393dffaeee86376ee9349f7 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 12:00:25 -0400
 Subject: [PATCH] kk: Query residency of writable sparse images through a

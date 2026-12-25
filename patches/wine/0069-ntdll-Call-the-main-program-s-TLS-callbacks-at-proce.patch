@@ -1,0 +1,59 @@
+From 7b8a499287442fe8f151265d84072430c60a675b Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 5 Dec 2026 00:51:26 -0500
+Subject: [PATCH] ntdll: Call the main program's TLS callbacks at process exit.
+
+Windows calls the program's TLS callbacks with DLL_PROCESS_DETACH when
+the process exits, after every DLL's DllMain has been told. Wine called
+them at attach only, so a program that frees or flushes something from
+its own TLS callback never did so.
+
+Measured on Windows 11 with a program that loads or imports a DLL and
+calls ExitProcess: in all 70 runs the DLL's detach came first and the
+program's TLS callback second.
+---
+ dlls/ntdll/loader.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 0ad6576c5a..7f8486977d 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -90,6 +90,7 @@ static const WCHAR system_path[] = L"C:\\windows\\system32;C:\\windows\\system;C
+ static BOOL is_prefix_bootstrap;  /* are we bootstrapping the prefix? */
+ static BOOL imports_fixup_done = FALSE;  /* set once the imports have been fixed up, before attaching them */
+ static BOOL process_detaching = FALSE;  /* set on process detach to avoid deadlocks with thread detach */
++static BOOL exe_tls_attached;  /* the main module's TLS callbacks were told DLL_PROCESS_ATTACH */
+ static int free_lib_count;   /* recursion depth of LdrUnloadDll calls */
+ static LONG path_safe_mode;  /* path mode set by RtlSetSearchPathMode */
+ static LONG dll_safe_mode = 1;  /* dll search mode */
+@@ -4026,6 +4027,13 @@ void WINAPI LdrShutdownProcess(void)
+         RtlProcessFlsData( NtCurrentTeb()->FlsSlots, 1 );
+ 
+     process_detach();
++
++    /* The program's own TLS callbacks are told last, after every DLL, as on Windows. */
++    if (exe_tls_attached)
++    {
++        exe_tls_attached = FALSE;
++        call_tls_callbacks( NtCurrentTeb()->Peb->ImageBaseAddress, DLL_PROCESS_DETACH );
++    }
+ }
+ 
+ 
+@@ -4673,7 +4681,11 @@ void loader_init( CONTEXT *context, void **entry )
+             NtTerminateProcess( GetCurrentProcess(), status );
+         }
+         release_address_space();
+-        if (wm->ldr.TlsIndex == -1) call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
++        if (wm->ldr.TlsIndex == -1)
++        {
++            call_tls_callbacks( wm->ldr.DllBase, DLL_PROCESS_ATTACH );
++            exe_tls_attached = TRUE;
++        }
+         if (wm->ldr.ActivationContext) RtlDeactivateActivationContext( 0, cookie );
+ 
+         NtQueryInformationProcess( GetCurrentProcess(), ProcessDebugPort, &port, sizeof(port), NULL );
+-- 
+2.54.0 (Apple Git-157)
+

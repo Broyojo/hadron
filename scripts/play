@@ -10,6 +10,10 @@
 # FEX keeps translated code in a disk cache in the prefix (FEX_DISKCACHE=1), up to
 # FEX_DISKCACHEMAXFILESIZE bytes per cache file: 4 GiB here, as FEX's own 1 GiB filled up for
 # large games and FEX never removes entries (#149).
+# FEX computes x87 floating point in double precision (FEX_X87REDUCEDPRECISION=1): 32-bit Windows
+# programs start with the x87 precision control at 53 bits, as Wine and Windows set it, and FEX's
+# 80-bit emulation was up to 125 times slower (docs/findings.md #119). FEX_X87REDUCEDPRECISION=0
+# gives 80 bits, for a program that sets the precision control to 64 bits itself.
 # FEX_BLOCKJITNAMING=1 (with FEX_DISKCACHE=0) makes FEX list its translated blocks in
 # /tmp/perf-<pid>.map, to map samples in JIT code back to x86 addresses.
 # The watchdog warns once at half of RAM footprint, 2–4 GB swap growth or elevated pressure.
@@ -17,13 +21,20 @@
 # Checkouts stop above half of RAM footprint, 2 GB swap growth or below 5 GB free disk.
 # HADRON_MEM_LIMIT_GB, HADRON_SWAP_LIMIT_MB and HADRON_DISK_MIN_GB override these defaults
 # as hard limits in either mode. Footprint includes compressed and graphics memory.
-# Scrolling sends whole wheel notches, which every game handles; HADRON_PRECISE_SCROLLING=1 sends
-# fractions for smooth scrolling, for applications that scale by the wheel delta.
+# A trackpad scrolls in fractions of a wheel notch, as a Windows touchpad does; a wheel sends one
+# notch per click. HADRON_PRECISE_SCROLLING=0 sends whole notches, for a game that moves a fixed
+# step per wheel message and is too sensitive with a trackpad.
 # 32-bit games get the full 4GB address space, as under Proton; HADRON_LARGE_ADDRESS_AWARE=0
 # limits those not marked large address aware to 2GB, as on Windows.
 # D3D12 runs through vkd3d-proton on KosmicKrisp (docs/findings.md #22); HADRON_D3D12=wine uses
 # Wine's own d3d12 instead, for comparisons.
 # OpenGL runs on Zink, Mesa's OpenGL on Vulkan, on KosmicKrisp.
+# msync keeps events, semaphores and mutexes in memory shared with wineserver, so waits and
+# signals do not go through it (WINEMSYNC=1, docs/findings.md #144). It is on unless HADRON_MSYNC
+# is set to something other than 1. wineserver reads it when it starts: it applies to a prefix
+# whose Wine processes all start with the same setting.
+# HADRON_GPU_TRIPWIRE=1, for test runs: the game does not start while scripts/gpu-tripwire has
+# tripped or after a GPU restart in the last 10 minutes, and the first GPU restart stops it.
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 [ $# -ge 2 ] || { echo "usage: $0 <appid> <game.exe> [args...]" >&2; exit 1; }
 appid="$1"; exe="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2
@@ -34,6 +45,9 @@ appid="$1"; exe="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2
 # Reject invalid watchdog settings before any prefix changes or Wine startup.
 if [ "${HADRON_WATCHDOG:-1}" != 0 ]; then
     "$ROOT/scripts/watchdog" --check || exit 1
+fi
+if [ "${HADRON_GPU_TRIPWIRE:-0}" = 1 ]; then
+    "$ROOT/scripts/gpu-tripwire" check || exit 1
 fi
 
 MAC_STEAM="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
@@ -50,6 +64,53 @@ fi
 
 . "$ROOT/scripts/paths.sh"
 PREFIX="${WINEPREFIX:-$HADRON_PREFIX}"
+# A prefix that does not exist yet is made now, before Hadron's DLLs go into it below. Left to the
+# program's own start, Wine made it only after those steps had found no system directories, and
+# the first run got Wine's own d3d9, on wined3d, and Wine's d3d12 (docs/findings.md #127).
+# scripts/steam-run makes a game's prefix itself before it gets here. One launch at a time makes
+# it: a second waits on the lock, then finds it made. A wineboot that fails part way can leave
+# system.reg behind, so the prefix counts as made only once .hadron-play-creating is gone. A
+# folder that was empty when this began is Hadron's alone and is removed again on a failure, as
+# scripts/steam-run does; one that held files is left as it is, and the next launch tries again.
+creating="$PREFIX/.hadron-play-creating"
+if [ ! -f "$PREFIX/system.reg" ] || [ -f "$creating" ]; then
+    mkdir -p "$PREFIX" || exit 1
+    exec 9>"$PREFIX/.hadron-play-lock"
+    lockf -s -t 600 9; locked=$?
+    if [ "$locked" -eq 75 ]; then
+        echo "another launch has been making $PREFIX for ten minutes" >&2; exit 1
+    elif [ "$locked" -ne 0 ]; then
+        echo "cannot lock $PREFIX/.hadron-play-lock (lockf exit status $locked)" >&2; exit 1
+    fi
+    if [ ! -f "$PREFIX/system.reg" ] || [ -f "$creating" ]; then
+        echo "creating prefix $PREFIX" >&2
+        if [ ! -f "$creating" ]; then
+            if [ -z "$(ls -A "$PREFIX" | grep -Fvx .hadron-play-lock)" ]; then
+                echo empty > "$creating"
+            else
+                echo kept > "$creating"
+            fi || exit 1
+        fi
+        # mshtml off, as below: otherwise wineboot waits on the Gecko install dialog.
+        if env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+                TMPDIR="${TMPDIR:-/tmp}" WINEPREFIX="$PREFIX" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml=" \
+                DYLD_FALLBACK_LIBRARY_PATH="$HADRON_LIBPATH" \
+                sh -c '"$1/dist/bin/wine" wineboot --init && "$1/dist/bin/wineserver" -w' sh "$ROOT" >&2 9>&- &&
+           [ -f "$PREFIX/system.reg" ]; then
+            rm -f "$creating"
+        else
+            WINEPREFIX="$PREFIX" "$ROOT/dist/bin/wineserver" -k 2>/dev/null 9>&-
+            if [ "$(cat "$creating" 2>/dev/null)" = empty ]; then
+                rm -rf "$PREFIX"
+                echo "creating the prefix $PREFIX failed; it is removed again" >&2
+            else
+                echo "creating the prefix $PREFIX failed; it held files before, so it is left as it is, and the next launch tries again" >&2
+            fi
+            exit 1
+        fi
+    fi
+    exec 9>&-
+fi
 # The program's Windows path: a program installed in the prefix is on C:, as its installer saw it.
 drive_c="$(/bin/realpath "$PREFIX" 2>/dev/null)/drive_c/"
 case "$exe" in
@@ -150,6 +211,14 @@ if [ "${HADRON_WATCHDOG:-1}" != 0 ]; then
     # Steam keeps its outer session alive through launcher exits; a manual run uses this PID.
     nohup "$ROOT/scripts/watchdog" "$memlog" "${HADRON_SESSION_PID:-$$}" >/dev/null 2>&1 &
 fi
+# The GPU tripwire watches the same session. It stops the game's prefix, as Steam's Stop does: the
+# game has no process group of its own (from Steam it shares Steam's).
+if [ "${HADRON_GPU_TRIPWIRE:-0}" = 1 ]; then
+    gpulog="$HADRON_LOGS/$appid-$(date +%Y%m%d-%H%M%S).gpu.log"
+    echo "gpu-tripwire: log in $gpulog" >&2
+    nohup "$ROOT/scripts/gpu-tripwire" guard "${HADRON_SESSION_PID:-$$}" "$gpulog" \
+        --wineprefix "$PREFIX" --wineserver "$ROOT/dist/bin/wineserver" >/dev/null 2>&1 &
+fi
 if [ -n "$HADRON_LOG" ]; then
     log="$HADRON_LOGS/$appid-$(date +%Y%m%d-%H%M%S).log"
     # Made at once and only if new (noclobber), so two launches of a game in one second each get
@@ -220,13 +289,22 @@ fi
 # A game starts through hadron-steam.exe, Steam's stand-in; a program that is not on Steam
 # starts by itself, so that nothing tells it Steam is running.
 if [ -n "${HADRON_PROGRAM:-}" ]; then
-    set -- "$wine" "$winexe" "$@"
+    case "$(printf '%s' "$exe" | tr '[:upper:]' '[:lower:]')" in
+        *.exe|*.com) set -- "$wine" "$winexe" "$@" ;;
+        # Anything else (an installer's .msi, a .bat or .cmd, a shortcut's .lnk) opens as a
+        # double-click in Explorer opens it, through the prefix's file associations; start waits
+        # for what it started and returns its exit code.
+        *) set -- "$wine" start /wait /unix "$exe" "$@" ;;
+    esac
 else
     set -- "$wine" "$ROOT/dist/lib/wine/aarch64-windows/hadron-steam.exe" "$winexe" "$@"
 fi
-for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
+# VK_ settings are the Vulkan loader's (layers, its log), FOSSILIZE ones those of Fossilize's capture
+# layer; which driver the loader uses is play's to say.
+for var in $(env | grep -oE '^(WINE[A-Z0-9_]*|FOSSILIZE[A-Z0-9_]*|(DXMT|MTLD3D|MTL|DXVK|VKD3D|FEX|MESA|VK)_[A-Za-z0-9_]*)=' | tr -d = | sort -u); do
     case "$var" in
-        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_BLOCKJITNAMING) continue ;;
+        VK_DRIVER_FILES|VK_ICD_FILENAMES|VK_ADD_DRIVER_FILES) continue ;;
+        WINEPREFIX|WINELOADER|WINEDEBUG|WINEDLLOVERRIDES|WINEMSYNC|WINE_LARGE_ADDRESS_AWARE|WINE_MAC_OPENGL|MESA_LOADER_DRIVER_OVERRIDE|MTLD3D_CONFIG|MTLD3D_NO_CRASH_HANDLER|FEX_DISKCACHE|FEX_DISKCACHEMAXFILESIZE|FEX_X87REDUCEDPRECISION|FEX_BLOCKJITNAMING) continue ;;
         VKD3D_SHADER_CACHE_PATH) [ -n "${vkd3d_cache:-}" ] && continue ;;
         VKD3D_SWAPCHAIN_MIN_LATENCY_FRAMES) continue ;;
     esac
@@ -264,6 +342,31 @@ fi
 mkdir -p "$HADRON_LOGS/failed-msl"
 set -- "MESA_KK_FAILED_MSL_DIR=$HADRON_LOGS/failed-msl" "$@"
 [ -n "$vkd3d_cache" ] && set -- "VKD3D_SHADER_CACHE_PATH=$vkd3d_cache" "$@"
+# Mesa's drivers (KosmicKrisp, Zink) keep compiled shaders in the game's prefix too, so that a
+# second start compiles nothing Mesa has seen, and removing a game removes its cache. Mesa's own
+# default, ~/.cache with 1 GB for every game together, is smaller than one large game's: Subnautica
+# 2's pipelines take 3.3 GB (docs/findings.md #102). MESA_SHADER_CACHE_DIR and
+# MESA_SHADER_CACHE_MAX_SIZE set by the user go through unchanged.
+if [ -z "$MESA_SHADER_CACHE_DIR" ]; then
+    mkdir -p "$PREFIX/shadercache"
+    set -- "MESA_SHADER_CACHE_DIR=$PREFIX/shadercache" "$@"
+fi
+[ -z "$MESA_SHADER_CACHE_MAX_SIZE" ] && set -- "MESA_SHADER_CACHE_MAX_SIZE=8G" "$@"
+# FEX leaves out memory ordering for x86 code it translates while the thread runs with hardware TSO
+# (HADRON_HARDWARE_TSO=1), but its disk cache key does not say which mode a block was built for:
+# a run without hardware TSO would load such blocks and run x86 code without the ordering it relies
+# on, and a run with it would load ordered blocks and lose the speed (issue #270, docs/findings.md
+# #128). The two modes get a cache each. The path is the prefix's LOCALAPPDATA, which is under the
+# Windows user named by USER (wineboot), and lies outside FEX's own DiskCache folder, whose other
+# subfolders FEX deletes when it starts.
+# Hardware TSO is on unless the user sets HADRON_HARDWARE_TSO to something other than 1: it was as
+# fast or faster in every game measured, with no reordering in tests/win/mp-litmus.c (#145).
+HADRON_HARDWARE_TSO="${HADRON_HARDWARE_TSO:-1}"
+# msync is on unless HADRON_MSYNC is something other than 1 (#144); WINEMSYNC takes only 1 as on.
+HADRON_MSYNC="${HADRON_MSYNC:-1}"
+if [ "${HADRON_HARDWARE_TSO:-}" = 1 ] && [ -z "${FEX_DISKCACHEPATH:-}" ]; then
+    set -- "FEX_DISKCACHEPATH=C:\\users\\$USER\\AppData\\Local\\fex-emu\\DiskCache-HardwareTSO\\" "$@"
+fi
 # A D3D12 game that waits for each frame to be shown before it starts the next (a swapchain with a
 # latency handle, at its default latency of 1) gets to run one frame ahead. Here a frame takes two
 # to four refresh cycles to be reported as shown, and the GPU, idle while the game waits and
@@ -303,7 +406,10 @@ exec env -i HOME="$HOME" USER="$USER" LANG="${LANG:-en_US.UTF-8}" PATH=/usr/bin:
     DYLD_FALLBACK_LIBRARY_PATH="$libpath" \
     FEX_DISKCACHE="${FEX_DISKCACHE:-1}" \
     FEX_DISKCACHEMAXFILESIZE="${FEX_DISKCACHEMAXFILESIZE:-4294967296}" \
+    FEX_X87REDUCEDPRECISION="${FEX_X87REDUCEDPRECISION:-1}" \
     WINE_LARGE_ADDRESS_AWARE="${HADRON_LARGE_ADDRESS_AWARE:-1}" \
+    WINEMSYNC="$([ "$HADRON_MSYNC" = 1 ] && echo 1 || echo 0)" \
+    HADRON_MSYNC="$HADRON_MSYNC" \
     MTLD3D_NO_CRASH_HANDLER=1 \
     MTLD3D_CONFIG="$mtld3d_config" \
     ${dxmt_config:+DXMT_CONFIG=$dxmt_config} \

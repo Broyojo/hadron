@@ -1,0 +1,94 @@
+From e3157e81697f5a63672a3f942ff105cb7cf2d02c Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 14 Dec 2026 13:23:47 -0500
+Subject: [PATCH] zink: Initialize shaders on the creating thread when the
+ queue is full
+
+zink_create_gfx_shader_state() hands every new shader to cache_get_thread
+for zink_shader_init(), and the shader keeps its whole NIR until that job
+has run. The queue has at most four threads and grows without limit.
+
+An application that compiles and links on more threads than that creates
+shaders faster than the queue finishes them, and the NIR of the waiting
+shaders piles up. SpaceEngine links its programs on eight threads with
+large shaders (several thousand lines each): on its first start, when it
+builds its shader cache, its memory grew by about 2 GB every 16
+seconds, to 22 GB on a 16 GB Mac, and nearly all of it was NIR of
+shaders that were still waiting in the queue.
+
+Count the shaders that are queued or being initialized, and once there
+are as many as the queue has threads, initialize the next one on the
+creating thread, as ZINK_DEBUG=nobgc does for all of them. The work then
+spreads over the application's threads as well, and the waiting NIR is
+bounded by the queue's thread count.
+
+SpaceEngine compiling all 1,823 of its programs from nothing, on an M4
+with 16 GB: before, 12.4 GB after 585 programs, when a 12 GB limit
+stopped it; with this, 3.6 GB after 576 and 12.1 GB at the end, with
+the game's menu up. The 345 programs it compiles before its menu on a
+normal start: 7.2 GB instead of 9.2 GB, at the menu after 37 seconds
+instead of 42.
+
+Generated-by: LLM
+---
+ src/gallium/drivers/zink/zink_program.c | 22 +++++++++++++++++++---
+ src/gallium/drivers/zink/zink_types.h   |  2 ++
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_program.c b/src/gallium/drivers/zink/zink_program.c
+index 61560b5..39266b0 100644
+--- a/src/gallium/drivers/zink/zink_program.c
++++ b/src/gallium/drivers/zink/zink_program.c
+@@ -2885,6 +2885,13 @@ gfx_shader_init_job(void *data, void *gdata, int thread_index)
+    zs->nir = NULL;
+ }
+ 
++static void
++gfx_shader_init_job_done(void *data, void *gdata, int thread_index)
++{
++   struct zink_screen *screen = gdata;
++   p_atomic_dec(&screen->shader_init_jobs);
++}
++
+ void *
+ zink_create_gfx_shader_state(struct pipe_context *pctx, const struct pipe_shader_state *shader)
+ {
+@@ -2899,10 +2906,19 @@ zink_create_gfx_shader_state(struct pipe_context *pctx, const struct pipe_shader
+       zink_descriptor_util_init_fbfetch(zink_context(pctx));
+ 
+    struct zink_shader *zs = zink_shader_create(zink_screen(pctx->screen), nir);
+-   if (zink_debug & ZINK_DEBUG_NOBGC)
++   /* A shader waiting for the queue keeps all of its NIR. An application that links on more
++    * threads than the queue has can create shaders faster than the queue finishes them, and
++    * then the waiting NIR grows without bound: gigabytes for large shaders. Once there are as
++    * many shaders in the queue as it has threads, the creating thread does the work itself.
++    */
++   if (zink_debug & ZINK_DEBUG_NOBGC ||
++       p_atomic_read(&screen->shader_init_jobs) >= screen->cache_get_thread.num_threads) {
+       gfx_shader_init_job(zs, screen, 0);
+-   else
+-      util_queue_add_job(&screen->cache_get_thread, zs, &zs->precompile.fence, gfx_shader_init_job, NULL, 0);
++   } else {
++      p_atomic_inc(&screen->shader_init_jobs);
++      util_queue_add_job(&screen->cache_get_thread, zs, &zs->precompile.fence, gfx_shader_init_job,
++                         gfx_shader_init_job_done, 0);
++   }
+ 
+    return zs;
+ }
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+index 48a734b..827fd89 100644
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1581,6 +1581,8 @@ struct zink_screen {
+    struct disk_cache *disk_cache;
+    struct util_queue cache_put_thread;
+    struct util_queue cache_get_thread;
++   /* shaders waiting in or running on cache_get_thread for zink_shader_init() */
++   unsigned shader_init_jobs;
+ 
+    /* there are 5 gfx stages, but VS and FS are assumed to be always present,
+     * thus only 3 stages need to be considered, giving 2^3 = 8 program caches.
+-- 
+2.54.0 (Apple Git-157)
+

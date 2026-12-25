@@ -1,4 +1,4 @@
-From b2e5ce2a4d00ce747405816580de5ca0eb77b957 Mon Sep 17 00:00:00 2001
+From 3c4134d078fedbe0dd5dda608ac7767970e6dece Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sun, 11 Oct 2026 21:39:28 -0400
 Subject: [PATCH] egl/surfaceless: Expose EGL_EXT_present_opaque for Metal

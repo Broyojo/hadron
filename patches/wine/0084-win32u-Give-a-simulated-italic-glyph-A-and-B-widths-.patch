@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 13:12:46 -0500
+Subject: [PATCH] win32u: Give a simulated italic glyph A and B widths that
+ hold its slanted ink.
+
+A face with no italic is slanted by a shear when an italic font is asked
+for. compute_metrics measured the A and B widths as the outline's side
+bearings carried along the baseline, where the shear moves nothing, so they
+stayed those of the upright glyph while the ink moved: descenders to the
+left of A, ascenders past A + B. On Windows they are the slanted glyph's
+black box, the origin and width GetGlyphOutline reports.
+
+Source engine games render every glyph into a cell of B pixels at A, so
+all of Portal's GLaDOS captions (Tahoma italic) lost the bottom left of
+their descenders and the top right of their ascenders: letters cut off at
+an angle.
+
+When the baseline stays horizontal and there is no escapement, take A and
+B from the transformed black box. For an upright glyph, scaled or not,
+that is the same values as before; only a slant changes them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/win32u/freetype.c | 36 +++++++++++++++++++++++++-----------
+ 1 file changed, 25 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index ce89912..66f7f98 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2544,17 +2544,31 @@ static void compute_metrics( struct gdi_font *font, FT_BBox bbox, const FT_Glyph
+         adv.x = pFT_Vector_Length( &adv );
+         adv.y = 0;
+ 
+-        vec.x = lsb;
+-        vec.y = 0;
+-        pFT_Vector_Transform( &vec, &matrices[matrix_unrotated] );
+-        if (lsb > 0) abc->abcA = pFT_Vector_Length( &vec ) >> 6;
+-        else abc->abcA = -((pFT_Vector_Length( &vec ) + 63) >> 6);
+-
+-        /* We use lsb again to avoid rounding errors */
+-        vec.x = lsb + (vertical ? metrics->height : metrics->width);
+-        vec.y = 0;
+-        pFT_Vector_Transform( &vec, &matrices[matrix_unrotated] );
+-        abc->abcB = ((pFT_Vector_Length( &vec ) + 63) >> 6) - abc->abcA;
++        if (!vertical && !matrices[matrix_unrotated].yx && matrices[matrix_unrotated].xx > 0 &&
++            !memcmp( &matrices[matrix_unrotated], &matrices[matrix_hori], sizeof(FT_Matrix) ))
++        {
++            /* The baseline stays horizontal, so the A and B widths are the black box's along it.
++             * A slant (a simulated italic) moves the ink off the outline's own side bearings:
++             * descenders to the left, ascenders to the right. Measuring the side bearings along
++             * the baseline would leave that ink outside A and B, and a program that caches each
++             * glyph in a cell of those widths cuts it off (Source engine captions). */
++            abc->abcA = bbox.xMin >> 6;
++            abc->abcB = (bbox.xMax - bbox.xMin) >> 6;
++        }
++        else
++        {
++            vec.x = lsb;
++            vec.y = 0;
++            pFT_Vector_Transform( &vec, &matrices[matrix_unrotated] );
++            if (lsb > 0) abc->abcA = pFT_Vector_Length( &vec ) >> 6;
++            else abc->abcA = -((pFT_Vector_Length( &vec ) + 63) >> 6);
++
++            /* We use lsb again to avoid rounding errors */
++            vec.x = lsb + (vertical ? metrics->height : metrics->width);
++            vec.y = 0;
++            pFT_Vector_Transform( &vec, &matrices[matrix_unrotated] );
++            abc->abcB = ((pFT_Vector_Length( &vec ) + 63) >> 6) - abc->abcA;
++        }
+     }
+     if (!abc->abcB) abc->abcB = 1;
+     abc->abcC = (adv.x >> 6) - abc->abcA - abc->abcB;
+-- 
+2.54.0 (Apple Git-157)
+

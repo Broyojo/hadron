@@ -1,0 +1,48 @@
+From 6b49e58bea4f53e39877721db0d7a12b705f0965 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 11:06:42 -0500
+Subject: [PATCH] dxgi: Tell Wine when a program enters exclusive fullscreen
+
+On Windows, a program that enters exclusive fullscreen through DXGI
+becomes per-monitor DPI aware at once if it never set an awareness, and
+Windows records the HIGHDPIAWARE compatibility layer for it, so every
+later launch is too. Hadron's Wine does both in
+user32.__wine_enter_exclusive_fullscreen; call it at the start of
+EnterFullscreenMode, before the mode or the window changes, when the
+export is there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/d3d11/d3d11_swapchain.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index 7a5b1fd..19b05dd 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -292,7 +292,21 @@ public:
+     return S_OK;
+   };
+ 
++  // On Windows a program that enters exclusive fullscreen becomes per-monitor
++  // DPI aware at once if it never set an awareness, and Windows records the
++  // HIGHDPIAWARE compatibility layer for it, so every later launch is too
++  // (Hadron findings #86). Wine does both in user32's
++  // __wine_enter_exclusive_fullscreen; done before the mode or the window
++  // changes. A Wine without that export is left as it is.
++  static void WineEnterExclusiveFullscreen() {
++    static const auto entry = reinterpret_cast<BOOL(__cdecl *)(void)>(reinterpret_cast<void *>(
++        GetProcAddress(GetModuleHandleA("user32.dll"), "__wine_enter_exclusive_fullscreen")));
++    if (entry)
++      entry();
++  }
++
+   HRESULT EnterFullscreenMode(IDXGIOutput1* pTarget) {
++    WineEnterExclusiveFullscreen();
+     ModeSetGuard::ModeSetInProgress modeset_inprogress(modeset_guard_);
+     if (modeset_inprogress)
+       return DXGI_STATUS_MODE_CHANGE_IN_PROGRESS;
+-- 
+2.54.0 (Apple Git-157)
+

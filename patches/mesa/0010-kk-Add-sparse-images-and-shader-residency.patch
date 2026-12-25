@@ -1,4 +1,4 @@
-From d74ced241305aced8396534756042ba2f8b44ee2 Mon Sep 17 00:00:00 2001
+From 799a1af12d7ed39f8d0b94beeebaa6a6f4836569 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 21:33:42 -0400
 Subject: [PATCH] kk: Add sparse images and shader residency
@@ -282,7 +282,7 @@ index 9156802a6f0..af941714745 100644
  mtl_texture_get_gpu_resource_id(mtl_texture *texture)
  {
 diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
-index 12e46d59566..f71bc2b91b3 100644
+index 783ae1426d2..6393bee7383 100644
 --- a/src/kosmickrisp/compiler/msl_type_inference.c
 +++ b/src/kosmickrisp/compiler/msl_type_inference.c
 @@ -342,6 +342,15 @@ infer_types_from_intrinsic(struct hash_table *types, nir_intrinsic_instr *instr)
@@ -310,7 +310,7 @@ index 12e46d59566..f71bc2b91b3 100644
                 ti_type_from_nir(nir_intrinsic_dest_type(instr)));
        set_type(types, &instr->src[1], TYPE_UINT); // coords
 diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
-index 83b6c8df4b3..216f19919d0 100644
+index 07533391790..e8b8f48d368 100644
 --- a/src/kosmickrisp/compiler/nir_to_msl.c
 +++ b/src/kosmickrisp/compiler/nir_to_msl.c
 @@ -206,15 +206,54 @@ src_to_msl(struct nir_to_msl_ctx *ctx, nir_src *src)
@@ -483,7 +483,7 @@ index 83b6c8df4b3..216f19919d0 100644
  }
  
  static void
-@@ -2442,6 +2522,20 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+@@ -2439,6 +2519,20 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
           }
           case nir_instr_type_intrinsic: {
              nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
@@ -504,7 +504,7 @@ index 83b6c8df4b3..216f19919d0 100644
              if (!instrinsic_needs_dest_type(intr))
                 continue;
              def = &intr->def;
-@@ -2450,6 +2544,18 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
+@@ -2447,6 +2541,18 @@ predeclare_ssa_values(struct nir_to_msl_ctx *ctx, nir_function_impl *impl)
           case nir_instr_type_tex: {
              nir_tex_instr *tex = nir_instr_as_tex(instr);
              def = &tex->def;
@@ -852,7 +852,7 @@ index 40e75a2bd6c..09267c6b390 100644
 +
  #endif
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index 17b34fd7da5..def66e2b424 100644
+index e31684cb3c1..045c4da29c2 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -257,6 +257,9 @@ kk_get_device_features(

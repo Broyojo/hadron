@@ -1,4 +1,4 @@
-From 352ba4402bfda1163b193e66727ce83f5569d108 Mon Sep 17 00:00:00 2001
+From 8840af4e7311f5f24b5993be04770fcc6393f0be Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 10:33:07 -0400
 Subject: [PATCH] kk: Discard writes to unbound sparse buffers and report texel
@@ -266,10 +266,10 @@ index d9d96d7a08b..12f122a8405 100644
  
  VK_DEFINE_NONDISP_HANDLE_CASTS(kk_buffer_view, vk.base, VkBufferView,
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-index 8e00434d61a..e67e5e7c7d9 100644
+index 5c96e489548..fefd14a5915 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
-@@ -604,7 +604,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
+@@ -831,7 +831,13 @@ kk_bind_descriptor_sets(struct kk_descriptor_state *desc,
              for (uint32_t j = 0; j < set_layout->vk.dynamic_descriptor_count;
                   j++) {
                 struct kk_buffer_address addr = set->dynamic_buffers[j];
@@ -284,7 +284,7 @@ index 8e00434d61a..e67e5e7c7d9 100644
                 desc->root.dynamic_buffers[dyn_buffer_start + j] = addr;
              }
              next_dyn_offset += set->layout->vk.dynamic_descriptor_count;
-@@ -838,7 +844,10 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
+@@ -1065,7 +1071,10 @@ kk_upload_descriptor_root(struct kk_cmd_buffer *cmd,
     if (unlikely(!root_ptr.gpu))
        return 0u;
  
@@ -296,7 +296,7 @@ index 8e00434d61a..e67e5e7c7d9 100644
     memcpy(root_ptr.cpu, root, sizeof(*root));
     desc->root_dirty = false;
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.h b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
-index af6155ab349..9cac5bb538d 100644
+index 9872156cdee..338de4dccc4 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 +++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.h
 @@ -60,6 +60,9 @@ struct kk_root_descriptor_table {
@@ -378,7 +378,7 @@ index 1f2a099bdc2..7523bfcd465 100644
  
  static_assert(sizeof(struct kk_buffer_address) == 16,
 diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
-index 68271931e76..da3befb73a0 100644
+index e9941fa2718..37135e9cc75 100644
 --- a/src/kosmickrisp/vulkan/kk_device.c
 +++ b/src/kosmickrisp/vulkan/kk_device.c
 @@ -253,6 +253,20 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
@@ -451,7 +451,7 @@ index 68271931e76..da3befb73a0 100644
        kk_queue_finish(dev, &dev->queue);
        dev->has_queue = false;
 diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
-index 5c964f96643..fbba47d0277 100644
+index 926e6903a1f..290b7af1efc 100644
 --- a/src/kosmickrisp/vulkan/kk_device.h
 +++ b/src/kosmickrisp/vulkan/kk_device.h
 @@ -19,6 +19,8 @@
@@ -1256,10 +1256,10 @@ index 7cd2402f3be..bdd7c8ca38a 100644
     for (uint32_t i = 0; i < submit->command_buffer_count; ++i) {
        struct kk_cmd_buffer *cmd_buffer =
 diff --git a/src/kosmickrisp/vulkan/kk_shader.c b/src/kosmickrisp/vulkan/kk_shader.c
-index 42e69900c86..e647d516d6b 100644
+index 45196b9c4cc..10a6c1c41df 100644
 --- a/src/kosmickrisp/vulkan/kk_shader.c
 +++ b/src/kosmickrisp/vulkan/kk_shader.c
-@@ -173,6 +173,7 @@ enum kk_feature_key {
+@@ -181,6 +181,7 @@ enum kk_feature_key {
     KK_FEAT_NULL_DESCRIPTOR = BITFIELD_BIT(1),
     KK_FEAT_IMAGE_VIEW_MIN_LOD_EMULATED = BITFIELD_BIT(2),
     KK_FEAT_SAMPLER_MINMAX = BITFIELD_BIT(3),
@@ -1267,7 +1267,7 @@ index 42e69900c86..e647d516d6b 100644
  };
  
  static enum kk_feature_key
-@@ -182,6 +183,8 @@ kk_make_feature_key(const struct vk_features *feats,
+@@ -190,6 +191,8 @@ kk_make_feature_key(const struct vk_features *feats,
     enum kk_feature_key key = 0;
     if (feats->samplerFilterMinmax && !kk_has_native_sampler_minmax(pdev))
        key |= KK_FEAT_SAMPLER_MINMAX;
@@ -1276,7 +1276,7 @@ index 42e69900c86..e647d516d6b 100644
     if (feats->customBorderColors)
        key |= KK_FEAT_CUSTOM_BORDER;
     if (feats->nullDescriptor)
-@@ -745,6 +748,9 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -753,6 +756,9 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
  
     NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_global,
              nir_address_format_64bit_global);
@@ -1286,7 +1286,7 @@ index 42e69900c86..e647d516d6b 100644
     NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ssbo,
              kk_buffer_addr_format(rs->storage_buffers));
     NIR_PASS(_, nir, nir_lower_explicit_io, nir_var_mem_ubo,
-@@ -814,7 +820,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
+@@ -822,7 +828,7 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
      * the lower descriptor pass
      */
     NIR_PASS(_, nir, kk_nir_lower_descriptors, rs, set_layout_count,
@@ -1295,7 +1295,7 @@ index 42e69900c86..e647d516d6b 100644
  
     /* KK_WORKAROUND_16 - must be called after kk_nir_lower_descriptors(), which
      * lowers all image intrinsics to be bindless */
-@@ -1262,7 +1268,8 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
+@@ -1270,7 +1276,8 @@ kk_compile_shader(struct kk_device *dev, nir_shader *nir,
        msl_nir_lower_clip_cull_distance(nir, 0);
        /* Descriptors were lowered with the GS, this lowers the system values
         * the hardware vertex lowering added */

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Houdek <Sonicadvance1@gmail.com>
+Date: Tue, 17 Nov 2026 04:11:17 +0000
+Subject: [PATCH] wow64/arm64ec: Stop tracking reserve only allocations
+
+If memory space is getting reserved but not committed then we don't need
+to track it ourselves. Removes some overhead down the line.
+
+(cherry picked from commit ba800514b22656a326633886f9c80b6aedff10a2)
+---
+ Source/Windows/ARM64EC/Module.cpp | 11 +++++++++--
+ Source/Windows/WOW64/Module.cpp   | 11 +++++++++--
+ 2 files changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 167ae2777..30b3a23ea 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1041,8 +1041,15 @@ void NotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot, BOOL
+   if (!After) {
+     ThreadCreationMutex.lock();
+   } else {
+-    // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    // MEM_RESET(_UNDO) ignores the passed permissions.
++    // MEM_RESERVE doesn't actually allow anything to use the memory.
++    const bool WasSuccess = Status == STATUS_SUCCESS;
++    const bool IsNotReset = (Type & (MEM_RESET | MEM_RESET_UNDO)) == 0;
++    // (Type & MEM_COMMIT) = Need to track
++    // (Type & (MEM_COMMIT | MEM_RESERVE)) = Need to track
++    // (TYPE & MEM_RESERVE) = No need to track
++    const bool IsNotReserveWithoutCommit = (Type & (MEM_COMMIT | MEM_RESERVE)) != MEM_RESERVE;
++    if (WasSuccess && IsNotReset && IsNotReserveWithoutCommit) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+     ThreadCreationMutex.unlock();
+diff --git a/Source/Windows/WOW64/Module.cpp b/Source/Windows/WOW64/Module.cpp
+index c0c57a8ea..20c1a86c2 100644
+--- a/Source/Windows/WOW64/Module.cpp
++++ b/Source/Windows/WOW64/Module.cpp
+@@ -982,8 +982,15 @@ void BTCpuNotifyMemoryAlloc(void* Address, SIZE_T Size, ULONG Type, ULONG Prot,
+     DeferSuspension(CurrentFrontendThreadData());
+     ThreadCreationMutex.lock();
+   } else {
+-    // MEM_RESET(_UNDO) ignores the passed permissions
+-    if (!Status && !(Type & (MEM_RESET | MEM_RESET_UNDO))) {
++    // MEM_RESET(_UNDO) ignores the passed permissions.
++    // MEM_RESERVE doesn't actually allow anything to use the memory.
++    const bool WasSuccess = Status == STATUS_SUCCESS;
++    const bool IsNotReset = (Type & (MEM_RESET | MEM_RESET_UNDO)) == 0;
++    // (Type & MEM_COMMIT) = Need to track
++    // (Type & (MEM_COMMIT | MEM_RESERVE)) = Need to track
++    // (TYPE & MEM_RESERVE) = No need to track
++    const bool IsNotReserveWithoutCommit = (Type & (MEM_COMMIT | MEM_RESERVE)) != MEM_RESERVE;
++    if (WasSuccess && IsNotReset && IsNotReserveWithoutCommit) {
+       InvalidationTracker->HandleMemoryProtectionNotification(reinterpret_cast<uint64_t>(Address), static_cast<uint64_t>(Size), Prot);
+     }
+     ThreadCreationMutex.unlock();
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,149 @@
+From 98abae91c40d9681374a47bf4f012064c2df23d3 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 01:11:17 -0500
+Subject: [PATCH 17/17] loader: Install the steamui hooks after a late
+ steamclient dlopen too
+
+0012 installs the steamclient hooks from the dlopen that loads the
+library, but the steamui hooks, the web page patches among them, were
+installed only by the loader thread, after its own wait for
+steamclient.dylib. When the library loaded after that wait's 60 seconds
+had run out, the dlopen put the steamclient hooks in and nothing put
+the steamui ones in.
+
+When the loader thread stops waiting it records so under the install
+lock, and a dlopen that installs the steamclient hooks after that starts
+a thread that waits for steamui.dylib and installs its hooks, as the
+loader thread would have. A dlopen that got in as the wait ran out
+leaves steamui to the loader thread. The thread is a new one because
+steamui.dylib can load after the dlopen returns, which a wait inside the
+dlopen would hold up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/core/loader.c | 75 ++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 57 insertions(+), 18 deletions(-)
+
+diff --git a/dylib/core/loader.c b/dylib/core/loader.c
+index 69048cb..d7db9c6 100644
+--- a/dylib/core/loader.c
++++ b/dylib/core/loader.c
+@@ -142,6 +142,11 @@ static void install_steamui(np_sigdb_t *sigdb) {
+ 
+ static pthread_mutex_t g_client_lock = PTHREAD_MUTEX_INITIALIZER;
+ static int g_client_done;
++// Set by the loader thread when it stops waiting for steamclient.dylib, after which the
++// steamui hooks go in from whichever dlopen loads it.
++static int g_loader_gone;
++static pthread_t g_steamui;
++static int g_steamui_started;
+ 
+ static void install_steamclient_locked(const struct mach_header_64 *mh, intptr_t slide) {
+     uintptr_t text_base = 0;
+@@ -216,8 +221,28 @@ static void install_steamclient_locked(const struct mach_header_64 *mh, intptr_t
+     np_free_profile(&sigdb);
+ }
+ 
++static void install_steamui_from_db(void) {
++    np_sigdb_t sigdb = {0};
++    char sig_path[512];
++    sigdb_path_for(sig_path, sizeof(sig_path));
++    if (np_load_profile(sig_path, &sigdb) != 0)
++        return;
++
++    install_steamui(&sigdb);
++
++    np_free_profile(&sigdb);
++}
++
++static void *steamui_thread(void *unused) {
++    (void)unused;
++    install_steamui_from_db();
++    return NULL;
++}
++
+ // Once, from whichever of the dlopen hook and the loader thread gets here first; the
+-// other waits on the lock until the hooks are in.
++// other waits on the lock until the hooks are in. The loader thread goes on to the
++// steamui hooks itself; once it has stopped waiting, the dlopen starts a thread for
++// them, since steamui.dylib can load after the dlopen returns.
+ static void install_steamclient(const struct mach_header_64 *mh, intptr_t slide,
+                                 const char *from) {
+     pthread_mutex_lock(&g_client_lock);
+@@ -225,6 +250,13 @@ static void install_steamclient(const struct mach_header_64 *mh, intptr_t slide,
+         g_client_done = 1;
+         NP_LOG("install_thread: installing the %s hooks from %s", STEAMCLIENT_DYLIB, from);
+         install_steamclient_locked(mh, slide);
++        if (g_loader_gone) {
++            if (pthread_create(&g_steamui, NULL, steamui_thread, NULL) == 0)
++                g_steamui_started = 1;
++            else
++                NP_ERR("install_thread: cannot create the %s thread, its hooks stay off",
++                       STEAMUI_DYLIB);
++        }
+     }
+     pthread_mutex_unlock(&g_client_lock);
+ }
+@@ -268,23 +300,25 @@ static void *install_thread(void *unused) {
+ 
+     if (np_await_image(STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS, &mh, &slide,
+                              NULL, 0) != 0) {
+-        // The Steam bootstraper does this
+-        NP_LOG("install_thread: %s absent after %d ms, hooks will install in the "
+-               "relaunched client", STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS);
+-        return NULL;
++        // The Steam bootstraper does this. A dlopen that loads the library from here on
++        // installs all the hooks; one that got in as the wait ran out already did the
++        // steamclient ones and left steamui to this thread.
++        pthread_mutex_lock(&g_client_lock);
++        int done = g_client_done;
++        if (!done)
++            g_loader_gone = 1;
++        pthread_mutex_unlock(&g_client_lock);
++        if (!done) {
++            NP_LOG("install_thread: %s absent after %d ms, hooks will install in the "
++                   "relaunched client or from the dlopen that loads it",
++                   STEAMCLIENT_DYLIB, WAIT_TIMEOUT_MS);
++            return NULL;
++        }
++    } else {
++        install_steamclient(mh, slide, "the loader thread");
+     }
+ 
+-    install_steamclient(mh, slide, "the loader thread");
+-
+-    np_sigdb_t sigdb = {0};
+-    char sig_path[512];
+-    sigdb_path_for(sig_path, sizeof(sig_path));
+-    if (np_load_profile(sig_path, &sigdb) != 0)
+-        return NULL;
+-
+-    install_steamui(&sigdb);
+-
+-    np_free_profile(&sigdb);
++    install_steamui_from_db();
+ 
+     return NULL;
+ }
+@@ -343,10 +377,15 @@ static void np_fini(void) {
+     if (!g_active)
+         return;
+ 
+-    if (g_install_started) {
++    if (g_install_started || g_steamui_started)
+         np_await_stop();
++    if (g_install_started)
+         pthread_join(g_install, NULL);
+-    }
++    pthread_mutex_lock(&g_client_lock);
++    int steamui = g_steamui_started;
++    pthread_mutex_unlock(&g_client_lock);
++    if (steamui)
++        pthread_join(g_steamui, NULL);
+ 
+     NP_LOG("np_fini: unloading, hooks left in place for the OS to reclaim");
+ }
+-- 
+2.54.0 (Apple Git-157)
+

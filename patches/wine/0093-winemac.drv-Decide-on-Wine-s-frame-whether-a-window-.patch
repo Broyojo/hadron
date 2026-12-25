@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 21:12:15 -0500
+Subject: [PATCH] winemac.drv: Decide on Wine's frame whether a window hiding
+ the menu bar is fullscreen.
+
+updateMenuBarHiding() leaves out fullscreen windows, but a window
+counts as fullscreen by its Cocoa frame. A captioned window whose
+client area covers the screen, as Half-Life's at 1920x1080 on a
+1920x1080 screen, is fullscreen where Wine put it, with its caption
+above the screen. When the menu bar shows or hides, Cocoa re-places the
+window for the new screen layout; it is no longer fullscreen there and
+counts as reaching into the menu bar, which hides the menu bar. Wine
+puts the window back, it is fullscreen again and the menu bar comes
+back. That went on without end: 3,400 REASSERT_WINDOW_POSITION events
+in 20 seconds, and Half-Life, handling them, drew two frames and showed
+a black window.
+
+Leave out a window whose Wine frame has a client area covering a
+screen, as the rest of the function decides on the Wine frame.
+---
+ dlls/winemac.drv/cocoa_app.m    | 7 ++++++-
+ dlls/winemac.drv/cocoa_window.h | 2 ++
+ dlls/winemac.drv/cocoa_window.m | 5 +++++
+ 3 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 106bf06f11..29d6991d25 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -584,7 +584,12 @@ - (void) updateMenuBarHiding
+                 [window isMiniaturized] || ![window isOnActiveSpace])
+                 continue;
+             wineWindow = (WineWindow*)window;
+-            if (wineWindow.fullscreen || ![wineWindow presentsVisibleContent]) continue;
++            /* A window whose client area covers the screen is fullscreen, above the menu bar.
++               That is decided on Wine's frame as well: its fullscreen state follows its Cocoa
++               frame, which Cocoa moves when the menu bar shows or hides, and a window that is
++               fullscreen at the top of the screen and not after the move would bring the menu
++               bar back and hide it again without end. */
++            if (wineWindow.wineFrameCoversScreen || ![wineWindow presentsVisibleContent]) continue;
+             for (NSScreen* screen in [NSScreen screens])
+             {
+                 NSRect frame = [screen frame];
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index ef51f9155b..8eaf6d4e1e 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -100,6 +100,8 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ @property (readonly, nonatomic) NSRect wine_fractionalFrame;
+ /* Where Wine last put the window, which Cocoa's own adjustments do not change. */
+ @property (readonly, nonatomic) NSRect wineFrame;
++/* Whether the client area of the frame Wine last gave the window covers a screen. */
++@property (readonly, nonatomic) BOOL wineFrameCoversScreen;
+ 
+ /* Whether this window, when ordered in and not miniaturized, would appear to
+    the user on-screen. That means it has a non-zero size and is not empty-
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 89ebe90fba..796d7e1b87 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2201,6 +2201,11 @@ - (BOOL) presentsVisibleContent
+         return NO;
+     }
+ 
++    - (BOOL) wineFrameCoversScreen
++    {
++        return screen_covered_by_rect([self contentRectForFrameRect:wineFrame], [NSScreen screens]) != nil;
++    }
++
+     - (BOOL) canProvideSnapshot
+     {
+         return (self.windowNumber > 0 && ![self isEmptyShaped]);
+-- 
+2.54.0 (Apple Git-157)
+

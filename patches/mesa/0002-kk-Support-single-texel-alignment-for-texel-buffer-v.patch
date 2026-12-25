@@ -1,4 +1,4 @@
-From a91c2939aca3a557cbabe0e362e821c815d5b480 Mon Sep 17 00:00:00 2001
+From a26e143ce99a6325bab9f23cc35ef95cce94ec28 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 18:45:39 -0400
 Subject: [PATCH] kk: Support single-texel alignment for texel buffer views
@@ -160,7 +160,7 @@ index 3b54ffddd8e..03fd4eee77a 100644
     const uint32_t plane =
        plane_ssa ? nir_src_as_uint(nir_src_for_ssa(plane_ssa)) : 0;
 diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
-index e627579346b..bc2e6b0af38 100644
+index b2b1b444fc5..ef41bc05f1b 100644
 --- a/src/kosmickrisp/vulkan/kk_physical_device.c
 +++ b/src/kosmickrisp/vulkan/kk_physical_device.c
 @@ -776,9 +776,9 @@ kk_get_device_properties(

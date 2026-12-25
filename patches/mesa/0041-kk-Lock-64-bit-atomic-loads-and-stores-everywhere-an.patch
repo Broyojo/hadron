@@ -1,4 +1,4 @@
-From d98a3081b5ac22d15d7119ef9603660434070550 Mon Sep 17 00:00:00 2001
+From 91966d0fe240d99770cdeb5e66d8536d72faa55b Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 21:33:00 -0400
 Subject: [PATCH] kk: Lock 64-bit atomic loads and stores everywhere and never

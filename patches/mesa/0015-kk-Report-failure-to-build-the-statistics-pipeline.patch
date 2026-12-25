@@ -1,4 +1,4 @@
-From 8138c78c7b38cd943a0a511b6ed283108ec6d3dd Mon Sep 17 00:00:00 2001
+From 3175c775bfccf75cac9a69df58a6ce8bcbd9fe9b Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Thu, 1 Oct 2026 10:33:07 -0400
 Subject: [PATCH] kk: Report failure to build the statistics pipeline
@@ -9,10 +9,10 @@ Generated-by: LLM
  1 file changed, 3 insertions(+)
 
 diff --git a/src/kosmickrisp/vulkan/kk_cmd_draw.c b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-index 3a4fa2dd3dc..ebe81677407 100644
+index eada227b515..a21673c8d3d 100644
 --- a/src/kosmickrisp/vulkan/kk_cmd_draw.c
 +++ b/src/kosmickrisp/vulkan/kk_cmd_draw.c
-@@ -1050,6 +1050,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
+@@ -1098,6 +1098,9 @@ kk_flush_pipeline(struct kk_cmd_buffer *cmd)
              kk_shader_get_stats_pipeline(device, vs);
           if (counted)
              render = counted;

@@ -1,0 +1,73 @@
+wheel scroll lines 3
+  1012 ms raw vertical delta 10 (device 0000000000000001)
+  1008 ms sending 16 inputs in one SendInput: 16
+  1012 ms raw vertical delta 10 (device 0000000000000001)
+  1012 ms raw vertical delta 10 (device 0000000000000001)
+  1012 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1013 ms raw vertical delta 10 (device 0000000000000001)
+  1014 ms raw vertical delta 120 (device 0000000000000001)
+  1014 ms raw vertical delta 40 (device 0000000000000001)
+  1014 ms raw vertical delta 40 (device 0000000000000001)
+  1014 ms raw vertical delta 40 (device 0000000000000001)
+  1014 ms vertical delta 360
+  1501 ms sending 12 of 10, 20 ms apart
+  1518 ms raw vertical delta 10 (device 0000000000000001)
+  1518 ms vertical delta 10
+  1541 ms raw vertical delta 10 (device 0000000000000001)
+  1541 ms vertical delta 10
+  1566 ms raw vertical delta 10 (device 0000000000000001)
+  1566 ms vertical delta 10
+  1586 ms raw vertical delta 10 (device 0000000000000001)
+  1587 ms vertical delta 10
+  1611 ms raw vertical delta 10 (device 0000000000000001)
+  1611 ms vertical delta 10
+  1632 ms raw vertical delta 10 (device 0000000000000001)
+  1632 ms vertical delta 10
+  1656 ms raw vertical delta 10 (device 0000000000000001)
+  1656 ms vertical delta 10
+  1681 ms raw vertical delta 10 (device 0000000000000001)
+  1681 ms vertical delta 10
+  1706 ms raw vertical delta 10 (device 0000000000000001)
+  1707 ms vertical delta 10
+  1731 ms raw vertical delta 10 (device 0000000000000001)
+  1732 ms vertical delta 10
+  1753 ms raw vertical delta 10 (device 0000000000000001)
+  1753 ms vertical delta 10
+  1778 ms raw vertical delta 10 (device 0000000000000001)
+  1778 ms vertical delta 10
+  2298 ms sending 12 of 10, 1 ms apart
+  2301 ms raw vertical delta 10 (device 0000000000000001)
+  2302 ms vertical delta 10
+  2303 ms raw vertical delta 10 (device 0000000000000001)
+  2303 ms vertical delta 10
+  2304 ms raw vertical delta 10 (device 0000000000000001)
+  2304 ms vertical delta 10
+  2305 ms raw vertical delta 10 (device 0000000000000001)
+  2306 ms vertical delta 10
+  2307 ms raw vertical delta 10 (device 0000000000000001)
+  2307 ms vertical delta 10
+  2308 ms raw vertical delta 10 (device 0000000000000001)
+  2308 ms vertical delta 10
+  2309 ms raw vertical delta 10 (device 0000000000000001)
+  2310 ms vertical delta 10
+  2311 ms raw vertical delta 10 (device 0000000000000001)
+  2311 ms vertical delta 10
+  2312 ms raw vertical delta 10 (device 0000000000000001)
+  2312 ms vertical delta 10
+  2313 ms raw vertical delta 10 (device 0000000000000001)
+  2314 ms vertical delta 10
+  2315 ms raw vertical delta 10 (device 0000000000000001)
+  2315 ms vertical delta 10
+  2316 ms raw vertical delta 10 (device 0000000000000001)
+  2316 ms vertical delta 10
+vertical: 25 messages, deltas sum 600 (5.00 notches added up), 3 notches counted per message (1 messages of a notch or more)
+horizontal: 0 messages, deltas sum 0 (0.00 notches added up), 0 notches counted per message (0 messages of a notch or more)
+raw vertical: 40 messages, deltas sum 600 (5.00 notches added up), 1 notches counted per message (1 messages of a notch or more)
+raw horizontal: 0 messages, deltas sum 0 (0.00 notches added up), 0 notches counted per message (0 messages of a notch or more)

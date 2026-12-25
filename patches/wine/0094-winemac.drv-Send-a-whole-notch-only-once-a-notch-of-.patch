@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 24 Dec 2026 23:00:30 -0500
+Subject: [PATCH] winemac.drv: Send a whole notch only once a notch of movement
+ has built up.
+
+Adding a trackpad's movement up into whole notches rounded up, so any
+movement sent a full notch at once and the rest was kept as a debt the
+other way. A trackpad often reports a small movement against the scroll
+while the fingers rest or lift; the reversal rule then cleared the debt and
+the rounding sent a whole notch the wrong way, so scrolling down jumped up
+one step before going on (Subnautica). Round toward zero instead and keep
+the remainder with the movement's sign, as Windows does for a program that
+asks a precision touchpad for whole notches: a notch once 120 has built up.
+A clicky wheel still sends one notch per detent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ dlls/winemac.drv/cocoa_app.m | 29 ++++++++++++-----------------
+ 1 file changed, 12 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 48c845ad1d..347f7d4123 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1978,16 +1978,12 @@ - (void) handleScrollWheel:(NSEvent*)theEvent
+                         accumScrollX = accumScrollY = 0;
+                     else
+                     {
+-                        /* The accumulated scroll value is in the opposite direction/sign of the last
+-                           scroll.  That's because it's the "debt" resulting from over-scrolling in
+-                           that direction.  We accumulate by adding in the scroll amount and then, if
+-                           it has the same sign as the scroll value, we subtract any whole or partial
+-                           WHEEL_DELTAs, leaving it 0 or the opposite sign.  So, the user switched
+-                           scroll direction if the accumulated debt and the new scroll value have the
+-                           same sign. */
+-                        if ((accumScrollX < 0 && x < 0) || (accumScrollX > 0 && x > 0))
++                        /* The accumulated scroll value is the movement not yet sent, less than
++                           WHEEL_DELTA, with the sign of the scroll that left it.  The user switched
++                           scroll direction if it and the new scroll value have opposite signs. */
++                        if ((accumScrollX < 0 && x > 0) || (accumScrollX > 0 && x < 0))
+                             accumScrollX = 0;
+-                        if ((accumScrollY < 0 && y < 0) || (accumScrollY > 0 && y > 0))
++                        if ((accumScrollY < 0 && y > 0) || (accumScrollY > 0 && y < 0))
+                             accumScrollY = 0;
+                     }
+                     lastScrollTime = [theEvent timestamp];
+@@ -1995,14 +1991,13 @@ - (void) handleScrollWheel:(NSEvent*)theEvent
+                     accumScrollX += x;
+                     accumScrollY += y;
+ 
+-                    if (accumScrollX > 0 && x > 0)
+-                        event->mouse_scroll.x_scroll = 120 * ceil(accumScrollX / 120);
+-                    if (accumScrollX < 0 && x < 0)
+-                        event->mouse_scroll.x_scroll = 120 * -ceil(-accumScrollX / 120);
+-                    if (accumScrollY > 0 && y > 0)
+-                        event->mouse_scroll.y_scroll = 120 * ceil(accumScrollY / 120);
+-                    if (accumScrollY < 0 && y < 0)
+-                        event->mouse_scroll.y_scroll = 120 * -ceil(-accumScrollY / 120);
++                    /* Send whole WHEEL_DELTAs once that much movement has built up, as Windows
++                       does for a program that asks a precision touchpad for whole notches, and
++                       keep the rest.  Rounding up instead sent a notch for any movement at all,
++                       and so a notch the wrong way for the small movement against the scroll
++                       that a trackpad often reports while the fingers rest or lift. */
++                    event->mouse_scroll.x_scroll = 120 * trunc(accumScrollX / 120);
++                    event->mouse_scroll.y_scroll = 120 * trunc(accumScrollY / 120);
+ 
+                     accumScrollX -= event->mouse_scroll.x_scroll;
+                     accumScrollY -= event->mouse_scroll.y_scroll;
+-- 
+2.54.0 (Apple Git-157)
+

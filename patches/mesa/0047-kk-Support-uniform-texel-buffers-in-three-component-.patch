@@ -1,4 +1,4 @@
-From df31229517a170bb62bc2bec42ed8d7128da85b6 Mon Sep 17 00:00:00 2001
+From 5d4c3a37e44b3b271e2abcb4fd22cb97ae1f7f01 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 23:10:41 -0400
 Subject: [PATCH] kk: Support uniform texel buffers in three-component 32-bit

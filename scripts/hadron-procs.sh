@@ -3,11 +3,16 @@
 # A process is Hadron's when it has files from this checkout mapped, which leaves the native
 # Mac Steam client and other Wine installations (CrossOver etc.) alone.
 
-# Wine-looking processes, one "pid rss_kb start" line each. start is the process's start time
-# (without spaces or colons), which tells a reused PID from the process that had it before.
+# Wine processes, one "pid rss_kb start" line each. start is the process's start time (without
+# spaces or colons), which tells a reused PID from the process that had it before.
+# A Wine process shows its Windows command line, which need not name a drive or Wine: WiX's
+# installers run "C:\ProgramData\Package Cache\...\VC_redist.x86.exe -q -burn.elevated ..." and
+# "msiexec /qn ...". The name the system accounts a process under is that of the file it ran,
+# which Wine does not change: wine for every Wine process, and wineserver. A zombie (state Z) has
+# ended and keeps only its name.
 hadron_candidates() {
-    ps -Ao pid=,rss=,lstart=,command= | grep -E 'C:\\windows|C:\\Program Files|Z:\\|wine' | grep -v grep \
-        | awk '{ start = $3 $4 $5 $6 $7; gsub(":", "", start); print $1, $2, start }'
+    ps -Ao pid=,rss=,stat=,lstart=,ucomm= | awk '$3 !~ /^Z/ && $9 ~ /^wine/ {
+        start = $4 $5 $6 $7 $8; gsub(":", "", start); print $1, $2, start }'
 }
 
 # This runtime's real path: lsof reports mapped files by it, and ROOT may be reached through a

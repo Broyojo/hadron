@@ -1,0 +1,436 @@
+From 8558ff420ca3eb65eeadc9f8e17505472f292abe Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Sat, 12 Dec 2026 22:51:54 -0500
+Subject: [PATCH 10/11] compat: Read the tool name where the client keeps it
+
+Steam 1795048523 (beta) moved the tool entry's fields from the gate
+flags to the display name by 8, while the fields from the install path
+on moved by 16. The name was read at the fixed baseline offset 0x40,
+which on that client is another field, and strcmp on it crashed Steam
+before sign-in.
+
+Port NotProton cfad0ba: read the head's shift from where YldRegisterTool
+loads the name, and read every head field through np_compat_tool_off.
+Before walking a tool list, check that each entry's name pointer reads
+as a short printable string (through vm_read_overwrite, so a bad pointer
+fails the read rather than the client); on the first one that does not,
+read no names from any list again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dylib/feats/compat.c          | 121 ++++++++++++++++++++++++++++++++--
+ dylib/feats/compat.h          |  22 ++++++-
+ dylib/feats/compatsvc.c       |  16 +++-
+ dylib/hooks/hooks.c           |   1 +
+ dylib/tests/compatcheck.c     |  78 ++++++++++++++++++++++
+ dylib/tests/compatsvc-check.c |   7 ++
+ 6 files changed, 231 insertions(+), 14 deletions(-)
+
+diff --git a/dylib/feats/compat.c b/dylib/feats/compat.c
+index d2e59a4..57289ba 100644
+--- a/dylib/feats/compat.c
++++ b/dylib/feats/compat.c
+@@ -3,6 +3,7 @@
+ #include "../util/log.h"
+ #include "../util/file.h"
+ 
++#include <mach/mach.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -71,6 +72,7 @@ static int ensure_dir(const char *path) {
+ }
+ 
+ static int32_t g_tool_shift;
++static int32_t g_head_shift;
+ 
+ // LDR Wt,[X0,#imm]. Writes the byte offset and destination register.
+ static int ldr32_from_x0(uint32_t w, uint32_t *off, uint32_t *rt) {
+@@ -264,10 +266,73 @@ uint32_t np_compat_enabled_off(void) {
+ }
+ 
+ uint32_t np_compat_tool_off(uint32_t reference_off) {
+-    if (reference_off < COMPAT_TOOL_INSTALL_OFF) return reference_off;
++    if (reference_off < COMPAT_TOOL_HEAD_OFF) return reference_off;
++    if (reference_off < COMPAT_TOOL_INSTALL_OFF)
++        return (uint32_t)((int32_t)reference_off + g_head_shift);
+     return (uint32_t)((int32_t)reference_off + g_tool_shift);
+ }
+ 
++// LDR Xt,[Xn,#imm] or LDR Xt,[Xn,#imm]!. Writes the base register and the offset.
++static int ldr64_any(uint32_t w, uint32_t *base, int32_t *off) {
++    if ((w & 0xFFC00000u) == 0xF9400000u) {
++        *base = (w >> 5) & 0x1Fu;
++        *off = (int32_t)(((w >> 10) & 0xFFFu) * 8u);
++        return 1;
++    }
++    if ((w & 0xFFE00C00u) == 0xF8400C00u) {
++        int32_t imm = (int32_t)((w >> 12) & 0x1FFu);
++        *base = (w >> 5) & 0x1Fu;
++        *off = imm & 0x100 ? imm - 0x200 : imm;
++        return 1;
++    }
++    return 0;
++}
++
++// Steam 1795048523 (beta) moved the fields from the gate flags to the display name
++// by 8 while the tail moved by 16, so the tail shift alone puts the name on another
++// field. YldRegisterTool copies the name first: the first 64-bit load through the
++// register holding the tool (x1, followed through MOVs until a call or a constant
++// overwrites it) is the name. From NotProton cfad0ba.
++int np_compat_probe_head_shift(uintptr_t yld_register_tool) {
++    if (!yld_register_tool) return 0;
++
++    const uint32_t *code = (const uint32_t *)yld_register_tool;
++    uint32_t holds = 1u << 1;
++    for (int i = 0; i < 64; i++) {
++        uint32_t w = code[i], base;
++        int32_t off;
++        if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {
++            uint32_t rd = w & 0x1Fu, rm = (w >> 16) & 0x1Fu;
++            holds = (holds & ~(1u << rd)) | ((holds >> rm & 1u) << rd);
++            continue;
++        }
++        if ((w & 0xFC000000u) == 0x94000000u || (w & 0xFFFFFC1Fu) == 0xD63F0000u) {
++            holds &= ~0x7FFFFu;
++            continue;
++        }
++        if ((w & 0x7F800000u) == 0x52800000u || (w & 0x7F800000u) == 0x12800000u) {
++            holds &= ~(1u << (w & 0x1Fu));
++            continue;
++        }
++        if (!ldr64_any(w, &base, &off) || !(holds >> base & 1u)) continue;
++
++        int32_t shift = off - COMPAT_TOOL_NAME_OFF;
++        if (shift < 0 || shift % 8 || shift > g_tool_shift) {
++            NP_ERR("np_compat_probe_head_shift: the name loads from +0x%x, which leaves the "
++                   "head %+d against a tail of %+d", (unsigned)off, shift, g_tool_shift);
++            return 0;
++        }
++        g_head_shift = shift;
++        if (shift)
++            NP_LOG("np_compat_probe_head_shift: tool fields from +0x%x to install are %+d "
++                   "from the baseline (name 0x%x)", COMPAT_TOOL_HEAD_OFF, shift, (unsigned)off);
++        return 1;
++    }
++    NP_WARN("np_compat_probe_head_shift: no name load from the tool in 0x%lx",
++            (unsigned long)yld_register_tool);
++    return 0;
++}
++
+ size_t np_compat_tool_stride(void) {
+     return (size_t)((int32_t)COMPAT_TOOL_STRIDE + g_tool_shift);
+ }
+@@ -484,6 +549,51 @@ void np_compat_set_register_fn(uintptr_t yld_register_tool) {
+     g_yld_register_tool = (fn_YldRegisterTool)yld_register_tool;
+ }
+ 
++// A name pointer that faults, or points at bytes that are not a short printable
++// string, means the probed offset is not where this client keeps the name. Read
++// through the kernel so a wrong pointer fails the read instead of the client.
++static int readable_name(uint64_t p) {
++    char buf[64];
++    vm_size_t got = 0;
++    if (p < 0x100000000ULL || p >= 0x800000000000ULL) return 0;
++    if (vm_read_overwrite(mach_task_self(), (vm_address_t)p, sizeof(buf), (vm_address_t)buf, &got)
++        != KERN_SUCCESS || !got)
++        return 0;
++    for (vm_size_t i = 0; i < got; i++) {
++        if (!buf[i]) return i > 0;
++        if ((unsigned char)buf[i] < 0x20 || (unsigned char)buf[i] > 0x7e) return 0;
++    }
++    return 0;
++}
++
++static const uint8_t *g_checked_array;
++static uint32_t g_checked_count;
++static int g_layout_bad;
++
++int np_compat_names_readable(const uint8_t *array, uint32_t count) {
++    if (g_layout_bad) return 0;
++    if (array == g_checked_array && count == g_checked_count) return 1;
++    for (uint32_t i = 0; i < count; i++) {
++        const uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
++        uint64_t p = *(const uint64_t *)(entry + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
++        if (p && !readable_name(p)) {
++            g_layout_bad = 1;
++            NP_ERR("np_compat: tool %u of %u has no readable name at +0x%x, so NotProton "
++                   "leaves the tool list alone", i, count,
++                   np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
++            return 0;
++        }
++    }
++    g_checked_array = array;
++    g_checked_count = count;
++    return 1;
++}
++
++const char *np_compat_tool_name(const void *tool) {
++    if (!tool || g_layout_bad) return NULL;
++    return *(const char *const *)((const uint8_t *)tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF));
++}
++
+ static void *g_manager;
+ 
+ void *np_compat_manager(void) {
+@@ -526,9 +636,9 @@ void np_compat_register_crossover(void *compat_mgr) {
+     static const char from_oslist[] = "windows";
+     static const char to_oslist[]   = "macos";
+ 
+-    *(uint32_t *)(tool + COMPAT_TOOL_FLAGS_OFF)      = COMPAT_TOOL_FLAG_NO_APP;
+-    *(const char **)(tool + COMPAT_TOOL_NAME_OFF)    = name;
+-    *(const char **)(tool + COMPAT_TOOL_DISPLAY_OFF) = display;
++    *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF))      = COMPAT_TOOL_FLAG_NO_APP;
++    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_NAME_OFF))    = name;
++    *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)) = display;
+     *(const char **)(tool + np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF)) =
+         np_compat_tool_dir();
+     *(uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_APPID_OFF)) = 0;
+@@ -557,10 +667,11 @@ void *np_compat_registered_tool(void *compat_mgr) {
+                    "which is not a list this reads", count, (const void *)array);
+         return NULL;
+     }
++    if (!np_compat_names_readable(array, count)) return NULL;
+ 
+     for (uint32_t i = 0; i < count; i++) {
+         uint8_t *entry = array + (size_t)i * np_compat_tool_stride();
+-        const char *name = *(const char **)(entry + COMPAT_TOOL_NAME_OFF);
++        const char *name = np_compat_tool_name(entry);
+         if (name && strcmp(name, TOOL_DIR_NAME) == 0)
+             return entry;
+     }
+diff --git a/dylib/feats/compat.h b/dylib/feats/compat.h
+index d49b131..fb3fcc1 100644
+--- a/dylib/feats/compat.h
++++ b/dylib/feats/compat.h
+@@ -20,7 +20,10 @@
+ #define COMPAT_PLATFORM_WINDOWS  0x1
+ #define COMPAT_PLATFORM_MACOS    0x2
+ 
+-// Tool entry fields ahead of the insertion point. These never move.
++// Tool entry fields from the head up to the insertion point. Builds before
++// 1795048523 keep them here; later ones move them as a block, by the head shift
++// np_compat_probe_head_shift reads. Fields below the head never move.
++#define COMPAT_TOOL_HEAD_OFF        0x24
+ #define COMPAT_TOOL_GATE_FLAGS_OFF  0x24
+ #define COMPAT_TOOL_GATE_HIDDEN     0x1
+ #define COMPAT_TOOL_PRIORITY_OFF    0x38
+@@ -37,15 +40,28 @@
+ // and corroborates the result at the far end.
+ int np_compat_probe_tool_layout(uintptr_t appid_gate, uintptr_t oslist_gate);
+ 
++// Reads where YldRegisterTool loads the tool name from, which gives the shift of
++// the head fields. Runs after np_compat_probe_tool_layout: the head cannot move
++// further than the tail. Returns 0 when no name load is found or it is out of range.
++int np_compat_probe_head_shift(uintptr_t yld_register_tool);
++
+ // Reads the enabled-flag offset from BIsCompatibilityToolEnabled. Returns 0
+ // when the flag cannot be located, leaving the baseline in place.
+ int np_compat_probe_enabled_off(uintptr_t bis_enabled);
+ uint32_t np_compat_enabled_off(void);
+ 
+-// Live position of a field by its reference offset. Fields ahead of the
+-// insertion point come back unchanged.
++// Live position of a field by its reference offset. Fields ahead of the head
++// come back unchanged, head fields move by the head shift, the rest by the tail.
+ uint32_t np_compat_tool_off(uint32_t reference_off);
+ 
++// The name of a tool entry, or NULL once a walk found a name that cannot be read
++// (the layout is not the one probed, and nothing more is read through it).
++const char *np_compat_tool_name(const void *tool);
++
++// Whether every entry of a tool array has a readable name at the probed offset.
++// A failure is remembered: from then on no name is read from any entry.
++int np_compat_names_readable(const uint8_t *array, uint32_t count);
++
+ // Live stride of the manager's tool array.
+ size_t np_compat_tool_stride(void);
+ 
+diff --git a/dylib/feats/compatsvc.c b/dylib/feats/compatsvc.c
+index 954ba18..c40b63c 100644
+--- a/dylib/feats/compatsvc.c
++++ b/dylib/feats/compatsvc.c
+@@ -127,7 +127,7 @@ static void pb_tool(np_pb_t *w, uint32_t resp_field,
+ static int offered(const uint8_t *tool, uint32_t platforms, int bypass) {
+     uint32_t converts_from =
+         *(const uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_PLATFORM_OFF));
+-    uint32_t gate = *(const uint32_t *)(tool + COMPAT_TOOL_GATE_FLAGS_OFF);
++    uint32_t gate = *(const uint32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF));
+ 
+     if (!(platforms & converts_from)) return 0;
+     if ((gate & COMPAT_TOOL_GATE_HIDDEN) && !bypass) return 0;
+@@ -135,8 +135,7 @@ static int offered(const uint8_t *tool, uint32_t platforms, int bypass) {
+ }
+ 
+ static const char *tool_name(const void *tool) {
+-    if (!tool) return NULL;
+-    return *(const char *const *)((const uint8_t *)tool + COMPAT_TOOL_NAME_OFF);
++    return np_compat_tool_name(tool);
+ }
+ 
+ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+@@ -160,8 +159,13 @@ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+                "this reads", count, (const void *)array);
+         return RESULT_FAIL;
+     }
++    if (!np_compat_names_readable(array, count)) {
++        NP_ERR("compatsvc: the tool list does not read as this client's layout, so app "
++               "%u gets no tools", appid);
++        return RESULT_FAIL;
++    }
+ 
+     int bypass = mgr[np_compat_enabled_off() + 2] != 0;
+     if (appid && !bypass) {
+         for (uint32_t i = 0; i < count; i++) {
+             const uint8_t *tool = array + (size_t)i * np_compat_tool_stride();
+@@ -191,7 +195,7 @@ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+     int32_t best = 0;
+     for (uint32_t i = 0; i < count; i++) {
+         int32_t prio = *(const int32_t *)(array + (size_t)i * np_compat_tool_stride()
+-                                          + COMPAT_TOOL_PRIORITY_OFF);
++                                          + np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF));
+         if (prio > best) best = prio;
+     }
+ 
+@@ -206,9 +210,9 @@ static int get_compat_tools(uintptr_t request, uintptr_t response) {
+         const char *name = tool_name(tool);
+         if (!name) continue;
+ 
+-        int32_t prio = *(const int32_t *)(tool + COMPAT_TOOL_PRIORITY_OFF);
++        int32_t prio = *(const int32_t *)(tool + np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF));
+         pb_tool(&w, RESP_TOOLS, name,
+-                *(const char *const *)(tool + COMPAT_TOOL_DISPLAY_OFF),
++                *(const char *const *)(tool + np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF)),
+                 active && strcmp(active, name) == 0,
+                 best != 0 && prio != best && prio > 0);
+         if (!w.ok) {
+diff --git a/dylib/hooks/hooks.c b/dylib/hooks/hooks.c
+index af2df36..6dbf382 100644
+--- a/dylib/hooks/hooks.c
++++ b/dylib/hooks/hooks.c
+@@ -132,6 +132,7 @@ int np_hooks_install_all(const struct mach_header_64 *mh, intptr_t slide,
+     np_compat_probe_tool_layout(
+         np_lookup_address(resolved, "CCompatManager::ResolveCompatToolForApp.local_redirect"),
+         np_lookup_address(resolved, "CCompatManager::GetOSListOverrideForApp.oslist_gate"));
++    np_compat_probe_head_shift(np_lookup_address(resolved, "CCompatManager::YldRegisterTool"));
+     np_compat_probe_enabled_off(
+         np_lookup_address(resolved, "CCompatManager::BIsCompatibilityToolEnabled"));
+ 
+diff --git a/dylib/tests/compatcheck.c b/dylib/tests/compatcheck.c
+index c44427e..0db5bf4 100644
+--- a/dylib/tests/compatcheck.c
++++ b/dylib/tests/compatcheck.c
+@@ -121,6 +121,82 @@ static void oslist_cases(void) {
+           "the oslist pair is read by offset rather than by load order");
+ }
+ 
++// YldRegisterTool's opening as a release client and the 1795048523 beta ship it: the
++// beta loads the name from +0x48 instead of +0x40. From NotProton cfad0ba.
++static const uint32_t yld_release[] = {
++    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
++    0xaa0103f4, 0xaa0003f3, 0xf0007fe8, 0xf9401508, 0xb9400108, 0x340000e8, 0x900077c0, 0x91140c00,
++    0x9100a3e2, 0x52800081, 0x9430d72a, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8440ea8, 0xf90017e0,
++};
++static const uint32_t yld_beta[] = {
++    0xd10243ff, 0xa9036ffc, 0xa90467fa, 0xa9055ff8, 0xa90657f6, 0xa9074ff4, 0xa9087bfd, 0x910203fd,
++    0xaa0103f4, 0xaa0003f3, 0xb0008208, 0xf9429d08, 0xb9400108, 0x340000e8, 0xd00079a0, 0x913b3400,
++    0x9100a3e2, 0x52800081, 0x9431a16b, 0x14000002, 0xd2800000, 0xaa1403f5, 0xf8448ea8, 0xf90017e0,
++};
++static uint32_t yld_code[64];
++
++static uintptr_t yld_from(const uint32_t *words, size_t n) {
++    for (int i = 0; i < 64; i++) yld_code[i] = NOP;
++    memcpy(yld_code, words, n * sizeof(*words));
++    return (uintptr_t)yld_code;
++}
++
++static void head_shift_cases(void) {
++    g_tool_shift = 8;
++    g_head_shift = 0;
++    check(np_compat_probe_head_shift(yld_from(yld_release, 24)) == 1 && g_head_shift == 0,
++          "a client with the name at +0x40 keeps the head in place");
++    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x40, "the name stays at +0x40");
++
++    g_tool_shift = 16;
++    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 1 && g_head_shift == 8,
++          "a client that loads the name from +0x48 moves the head by 8");
++    check(np_compat_tool_off(COMPAT_TOOL_NAME_OFF) == 0x48, "the name follows the head");
++    check(np_compat_tool_off(COMPAT_TOOL_GATE_FLAGS_OFF) == 0x2c, "the gate flags follow the head");
++    check(np_compat_tool_off(COMPAT_TOOL_FLAGS_OFF) == 0x30, "the no-app flag follows the head");
++    check(np_compat_tool_off(COMPAT_TOOL_PRIORITY_OFF) == 0x40, "the priority follows the head");
++    check(np_compat_tool_off(COMPAT_TOOL_DISPLAY_OFF) == 0x58, "the display name follows the head");
++    check(np_compat_tool_off(COMPAT_TOOL_INSTALL_OFF) == 0x68, "install keeps the tail shift");
++    check(np_compat_tool_off(0x20) == 0x20, "a field ahead of the head stays");
++
++    g_tool_shift = 0;
++    g_head_shift = 0;
++    check(np_compat_probe_head_shift(yld_from(yld_beta, 24)) == 0 && g_head_shift == 0,
++          "a head that moved further than the tail is refused");
++
++    g_tool_shift = 16;
++    check(np_compat_probe_head_shift(yld_from(yld_beta, 21)) == 0 && g_head_shift == 0,
++          "no name load is refused");
++    check(np_compat_probe_head_shift(0) == 0, "no function is refused");
++    g_tool_shift = 0;
++}
++
++static void unreadable_name_cases(void) {
++    static uint8_t mgr[0x400];
++    uint8_t *list = calloc(2, np_compat_tool_stride());
++    *(uint8_t **)(mgr + COMPAT_MANAGER_TOOL_ARRAY_OFF) = list;
++    *(uint32_t *)(mgr + COMPAT_MANAGER_TOOL_COUNT_OFF) = 2;
++    *(const char **)(list + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) = TOOL_DIR_NAME;
++    *(uint64_t *)(list + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
++        0x7600000000ULL;
++    g_layout_bad = 0;
++    g_checked_array = NULL;
++    check(np_compat_registered_tool(mgr) == NULL, "a list with an unreadable name is not walked");
++    check(np_compat_tool_name(list) == NULL, "and no name is read from it afterwards");
++
++    // A pointer into readable memory that is not a string is no name either.
++    static const uint8_t junk[16] = { 0x01, 0x02, 0xff, 0x00 };
++    *(const uint8_t **)(list + np_compat_tool_stride() + np_compat_tool_off(COMPAT_TOOL_NAME_OFF)) =
++        junk;
++    g_layout_bad = 0;
++    g_checked_array = NULL;
++    check(np_compat_registered_tool(mgr) == NULL, "a name that is not printable is refused");
++
++    g_layout_bad = 0;
++    g_checked_array = NULL;
++    free(list);
++}
++
+ static void enabled_cases(void) {
+     g_enabled_off = COMPAT_MANAGER_ENABLED_OFF;
+ 
+@@ -270,6 +346,8 @@ static void installed_fn_cases(void) {
+ int main(void) {
+     probe_cases();
+     oslist_cases();
++    head_shift_cases();
++    unreadable_name_cases();
+     enabled_cases();
+     manager_cases();
+     installed_fn_cases();
+diff --git a/dylib/tests/compatsvc-check.c b/dylib/tests/compatsvc-check.c
+index 4090e68..e81cf69 100644
+--- a/dylib/tests/compatsvc-check.c
++++ b/dylib/tests/compatsvc-check.c
+@@ -85,6 +85,13 @@ void np_compat_map_tool(void *mgr, uint32_t appid, const char *name) {
+ }
+ 
+ void np_compat_force_enable(void *mgr) { (void)mgr; }
++const char *np_compat_tool_name(const void *tool) {
++    return tool ? *(const char *const *)((const uint8_t *)tool + 0x40) : NULL;
++}
++int np_compat_names_readable(const uint8_t *array, uint32_t count) {
++    (void)array; (void)count;
++    return 1;
++}
+ 
+ const char *np_compat_tool_dir(void) { return "/fake/tool"; }
+ const char *np_compat_tool_commandline(void) { return "/fake/run %verb%"; }
+-- 
+2.54.0 (Apple Git-157)
+

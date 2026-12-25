@@ -1,4 +1,4 @@
-From 90c64f2d7af614007757b9b5b8311e2c3ff0d848 Mon Sep 17 00:00:00 2001
+From 1b6bd4b603dd133e2790eb519a78181cb19319f5 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Mon, 23 Nov 2026 14:07:51 -0500
 Subject: [PATCH] kk: type global loads and stores as uint
@@ -9,7 +9,7 @@ Generated-by: LLM
  1 file changed, 4 insertions(+), 9 deletions(-)
 
 diff --git a/src/kosmickrisp/compiler/msl_type_inference.c b/src/kosmickrisp/compiler/msl_type_inference.c
-index 304aa3b74bd..bb1175906ed 100644
+index 3799f79c0da..c744f67730d 100644
 --- a/src/kosmickrisp/compiler/msl_type_inference.c
 +++ b/src/kosmickrisp/compiler/msl_type_inference.c
 @@ -159,7 +159,6 @@ update_instr_type(struct hash_table *types, nir_instr *instr, ti_type type)

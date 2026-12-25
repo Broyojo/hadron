@@ -1,0 +1,93 @@
+From 6f210f4466282862e46995bcbe69437d31815976 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Thu, 3 Dec 2026 20:01:27 -0500
+Subject: [PATCH] d3d9: Size the device window for the mode before setting it,
+ as Windows' D3D9 does
+
+Windows gives a window its monitor's new DPI only when the window next moves
+or is sized, with WM_DPICHANGED. Its D3D9 sizes the device window before it
+changes the mode, so the window covers the new screen without moving again
+and keeps its DPI: on Windows 11 at 200% a D3D9 window in a 1920x1080 mode
+reports 192 and gets no WM_DPICHANGED, while the monitor is at 168.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ windows/d3d9/src/fullscreen.rs | 47 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/windows/d3d9/src/fullscreen.rs b/windows/d3d9/src/fullscreen.rs
+index 1012f61..10968ed 100644
+--- a/windows/d3d9/src/fullscreen.rs
++++ b/windows/d3d9/src/fullscreen.rs
+@@ -1041,6 +1041,9 @@ pub fn enter(hwnd: *mut c_void, manage_window: bool, mode: Option<ModeRequest>)
+         mode: None,
+         manage_window,
+     };
++    if !window_changes_suppressed(&saved) {
++        size_window_for_mode(hwnd, &saved, mode);
++    }
+     let outcome = set_requested_mode(mode);
+     saved.mode = outcome.mode_in_place();
+     let placement = if window_changes_suppressed(&saved) {
+@@ -1065,6 +1068,9 @@ pub fn enter(hwnd: *mut c_void, manage_window: bool, mode: Option<ModeRequest>)
+ /// session.
+ pub fn update(saved: &mut SavedWindow, mode: Option<ModeRequest>) {
+     let _driving = DrivingGuard::new(saved.hwnd);
++    if !window_changes_suppressed(saved) {
++        size_window_for_mode(saved.hwnd, saved, mode);
++    }
+     let outcome = set_requested_mode(mode);
+     saved.mode = outcome.mode_in_place();
+     let placement = if window_changes_suppressed(saved) {
+@@ -1212,6 +1218,47 @@ const fn fullscreen_exstyle(exstyle: u32) -> u32 {
+ /// on its next `SetWindowPos`, so this is also what puts the `NSWindow` onto
+ /// the physical monitor once the mode is in place. Returns where the window
+ /// went, for the caller's transition line.
++/// Give the window the mode's size at the monitor's corner before the mode is set, as Windows' D3D9 does.
++///
++/// Windows hands a window its monitor's new DPI only when the window is next
++/// moved or sized, with `WM_DPICHANGED`. Its D3D9 sizes the device window
++/// before it changes the mode, so the window covers the new screen without
++/// moving again and keeps the DPI it had: measured on Windows 11 at 200%, a
++/// D3D9 window in a 1920×1080 mode reports 192 and gets no `WM_DPICHANGED`,
++/// where the monitor and any new window are at 168 (findings #86). Only a
++/// mode that fits the current monitor is set up this way: for a program the
++/// mode is enlarged for, its window would briefly be larger than the screen,
++/// and such a window's DPI is fixed anyway. [`apply_fullscreen_window`] then
++/// finds the window in place.
++fn size_window_for_mode(hwnd: *mut c_void, saved: &SavedWindow, mode: Option<ModeRequest>) {
++    let Some(mode) = mode else { return };
++    let Some(monitor) = primary_monitor_rect() else {
++        return;
++    };
++    let (width, height) = (i32::try_from(mode.width), i32::try_from(mode.height));
++    let (Ok(width), Ok(height)) = (width, height) else {
++        return;
++    };
++    if width > monitor.width() || height > monitor.height() {
++        return;
++    }
++    let _driving = DrivingGuard::new(hwnd);
++    set_window_long(hwnd, GWL_STYLE, fullscreen_style(saved.style));
++    set_window_long(hwnd, GWL_EXSTYLE, fullscreen_exstyle(saved.exstyle));
++    let rect = Rect {
++        left: monitor.left,
++        top: monitor.top,
++        right: monitor.left + width,
++        bottom: monitor.top + height,
++    };
++    set_window_pos(
++        hwnd,
++        core::ptr::null_mut(),
++        rect,
++        SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER,
++    );
++}
++
+ fn apply_fullscreen_window(hwnd: *mut c_void, saved: &SavedWindow) -> WindowPlacement {
+     let _driving = DrivingGuard::new(hwnd);
+     let style = fullscreen_style(saved.style);
+-- 
+2.54.0 (Apple Git-157)
+

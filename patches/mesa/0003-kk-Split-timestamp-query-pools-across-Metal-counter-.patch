@@ -1,25 +1,29 @@
-From 456c639c2c4ee4b57d8734c6ad4c7e3d5eb95947 Mon Sep 17 00:00:00 2001
+From fbd3e049fa1afc0c55ab0fcc3d12bfb7437b0f61 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Wed, 30 Sep 2026 18:54:54 -0400
 Subject: [PATCH] kk: Split timestamp query pools across Metal counter heaps
 
 Generated-by: LLM
 ---
- src/kosmickrisp/vulkan/kk_query_pool.c | 49 ++++++++++++++++++--------
+ src/kosmickrisp/vulkan/kk_query_pool.c | 53 +++++++++++++++++---------
  src/kosmickrisp/vulkan/kk_query_pool.h |  5 ++-
- 2 files changed, 38 insertions(+), 16 deletions(-)
+ 2 files changed, 40 insertions(+), 18 deletions(-)
 
 diff --git a/src/kosmickrisp/vulkan/kk_query_pool.c b/src/kosmickrisp/vulkan/kk_query_pool.c
-index 104d73d7279..ac4d1a3899f 100644
+index 732e477d343..d2f7aec7411 100644
 --- a/src/kosmickrisp/vulkan/kk_query_pool.c
 +++ b/src/kosmickrisp/vulkan/kk_query_pool.c
-@@ -200,12 +200,27 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
+@@ -198,14 +198,29 @@ kk_CreateQueryPool(VkDevice device, const VkQueryPoolCreateInfo *pCreateInfo,
+       }
+    } else if (kk_pool_is_ts(pool)) {
        if (!pdev->settings.gpu_capture_enabled) {
-          /* Timestamps are sampled into a Metal counter heap (one entry per query)
-           * and resolved into `bo` after the GPU writes them. */
+-         /* Timestamps are sampled into a Metal counter heap (one entry per
+-          * query) and resolved into `bo` after the GPU writes them. */
 -         pool->ts.heap = mtl_new_timestamp_counter_heap(dev->mtl_handle,
 -                                                        pool->vk.query_count);
 -         if (pool->ts.heap == NULL) {
++         /* Timestamps are sampled into a Metal counter heap (one entry per query)
++          * and resolved into `bo` after the GPU writes them. */
 +         pool->ts.heap_count =
 +            DIV_ROUND_UP(pool->vk.query_count, KK_TS_HEAP_ENTRIES);
 +         pool->ts.heaps = vk_zalloc2(&dev->vk.alloc, pAllocator,
@@ -59,7 +63,7 @@ index 104d73d7279..ac4d1a3899f 100644
     }
  
     kk_destroy_bo(dev, pool->bo);
-@@ -377,12 +395,13 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -435,12 +453,13 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
        return;
     }
  
@@ -75,7 +79,7 @@ index 104d73d7279..ac4d1a3899f 100644
  
     if (cmd->metal.render) {
        /* If we've already issued a timestamp write for a render stage, reuse it
-@@ -391,7 +410,7 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -449,7 +468,7 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
        bool reused = false;
        util_dynarray_foreach(&cmd->ts_stage_map, struct kk_ts_stage_entry,
                              entry) {
@@ -84,7 +88,7 @@ index 104d73d7279..ac4d1a3899f 100644
              heap_index = entry->index;
              reused = true;
              break;
-@@ -399,13 +418,13 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -457,13 +476,13 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
        }
  
        if (!reused) {
@@ -102,7 +106,7 @@ index 104d73d7279..ac4d1a3899f 100644
        }
     } else {
        /* compute encoder active or nothing active. If the latter, the write will
-@@ -417,14 +436,14 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
+@@ -475,14 +494,14 @@ kk_CmdWriteTimestamp2(VkCommandBuffer commandBuffer,
                        kk_query_report_addr(dev, pool, query),
                        (uint32_t)LIBKK_QUERY_UNAVAILABLE);
  

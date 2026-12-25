@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Wed, 23 Dec 2026 13:44:50 -0500
+Subject: [PATCH] winemac.drv: Keep a minimized window's last frame for the
+ Dock.
+
+When macOS minimizes a window (Cmd-M, the yellow button), win32u gives it
+its small minimized caption rect at -32000,-32000, and the surface and
+client views were updated to it while AppKit kept the window at its full
+size in the Dock: its thumbnail went black. Leave the contents and the
+client view as they were while the window is minimized.
+
+The surface keeps a minimized flag for that, set when the surface is made
+and from WindowPosChanged. The flush must not ask win32u for the window's
+style: win32u flushes with the surface lock held, and apply_window_pos
+holds the user lock while it takes the surface lock to set a shape, so a
+layered window whose attributes change while another thread flushes
+surfaces deadlocked the two (an Unreal Engine splash screen, findings
+#137 and #141).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ dlls/winemac.drv/macdrv.h  |  1 +
+ dlls/winemac.drv/surface.c | 32 +++++++++++++++++++++++++++++++-
+ dlls/winemac.drv/window.c  |  5 +++++
+ 3 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 7a4084ba50..69ad546e99 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -199,6 +199,7 @@ extern void macdrv_SetLayeredWindowAttributes(HWND hwnd, COLORREF key, BYTE alph
+ extern BOOL macdrv_GetWindowStyleMasks(HWND hwnd, UINT style, UINT ex_style, UINT *style_mask, UINT *ex_style_mask);
+ extern struct client_surface *macdrv_CreateClientSurface(HWND hwnd, int pixel_format, BOOL raw);
+ extern BOOL macdrv_CreateWindowSurface(HWND hwnd, BOOL layered, const RECT *surface_rect, struct window_surface **surface);
++extern void macdrv_surface_set_minimized(struct window_surface *window_surface, BOOL minimized);
+ extern void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT swp_flags,
+                                     const struct window_rects *new_rects, struct window_surface *surface);
+ extern void macdrv_DestroyCursorIcon(HCURSOR cursor);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 70dfcac6a5..91a2daaa3b 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -48,6 +48,7 @@ struct macdrv_window_surface
+     IOSurfaceRef            front_buffer;
+     IOSurfaceRef            back_buffer;
+     vImage_Buffer           shape_mask;
++    LONG                    minimized;  /* the window is minimized: keep the last frame */
+ };
+ 
+ static struct macdrv_window_surface *get_mac_surface(struct window_surface *surface);
+@@ -141,6 +142,14 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+ 
+     if (shape_changed && shape_bits) update_shape(&surface->shape_mask, shape_info, shape_bits);
+ 
++    /* A minimized window's surface is its small caption bar at -32000,-32000. AppKit keeps the
++     * window at its size in the Dock and shows its contents there: leave them as they were, the
++     * last frame before it was minimized, as Windows shows a minimized window's thumbnail.
++     * win32u flushes with the surface lock held, and holds its user lock while it takes the
++     * surface lock to set a shape, so the flush must not ask win32u for the window's style: it
++     * reads what macdrv_surface_set_minimized was told. */
++    if (ReadNoFence(&surface->minimized)) return TRUE;
++
+     IOSurfaceLock(io_surface, 0, NULL);
+     if (use_alpha)
+     {
+@@ -283,17 +292,37 @@ static struct window_surface *create_surface(HWND hwnd, WineWindow *window, cons
+ }
+ 
+ 
++/***********************************************************************
++ *              macdrv_surface_set_minimized
++ *
++ * Tell a surface whether its window is minimized, for macdrv_surface_flush.
++ */
++void macdrv_surface_set_minimized(struct window_surface *window_surface, BOOL minimized)
++{
++    struct macdrv_window_surface *surface = get_mac_surface(window_surface);
++
++    if (surface) InterlockedExchange(&surface->minimized, !!minimized);
++}
++
++
+ /***********************************************************************
+  *              CreateWindowSurface   (MACDRV.@)
+  */
+ BOOL macdrv_CreateWindowSurface(HWND hwnd, BOOL layered, const RECT *surface_rect, struct window_surface **surface)
+ {
++    BOOL minimized = !!(NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE);
+     struct window_surface *previous;
+     struct macdrv_win_data *data;
+ 
+     TRACE("hwnd %p, layered %u, surface_rect %s, surface %p\n", hwnd, layered, wine_dbgstr_rect(surface_rect), surface);
+ 
+-    if ((previous = *surface) && previous->funcs == &macdrv_surface_funcs) return TRUE;
++    /* win32u minimizes a window by setting WS_MINIMIZE before it moves the window to its
++     * minimized rect, so the style already says so here. */
++    if ((previous = *surface) && previous->funcs == &macdrv_surface_funcs)
++    {
++        macdrv_surface_set_minimized(previous, minimized);
++        return TRUE;
++    }
+     if (!(data = get_win_data(hwnd))) return TRUE; /* use default surface */
+     if (previous) window_surface_release(previous);
+ 
+@@ -304,6 +333,7 @@ BOOL macdrv_CreateWindowSurface(HWND hwnd, BOOL layered, const RECT *surface_rec
+     }
+ 
+     *surface = create_surface(hwnd, data->cocoa_window, surface_rect);
++    macdrv_surface_set_minimized(*surface, minimized);
+ 
+     release_win_data(data);
+     return TRUE;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 778cf0f6a3..efd2362300 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1174,6 +1174,9 @@ static void macdrv_client_surface_update(struct client_surface *client)
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    /* Leave the view of a minimized window where it was, showing its last frame in the Dock (see
++     * macdrv_surface_flush); the window's restored rects put it back. */
++    if (NtUserGetWindowLongW(toplevel, GWL_STYLE) & WS_MINIMIZE) return;
+     if (!(data = get_win_data(toplevel))) return;
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+@@ -1760,6 +1763,8 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+     TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);
+ 
++    if (surface) macdrv_surface_set_minimized(surface, new_style & WS_MINIMIZE);
++
+     if (!data->cocoa_window) goto done;
+ 
+     if (data->on_screen)
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,4 +1,4 @@
-From 02004f496732fdbb86549ed65ed12aa1d10f5327 Mon Sep 17 00:00:00 2001
+From 37e19610b851cd11123eddfdc0f004ee2328be49 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 15:20:51 -0400
 Subject: [PATCH] kk: Scalarize clip and cull distance loads

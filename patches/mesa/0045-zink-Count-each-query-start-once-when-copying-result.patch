@@ -1,4 +1,4 @@
-From 1ba21438aa92d0dd1576c1e30612331634f521b8 Mon Sep 17 00:00:00 2001
+From a01cfe5379c5c5d4aed6c3863d832a347572aa1d Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Fri, 2 Oct 2026 23:02:04 -0400
 Subject: [PATCH] zink: Count each query start once when copying results from

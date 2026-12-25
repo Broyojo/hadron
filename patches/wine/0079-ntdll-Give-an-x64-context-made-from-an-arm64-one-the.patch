@@ -1,0 +1,42 @@
+From e02f13033790c83c5576ee6538076aa20803c6c0 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Mon, 14 Dec 2026 10:47:11 -0500
+Subject: [PATCH] ntdll: Give an x64 context made from an arm64 one the default
+ x87 control word.
+
+An arm64 context has no x87 control, status or tag word, so
+context_arm_to_x64() left them at zero. A control word of zero unmasks
+every x87 exception and sets the precision to 24 bits. The context an
+x64 program's exception handler gets is made this way, and so is the
+one the emulator resumes from, so after a thread's first exception its
+x87 arithmetic ran at single precision for good.
+
+Unity's Mono computes Math.Sqrt with FSQRT, and catches null references
+with a vectored handler. In Kerbal Space Program, on the runs where the
+main thread's control word had gone to 0 during loading, Math.Sqrt(1.7)
+gave 0x3ff4dc87e0000000 instead of 0x3ff4dc87d61451da, and the terrain
+code then indexed its height maps out of range (vector lengths from
+Math.Sqrt feed Math.Asin, which gives NaN past 1, and (int)NaN is the
+index). The game never left its loading screen.
+
+Use 0x27f, the control word Windows starts a thread with, as
+capture_context() already does for RtlCaptureContext().
+---
+ dlls/ntdll/unwind.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/dlls/ntdll/unwind.h b/dlls/ntdll/unwind.h
+index 1341f4b6fc..7ddcf3b532 100644
+--- a/dlls/ntdll/unwind.h
++++ b/dlls/ntdll/unwind.h
+@@ -202,6 +202,7 @@ static inline void context_arm_to_x64( ARM64EC_NT_CONTEXT *ec_ctx, const ARM64_N
+     ec_ctx->AMD64_SegSs  = 0x2b;
+     ec_ctx->AMD64_EFlags = cpsr_to_eflags( arm_ctx->Cpsr );
+     ec_ctx->AMD64_MxCsr  = ec_ctx->AMD64_MxCsr_copy = fpcsr_to_mxcsr( arm_ctx->Fpcr, arm_ctx->Fpsr );
++    ec_ctx->AMD64_ControlWord = 0x27f;
+ 
+     ec_ctx->X8    = arm_ctx->X8;
+     ec_ctx->X0    = arm_ctx->X0;
+-- 
+2.54.0 (Apple Git-157)
+

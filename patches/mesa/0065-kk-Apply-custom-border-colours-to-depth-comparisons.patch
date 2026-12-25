@@ -1,4 +1,4 @@
-From cdd357e1624a350d572fd70f50a1837f082e030f Mon Sep 17 00:00:00 2001
+From fd1c460248e02539a0ef856609a66afb2bf2d5e0 Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 20:08:12 -0400
 Subject: [PATCH] kk: Apply custom border colours to depth comparisons

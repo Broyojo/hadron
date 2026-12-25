@@ -1,0 +1,215 @@
+#!/bin/sh
+# Stop a test job at the first GPU restart, before a run of them takes the Mac down.
+#
+# On 2026-12-14 a Vulkan CTS list made the GPU restart 840 times in 13 minutes: the kernel denied
+# each test process its submissions after two restarts, the runner started the next one, and
+# WindowServer, whose own work was lost with every restart, stopped checking in until macOS's
+# watchdog panicked the kernel (docs/findings.md #126). The kernel logs every restart, the first
+# one 24 seconds into the list, so a job can be stopped at the first.
+#
+# Usage:
+#   scripts/gpu-tripwire check
+#       Exit 1, saying why, when the tripwire has tripped or the GPU restarted or hung in the last
+#       10 minutes; 0 otherwise. Every guarded runner asks before it starts GPU work.
+#   scripts/gpu-tripwire guard <pid> <log file> --pgid <pgid>
+#   scripts/gpu-tripwire guard <pid> <log file> --wineprefix <prefix> --wineserver <wineserver>
+#       Watch the system log while <pid> runs. At the first GPU restart or hang, leave the marker,
+#       stop the job and exit 3: the process group <pgid> (scripts/cts.sh puts its runner in one),
+#       or the Wine session of <prefix>, as Steam's Stop does (scripts/play). Only that job: a
+#       group the guard itself is in is refused. Exits 0 when <pid> has ended. If the log stream
+#       ends while the job runs, the job is unguarded, and is stopped too (exit 4, no marker).
+#   scripts/gpu-tripwire status
+#       Print the marker and exit 1 if the tripwire has tripped; exit 0 if not.
+#   scripts/gpu-tripwire clear
+#       Remove the marker. A person does this, at a terminal, once the cause is understood: an
+#       agent never does.
+#
+# What counts, from the kernel log of the panic: the scheduler's GPURestartBegin (one per restart),
+# its "Deny submissions" for a process with too many, the AGX driver's channel errors, and
+# Metal's "Caused GPU Hang" in any process (WindowServer's was the first sign there).
+#
+# The marker is machine-wide, in ~/Library/Application Support/Hadron, so a checkout and every
+# runtime copy see it. For tests: HADRON_GPU_TRIPWIRE_MARKER is another marker file, and
+# HADRON_GPU_TRIPWIRE_LOG a program run in place of /usr/bin/log, with the same arguments
+# (tests/mac/test-gpu-tripwire.sh).
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$ROOT/scripts/paths.sh"
+MARKER="${HADRON_GPU_TRIPWIRE_MARKER:-$HADRON_SUPPORT/gpu-tripwire-tripped}"
+LOG="${HADRON_GPU_TRIPWIRE_LOG:-/usr/bin/log}"
+QUIET=10m   # how long the GPU must have been quiet before a job starts
+
+# The kernel's lines come from process "kernel" (IOGPUFamily, AGXG16G on the mini); Metal's from
+# the process whose command buffer was lost. log logs its own arguments, which name these words:
+# its own lines are left out.
+PREDICATE='(process == "kernel" AND (eventMessage CONTAINS "GPURestartBegin" OR eventMessage CONTAINS "Deny submissions" OR eventMessage CONTAINS "AGX: Channel error")) OR (process != "log" AND eventMessage CONTAINS "Caused GPU Hang")'
+PATTERN='GPURestartBegin|Deny submissions|AGX: Channel error|Caused GPU Hang'
+
+# The matching log lines on standard input: entries only (they start with their date), not
+# log's header or its own lines.
+matches() {
+    grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} ' | grep -v '^[^ ]* [^ ]* [A-Za-z]* *log\[' | grep -E "$PATTERN"
+}
+
+# Matching entries from the stored log: <log show arguments>. Fails when the log cannot be read.
+recent() {
+    _out=$("$LOG" show --style compact --predicate "$PREDICATE" "$@" 2>&1) || {
+        echo "gpu-tripwire: cannot read the system log: $_out" >&2
+        return 1
+    }
+    printf '%s\n' "$_out" | matches
+    return 0
+}
+
+tripped() {
+    [ -e "$MARKER" ]
+}
+
+refuse_if_tripped() {
+    tripped || return 0
+    echo "gpu-tripwire: tripped; nothing that uses the GPU starts until a person clears it (scripts/gpu-tripwire clear):" >&2
+    sed 's/^/    /' "$MARKER" >&2
+    return 1
+}
+
+check() {
+    refuse_if_tripped || return 1
+    found=$(recent --last "$QUIET") || return 1
+    if [ -n "$found" ]; then
+        echo "gpu-tripwire: the GPU restarted or hung in the last $QUIET; wait until it has been quiet that long:" >&2
+        printf '%s\n' "$found" | tail -3 | cut -c1-300 | sed 's/^/    /' >&2
+        return 1
+    fi
+    return 0
+}
+
+guard() {
+    pid=$1 glog=$2 mode= pgid= prefix= wineserver=
+    shift 2 || usage
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --pgid) mode=pgid pgid=$2; shift 2 ;;
+            --wineprefix) mode=prefix prefix=$2; shift 2 ;;
+            --wineserver) wineserver=$2; shift 2 ;;
+            *) usage ;;
+        esac
+    done
+    case "$pid" in ''|*[!0-9]*) usage ;; esac
+    case "$mode" in
+        pgid)
+            case "$pgid" in ''|*[!0-9]*|0|1) refuse "not a process group: $pgid" ;; esac
+            # Never the group that started the guard: stopping it would stop the caller, which
+            # from Steam is Steam.
+            [ "$pgid" != "$(ps -o pgid= -p $$ | tr -d ' ')" ] ||
+                refuse "will not guard process group $pgid, which the guard itself is in" ;;
+        prefix)
+            # The prefix may not exist yet: a first launch makes it.
+            [ -n "$prefix" ] && [ -x "$wineserver" ] || refuse "needs a prefix and its wineserver" ;;
+        *) usage ;;
+    esac
+    what="pid $pid, $( [ "$mode" = pgid ] && echo "process group $pgid" || echo "Wine prefix $prefix")"
+
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/gpu-tripwire.XXXXXX") || exit 2
+    stream= watcher=
+    trap 'cleanup' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
+    fifo="$dir/stream"
+    mkfifo "$fifo" || exit 2
+    # Restarts between the job's start and the stream's are looked up in the stored log.
+    since=$(date -v-2S '+%Y-%m-%d %H:%M:%S')
+    "$LOG" stream --style compact --predicate "$PREDICATE" > "$fifo" 2> "$dir/stream.err" &
+    stream=$!
+    exec 3< "$fifo"
+    echo "$(date +%H:%M:%S) gpu-tripwire: guarding $what" >> "$glog"
+    # When the job ends, a line in the stream ends the guard (the stream itself never ends).
+    (
+        while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+        echo "gpu-tripwire: job ended" > "$fifo"
+    ) &
+    watcher=$!
+
+    sleep 1
+    gap=$(recent --start "$since") || { stop_job "the system log could not be read"; exit 4; }
+    [ -z "$gap" ] || trip "$(printf '%s\n' "$gap" | head -1)"
+
+    while IFS= read -r line <&3; do
+        case "$line" in
+            "gpu-tripwire: job ended") echo "$(date +%H:%M:%S) gpu-tripwire: job ended, no GPU restart" >> "$glog"; exit 0 ;;
+        esac
+        hit=$(printf '%s\n' "$line" | matches)
+        [ -z "$hit" ] || trip "$hit"
+    done
+    # The stream ended on its own: the job runs on unguarded.
+    kill -0 "$pid" 2>/dev/null || exit 0
+    stop_job "the log stream ended ($(head -c 300 "$dir/stream.err" | tr '\n' ' '))"
+    exit 4
+}
+
+refuse() {  # <why>: the job runs unguarded, and its log says so
+    echo "$(date +%H:%M:%S) gpu-tripwire: $1; not guarding" | tee -a "$glog" >&2
+    exit 2
+}
+
+cleanup() {
+    [ -z "$watcher" ] || kill "$watcher" 2>/dev/null
+    [ -z "$stream" ] || kill "$stream" 2>/dev/null
+    exec 3<&- 2>/dev/null
+    rm -rf "$dir"
+}
+
+stop_job() {  # <why>
+    echo "$(date +%H:%M:%S) gpu-tripwire: $1; stopping $what" | tee -a "$glog" >&2
+    case "$mode" in
+        pgid)
+            # At once and for good: every second costs restarts, and test processes left alive
+            # keep submitting.
+            kill -KILL -- "-$pgid" 2>/dev/null ;;
+        prefix)
+            WINEPREFIX="$prefix" "$wineserver" -k 2>/dev/null
+            sleep 2
+            # What is left is the session the guard watches (scripts/steam-run, which stops the
+            # prefix on TERM, or play's Wine process).
+            kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null ;;
+    esac
+}
+
+trip() {  # <first matching log line>
+    if ! tripped; then
+        {
+            echo "tripped: $(date '+%Y-%m-%d %H:%M:%S')"
+            echo "job: $what (log $glog)"
+            echo "first sign: $(printf '%s' "$1" | cut -c1-400)"
+            echo "a person clears this with scripts/gpu-tripwire clear, once the cause is understood"
+        } > "$MARKER.new.$$" && mv -f "$MARKER.new.$$" "$MARKER"
+    fi
+    stop_job "GPU restart or hang: $(printf '%s' "$1" | cut -c1-300)"
+    osascript -e 'display notification "A GPU restart stopped the test. Nothing GPU-heavy starts until scripts/gpu-tripwire clear." with title "Hadron GPU tripwire"' 2>/dev/null
+    exit 3
+}
+
+clear_marker() {
+    tripped || { echo "gpu-tripwire: not tripped"; return 0; }
+    cat "$MARKER"
+    if [ ! -t 0 ]; then
+        echo "gpu-tripwire: clear it at a terminal, after reading the cause" >&2
+        return 1
+    fi
+    printf 'Type "clear" if the cause is understood and the job will not run again as it was: '
+    read -r answer
+    [ "$answer" = clear ] || { echo "left as it is"; return 1; }
+    rm -f "$MARKER" && echo "cleared"
+}
+
+usage() {
+    sed -n '/^# Usage:/,/^# What counts/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2
+    exit 2
+}
+
+case "${1:-}" in
+    check) check ;;
+    guard) shift; guard "$@" ;;
+    status) if tripped; then cat "$MARKER"; exit 1; fi; echo "gpu-tripwire: not tripped" ;;
+    clear) clear_marker ;;
+    *) usage ;;
+esac

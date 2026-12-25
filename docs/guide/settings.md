@@ -67,7 +67,7 @@ run as a command.
 
 | Setting | What it does |
 |---|---|
-| `HADRON_PRECISE_SCROLLING=1` | Sends fractions of a wheel notch, for smooth scrolling in programs that scale by the wheel's movement. By default Hadron sends whole notches, which every game handles. |
+| `HADRON_PRECISE_SCROLLING=1` | Sends a trackpad's scrolling in fractions of a wheel notch, as a precision touchpad does on Windows, so that a program that handles them scrolls smoothly. By default a trackpad's movement is added up into whole notches, which is what games count, and a notch is sent once a notch's worth of movement has built up, as Windows does for a program that asks for whole notches: with fractions, a game that reads each wheel message on its own does nothing for a slow swipe and jumps for a fast one. A mouse wheel sends one notch per click either way. |
 
 ### Logs
 
@@ -91,6 +91,19 @@ While a game runs, Hadron's watchdog logs its memory use once a second and prote
 Values are whole numbers. An invalid value stops the game from starting, so that it never runs
 unguarded by mistake.
 
+`HADRON_GPU_TRIPWIRE=1` is for testing Hadron's graphics drivers. The game does not start after the
+GPU has restarted in the last 10 minutes, and the first GPU restart while it runs stops it, as
+Steam's Stop would, and keeps further tests from starting until it is cleared at a terminal with
+`~/Library/Application\ Support/Hadron/runtime/scripts/gpu-tripwire clear` (`scripts/gpu-tripwire
+clear` in a checkout). A GPU that keeps restarting can freeze the whole Mac. Its log is the game's `.gpu.log` in
+`~/Library/Logs/Hadron`.
+
+### Speed
+
+| Setting | What it does |
+|---|---|
+| `HADRON_MSYNC=0` | Turns off msync, which is on by default. msync lets a game's threads signal and wait for each other without asking Wine's server each time, as Proton does on Linux with ntsync; games whose threads hand work to each other many times a frame (most Unity games) use less CPU. It applies when the game's Wine starts: quit the game and wait a few seconds before starting it with or without the setting. For checking whether msync is behind a problem: if a game runs better with it off, tell us which game. |
+
 ### Compatibility
 
 | Setting | What it does |
@@ -100,18 +113,27 @@ unguarded by mistake.
 
 ### The x86 translator (FEX)
 
-FEX reads its options from `FEX_` variables, and Hadron passes all of them on. Two that help when
+FEX reads its options from `FEX_` variables, and Hadron passes all of them on. Some that help when
 a game misbehaves:
 
 | Setting | What it does |
 |---|---|
+| `HADRON_HARDWARE_TSO=0` | Turns off the Mac's x86 memory ordering mode for the game's threads, so the translator orders memory accesses in software instead, which is slower. It is on by default; the two modes keep separate caches of translated code. For checking whether the mode is behind a problem. |
 | `FEX_DISKCACHE=0` | Turns off FEX's cache of translated code. The cache is on by default and kept in the game's prefix, up to 4 GiB per cache file, so later starts translate less. Turning it off rules the cache out. |
+| `FEX_X87REDUCEDPRECISION=0` | Computes x87 floating point, which 32-bit programs use, at its full 80 bits. Hadron sets it to `1`, double precision, which is what a 32-bit program gets on Windows unless it asks for more, and many times faster; sine, cosine and similar functions can then differ from Windows in the last digits, and converting an out-of-range number to an integer gives a different result. For a 32-bit game whose physics or numbers come out wrong. |
 | `FEX_SMCCHECKS=full` | Checks code for changes before every run, for programs that rewrite their own code. Slow. The default is `mtrack`. |
+
+### Shader caches
+
+| Setting | What it does |
+|---|---|
+| `MESA_SHADER_CACHE_MAX_SIZE=<size>` | The most the graphics driver's cache of compiled shaders may take for one game, as `512M` or `8G`; 8G by default. Past it, the oldest shaders are dropped and compile again when next used. |
+| `MESA_SHADER_CACHE_DISABLE=1` | Turns the driver's shader cache off, so every start compiles every shader. Rules the cache out. |
 
 ## Settings that are not variables
 
-**Retina mode** is a setting in each prefix's Windows registry, not an environment variable, so it
-cannot go in launch options or games.conf. See
+**Retina mode** and the **scaling** (192 DPI, 200%, by default on a Retina display) are settings in each prefix's
+Windows registry, not environment variables, so they cannot go in launch options or games.conf. See
 [Performance and display](./performance#retina-mode).
 
 ## For developers

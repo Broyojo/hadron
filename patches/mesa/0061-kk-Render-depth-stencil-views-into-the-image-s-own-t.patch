@@ -1,4 +1,4 @@
-From 6e3caaaecac41cfb36000593c42e1e1359395bd9 Mon Sep 17 00:00:00 2001
+From 259d89675b90bd10e2e1abeae5e0a58836f1d65a Mon Sep 17 00:00:00 2001
 From: Broyojo <dha@xoba.com>
 Date: Sat, 3 Oct 2026 17:28:19 -0400
 Subject: [PATCH] kk: Render depth/stencil views into the image's own texture
