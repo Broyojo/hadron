@@ -24,7 +24,8 @@ To play the Windows version through Hadron instead:
 
 1. Right-click the game in your library and choose **Properties**.
 2. Go to **Compatibility**.
-3. Tick **Force the use of a specific Steam Play compatibility tool**. Hadron is selected for you.
+3. Open **Select compatibility tool** and choose **Hadron**. (Its default is the game's Mac
+   version; you don't need the **Show all compatibility tools** switch.)
 
 Steam then downloads the Windows build. This is the same setting Proton uses on Linux; Portal and
 Portal 2 were played this way.
