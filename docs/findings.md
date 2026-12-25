@@ -6878,6 +6878,44 @@ scroll with. The manifest settings above are not read: a program that declares
 `highResolutionScrollingAware` could get multiples of 40 with them. What a
 precision touchpad sends for a given swipe (#91's open question) is still not measured.
 
+**Scrolling down jumped up one step (fixed, wine 0094, 24 Dec).** On 912f420, in Subnautica, with a
+trackpad: "when scrolling it sometimes goes up for a moment but then continues in the direction
+down". The cause was winemac's whole-notch code, which is upstream Wine's.
+
+- *What it did.* It rounded the movement it had added up *away* from zero (`ceil`), so any movement
+  at all sent a whole notch at once. The rest was kept as a debt of the opposite sign. A trackpad
+  often reports a small movement against the scroll while the fingers rest or lift. Wine's
+  reversal rule then cleared the debt, added the small movement, and `ceil` made a whole notch of
+  it in the wrong direction. The next movement in the scroll's direction counted as a reversal
+  again, so the scroll went on.
+- *What Windows does* (measured on a virtual precision touchpad, branch
+  `trackpad-windows-measured`). For a program that asks for whole notches
+  (`ultraHighResolutionScrollingAware` false), it sends a notch only once 120 of movement has
+  built up, and drops what is left at the end of a swipe.
+- *Fix.* Round toward zero: send `120 * trunc(sum / 120)`, and keep the remainder, which is under
+  a notch, with the movement's sign. It is still cleared when the direction reverses or after 1 s
+  without scrolling. A clicky wheel is unchanged: its detents arrive as exactly 120 each.
+- *Measured* with `wheel-log.exe` on the mini, the same macagent sequence on the installed 912f420
+  and on the 476d1d3 package's runtime (window at 1100,650). Up is positive and down negative, in
+  macagent's `tscroll` pixels. The logs are in `rc042/wheel/base912b.txt` and `new476.txt`.
+
+| Sequence | 912f420 (`ceil`) | 476d1d3 (round toward zero) |
+|---|---|---|
+| 3 wheel clicks down | 3 × -120 | 3 × -120 |
+| -120 px in 20 events, +2 px, -120 px in 20 | 4 down, **1 up**, 4 down | 8 down |
+| -8 px in 4 events | 1 × -120 | nothing |
+| -30 px in 10 events | 1 × -120 | 1 × -120 |
+| +120 px in 20, -1 px, +120 px in 20 | 4 up, **1 down**, 4 up | 8 up |
+| -60 px in 10, +3, -60, +1, -60 | 2 down, **1 up**, 2 down, **1 up**, 2 down | 6 down |
+| 3 wheel clicks up | 3 × 120 | 3 × 120 |
+
+- *The cost.* A swipe of less than a notch's movement (30 of macOS's pixels, after its own
+  acceleration) now sends nothing, as on Windows for such a program; before, it sent a notch. If
+  real trackpads feel unresponsive at slow speed, the scale is the place to look (item 5 on the
+  measurement branch), not the rounding.
+- *Not changed.* A small movement against the scroll still clears the remainder (under a notch),
+  so the next notch in the scroll's direction can come up to one notch's movement later.
+
 ## Ultimate Custom Night's tooltips had stray dots after r and f: Wine measured monochrome glyphs as grey ones (fixed, #140)
 
 On the 0.4.2 candidate (`d9d7b6a`) the character tooltips of Ultimate Custom Night (Clickteam
