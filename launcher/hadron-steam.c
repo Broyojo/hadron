@@ -103,8 +103,10 @@ static void keep_vc_runtime_versions(void)
 
 static void register_steam_process( const WCHAR *steam_dir )
 {
+    static const REGSAM views[] = { KEY_WOW64_64KEY, KEY_WOW64_32KEY };
     WCHAR path[MAX_PATH];
     HKEY key;
+    int i;
 
     if (RegCreateKeyExW( HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess", 0, NULL, 0,
                          KEY_ALL_ACCESS, NULL, &key, NULL )) return;
@@ -122,6 +124,16 @@ static void register_steam_process( const WCHAR *steam_dir )
     swprintf( path, MAX_PATH, L"%ls\\steam.exe", steam_dir );
     set_string( key, L"SteamExe", path );
     RegCloseKey( key );
+
+    /* Where Steam is installed, as Steam's installer records it machine-wide. Some games read
+     * it before they start (Red Alert 3); a 32-bit one sees only the 32-bit view. */
+    for (i = 0; i < 2; i++)
+    {
+        if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, L"Software\\Valve\\Steam", 0, NULL, 0,
+                             KEY_SET_VALUE | views[i], NULL, &key, NULL )) continue;
+        set_string( key, L"InstallPath", steam_dir );
+        RegCloseKey( key );
+    }
 
     /* The steam:// protocol, as Steam's installer registers it: games open their store and
      * workshop pages with ShellExecute("steam://url/..."). Machine-wide, like the installer:
