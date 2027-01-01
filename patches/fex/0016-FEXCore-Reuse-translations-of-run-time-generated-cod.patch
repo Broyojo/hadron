@@ -1,0 +1,422 @@
+From b13c3b2e0470b7acf7806808e1ad1ffc225ce46d Mon Sep 17 00:00:00 2001
+From: Hussain Humaidan <101637725+hussain-humaidan@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:22:14 +0000
+Subject: [PATCH] FEXCore: Reuse translations of run-time generated code that
+ didn't change
+
+Script engines such as LuaJIT make their whole code area writable and
+executable again around each function that they add. Every flip invalidates
+all translations in the area, so FEX translated the same unchanged code
+again and again.
+
+Keep the translation of code outside of image files after it got
+invalidated, with an XXH3-128 hash of its guest code. When it runs again,
+use the old translation if the ranges it came from are still executable
+with the same write permission and the same bytes. As in the decoder, the
+pages get write-protected before the check, so that a racing write faults.
+A generation count drops everything that got translated under different
+rules (TSO information, custom IR handlers, Mono detection).
+
+A block loaded from the disk cache gets checked over its whole guest range.
+The guest extents of a cache entry leave out constants and displacements,
+because those get patched in to the host code on each load. Using the
+extents would treat code with a changed constant as unchanged.
+
+The call-ret stack only gets cleared when the invalidated pages had code
+with return targets.
+
+The reuse data is freed with its code buffer. The disk cache format and the
+code in it don't change, so DownstreamVersion stays.
+
+Written by an AI agent. FEX accepts no AI-written code: keep downstream.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ FEXCore/Source/Interface/Context/Context.h    |   8 ++
+ FEXCore/Source/Interface/Core/Core.cpp        | 105 ++++++++++++++++++
+ FEXCore/Source/Interface/Core/DiskCache.cpp   |   4 +
+ FEXCore/Source/Interface/Core/DiskCache.h     |   3 +
+ FEXCore/Source/Interface/Core/LookupCache.cpp |  12 ++
+ FEXCore/Source/Interface/Core/LookupCache.h   |  50 ++++++++-
+ 6 files changed, 179 insertions(+), 3 deletions(-)
+
+diff --git a/FEXCore/Source/Interface/Context/Context.h b/FEXCore/Source/Interface/Context/Context.h
+index 9b91055bd..58e5ce927 100644
+--- a/FEXCore/Source/Interface/Context/Context.h
++++ b/FEXCore/Source/Interface/Context/Context.h
+@@ -28,6 +28,7 @@
+ #include <shared_mutex>
+ 
+ namespace FEXCore {
++struct ReusableCode;
+ class SignalDelegator;
+ class ThunkHandler;
+ struct LookupCacheWriteLockToken;
+@@ -244,6 +245,7 @@ public:
+   void RemoveForceTSOInformation(uint64_t Address, uint64_t Size) override;
+ 
+   void MarkMonoDetected() override {
++    CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+     MonoDetected = true;
+   }
+ 
+@@ -514,6 +516,12 @@ private:
+   fextl::set<uint64_t> ForceTSOInstructions;
+ 
+   bool MonoDetected = false;
++
++  // Changes whenever the same guest code could get translated differently from before.
++  std::atomic<uint32_t> CodegenGeneration {};
++
++  uintptr_t ReuseInvalidatedCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP);
++  void KeepReusableCode(FEXCore::Core::InternalThreadState* Thread, ReusableCode&& Code);
+   std::atomic<uint64_t> MonoBackpatcherBlock;
+ 
+   std::mutex CodeBufferListLock;
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index a27e5621c..f194d4db5 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -854,6 +854,69 @@ ContextImpl::CompileCodeResult ContextImpl::CompileCode(FEXCore::Core::InternalT
+   };
+ }
+ 
++// Returns the previous translation if there is one and nothing that it depends on changed since. The caller holds
++// CodeInvalidationMutex, so nothing gets invalidated in between.
++uintptr_t ContextImpl::ReuseInvalidatedCode(FEXCore::Core::InternalThreadState* Thread, uint64_t GuestRIP) {
++  fextl::shared_ptr<const ReusableCode> Code;
++  {
++    auto lk = Thread->LookupCache->Shared->AcquireReadLock();
++    Code = Thread->LookupCache->Shared->FindReusableCode(GuestRIP, lk);
++  }
++  if (!Code || Code->Generation != CodegenGeneration.load(std::memory_order_relaxed)) {
++    return 0;
++  }
++
++  for (const auto& Range : Code->Ranges) {
++    const auto Info = SyscallHandler->QueryGuestExecutableRange(Thread, Range.Start);
++    if (Info.Size == 0 || Info.Base > Range.Start || Info.Base + Info.Size < Range.Start + Range.Size || Info.Writable != Range.Writable) {
++      return 0;
++    }
++  }
++
++  // Same as in the decoder: protect the pages first, so that a racing write faults and then waits for us.
++  for (auto Page : Code->CodePages) {
++    if (!Thread->LookupCache->HasCodeInPage(Page)) {
++      SyscallHandler->MarkGuestExecutableRange(Thread, Page, FEXCore::Utils::FEX_PAGE_SIZE);
++    }
++  }
++  if (!XXH128_isEqual(Code->HashGuestCode(), Code->Hash)) {
++    return 0;
++  }
++
++  fextl::vector<uint64_t> EntryPoints;
++  EntryPoints.reserve(Code->EntryPoints.size());
++  for (const auto& [Guest, Host] : Code->EntryPoints) {
++    EntryPoints.push_back(Guest);
++  }
++  for (auto Page : Code->CodePages) {
++    Thread->LookupCache->AddBlockExecutableRange(Thread, EntryPoints, Page, FEXCore::Utils::FEX_PAGE_SIZE);
++  }
++  uintptr_t Result = 0;
++  for (const auto& [Guest, Host] : Code->EntryPoints) {
++    Thread->LookupCache->AddBlockMapping(Thread, Guest, Code->CodePages, Host);
++    if (Guest == GuestRIP) {
++      Result = reinterpret_cast<uintptr_t>(Host);
++    }
++  }
++  return Result;
++}
++
++void ContextImpl::KeepReusableCode(FEXCore::Core::InternalThreadState* Thread, ReusableCode&& Code) {
++  for (auto& Range : Code.Ranges) {
++    const auto Info = SyscallHandler->QueryGuestExecutableRange(Thread, Range.Start);
++    if (Info.Size == 0 || Info.Base > Range.Start || Info.Base + Info.Size < Range.Start + Range.Size) {
++      return;
++    }
++    Range.Writable = Info.Writable;
++  }
++  Code.Hash = Code.HashGuestCode();
++  Code.Generation = CodegenGeneration.load(std::memory_order_relaxed);
++
++  fextl::shared_ptr<const ReusableCode> Shared = fextl::make_shared<ReusableCode>(std::move(Code));
++  auto lk = Thread->LookupCache->Shared->AcquireWriteLock();
++  Thread->LookupCache->Shared->AddReusableCode(Shared, lk);
++}
++
+ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_t GuestRIP, uint64_t MaxInst) {
+   if constexpr (BLOCK_DEBUGGING) {
+     // Block debugging logic is hand-written and needs to be handled with care.
+@@ -881,6 +944,15 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     return HostCode;
+   }
+ 
++  // Only for code that was made at run time, files don't change. Blocks compiled with the trap flag check it themselves.
++  const bool CanReuse = MaxInst != 1 && !CodeCache.IsGeneratingCache && !DiskCache.IsValidating() &&
++                        !Thread->CurrentFrame->State.flags[X86State::RFLAG_TF_RAW_LOC];
++  if (CanReuse) {
++    if (auto HostCode = ReuseInvalidatedCode(Thread, GuestRIP)) {
++      return HostCode;
++    }
++  }
++
+   Thread->FrontendDecoder->SetupDecodeInstructionsAtEntry(Thread, GuestRIP, MaxInst);
+ 
+   std::optional<ExecutableFileSectionInfo> Region = SyscallHandler->LookupExecutableFileSection(Thread, GuestRIP);
+@@ -935,6 +1007,17 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+ 
+         LOGMAN_THROW_A_FMT(CachedHostCode != 0, "Couldn't find GuestRIP in Disk Cache entrypoints!");
+ 
++        if (CanReuse && !(Region && Region->FileStartVA)) {
++          ReusableCode Code {};
++          Code.CodePages.assign(Hit->GuestPages.begin(), Hit->GuestPages.end());
++          for (size_t i = 0; i < Hit->EntryPointRIPs.size(); i++) {
++            Code.EntryPoints.emplace_back(Hit->EntryPointRIPs[i], LoadedCode.BlockBegin + Hit->EntryPointHostOffsets[i]);
++          }
++          // The loaded code has the current constants of the guest code patched in, so those have to match as well.
++          Code.Ranges.push_back({GuestRIP, Hit->GuestSpan, false});
++          KeepReusableCode(Thread, std::move(Code));
++        }
++
+         FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedDiskCacheHitCount, 1);
+         Thread->FrontendDecoder->DelayedDisownBuffer();
+ 
+@@ -1040,6 +1123,23 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+     Thread->LookupCache->AddBlockMapping(Thread, GuestAddr, CodePages, HostAddr);
+   }
+ 
++  if (CanReuse && NeedsAddGuestCodeRanges && !(Region && Region->FileStartVA)) {
++    const auto& GuestBlocks = Thread->FrontendDecoder->GetDecodedBlockInfo()->Blocks;
++    const bool Complete = std::ranges::all_of(
++      GuestBlocks, [](const auto& Block) { return Block.BlockStatus == Frontend::Decoder::DecodedBlockStatus::SUCCESS && Block.Size; });
++    if (Complete) {
++      ReusableCode Code {};
++      Code.CodePages = CodePages;
++      for (auto [GuestAddr, HostAddr] : CompiledCode.EntryPoints) {
++        Code.EntryPoints.emplace_back(GuestAddr, HostAddr);
++      }
++      for (const auto& Block : GuestBlocks) {
++        Code.Ranges.push_back({Block.Entry, Block.Size, false});
++      }
++      KeepReusableCode(Thread, std::move(Code));
++    }
++  }
++
+   // Clear any relocations that might have been generated
+   if (!CodeCache.IsGeneratingCache) {
+     Thread->CPUBackend->ClearRelocations();
+@@ -1114,6 +1214,7 @@ ContextImpl::AddCustomIREntrypoint(uintptr_t Entrypoint, CustomIREntrypointHandl
+ 
+   std::unique_lock lk(CustomIRMutex);
+ 
++  CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+   auto InsertedIterator = CustomIRHandlers.emplace(Entrypoint, CustomIRHandlerEntry {Handler, Creator, Data});
+   HasCustomIRHandlers = true;
+ 
+@@ -1171,6 +1272,7 @@ void ContextImpl::AddThunkTrampolineIRHandler(uintptr_t Entrypoint, uintptr_t Gu
+ 
+ void ContextImpl::AddForceTSOInformation(const IntervalList<uint64_t>& ValidRanges, fextl::set<uint64_t>&& Instructions) {
+   LogMan::Throw::AFmt(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
++  CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+   ForceTSOValidRanges.Insert(ValidRanges);
+   ForceTSOInstructions.merge(std::move(Instructions));
+ }
+@@ -1178,11 +1280,13 @@ void ContextImpl::AddForceTSOInformation(const IntervalList<uint64_t>& ValidRang
+ void ContextImpl::RemoveForceTSOInformation(uint64_t Address, uint64_t Size) {
+   LogMan::Throw::AFmt(CodeInvalidationMutex.try_lock() == false, "CodeInvalidationMutex needs to be unique_locked here");
+ 
++  CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+   ForceTSOValidRanges.Remove({Address, Address + Size});
+   ForceTSOInstructions.erase(ForceTSOInstructions.lower_bound(Address), ForceTSOInstructions.upper_bound(Address + Size));
+ }
+ 
+ void ContextImpl::MarkMonoBackpatcherBlock(uint64_t BlockEntry) {
++  CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+   MonoBackpatcherBlock.store(BlockEntry, std::memory_order_relaxed);
+ }
+ 
+@@ -1191,6 +1295,7 @@ void ContextImpl::RemoveCustomIREntrypoint(FEXCore::Core::InternalThreadState* T
+ 
+   std::scoped_lock lk(CustomIRMutex);
+ 
++  CodegenGeneration.fetch_add(1, std::memory_order_relaxed);
+   CustomIRHandlers.erase(Entrypoint);
+   HasCustomIRHandlers = !CustomIRHandlers.empty();
+   SyscallHandler->InvalidateGuestCodeRange(Thread, Entrypoint, 1);
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.cpp b/FEXCore/Source/Interface/Core/DiskCache.cpp
+index 58d187e46..9e6a97eff 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.cpp
++++ b/FEXCore/Source/Interface/Core/DiskCache.cpp
+@@ -778,6 +778,10 @@ namespace DiskCache {
+ 
+     // this seems to be a full hit, pull from disk and check the entry is big enough to have everything (except GuestCode)
+     CodeHitData HitData;
++    HitData.GuestSpan = Entry.GuestSize;
++    for (uint32_t i = 0; i < Entry.GuestExtents.size(); i += 2) {
++      HitData.GuestSpan = std::max(HitData.GuestSpan, uint64_t(Entry.GuestExtents[i]) + Entry.GuestExtents[i + 1]);
++    }
+     uint32_t EntrySizeWithoutGuestCode = Entry.Size - Entry.GuestSize;
+     HitData.Blob.resize(GuestPages.size() * sizeof(uint64_t) + EntrySizeWithoutGuestCode);
+     memcpy(HitData.Blob.data(), GuestPages.data(), GuestPages.size() * sizeof(uint64_t));
+diff --git a/FEXCore/Source/Interface/Core/DiskCache.h b/FEXCore/Source/Interface/Core/DiskCache.h
+index 63f8570c8..12af9aae6 100644
+--- a/FEXCore/Source/Interface/Core/DiskCache.h
++++ b/FEXCore/Source/Interface/Core/DiskCache.h
+@@ -117,6 +117,9 @@ namespace DiskCache {
+     fextl::vector<uint8_t> Blob;
+     std::span<uint8_t> HostCode;
+     std::span<const uint64_t> GuestPages;
++    // Bytes from the looked up RIP to the end of the last guest block. This has the constants and displacements that the
++    // extents of an IndexEntry leave out, because they get patched in to the host code on each load.
++    uint64_t GuestSpan;
+     std::span<uint64_t> EntryPointRIPs;
+     std::span<const uint32_t> EntryPointHostOffsets;
+ 
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index f030a42bc..45eca0f5e 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -6,6 +6,8 @@ desc: Stores information about blocks, and provides C++ implementations to looku
+ $end_info$
+ */
+ 
++#define XXH_STATIC_LINKING_ONLY
++#include <xxhash.h>
+ #include <FEXCore/Utils/Allocator.h>
+ #include <FEXCore/Utils/LogManager.h>
+ #include <FEXCore/HLE/SyscallHandler.h>
+@@ -70,6 +72,15 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+   }
+ }
+ 
++XXH128_hash_t ReusableCode::HashGuestCode() const {
++  XXH3_state_t State;
++  XXH3_128bits_reset(&State);
++  for (const auto& Range : Ranges) {
++    XXH3_128bits_update(&State, reinterpret_cast<const void*>(Range.Start), Range.Size);
++  }
++  return XXH3_128bits_digest(&State);
++}
++
+ LookupCache::~LookupCache() {
+   // Stop tracking the range before freeing it: once it is free, another thread's lookup cache can be allocated there and mark it.
+   ctx->SyscallHandler->UnmarkOvercommitRange(PagePointer, TotalCacheSize);
+@@ -107,6 +118,7 @@ void GuestToHostMap::ClearCache(const LookupCacheWriteLockToken&) {
+   BlockLinks = BlockLinks_pma->new_object<BlockLinksMapType>();
+   // All code is gone, clear the block list
+   BlockList.clear();
++  ReusableBlocks.clear();
+ }
+ 
+ } // namespace FEXCore
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 374e2d553..fbfedfc32 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -7,6 +7,7 @@
+ #include <FEXCore/Utils/WritePriorityMutex.h>
+ 
+ #include <FEXCore/fextl/map.h>
++#include <FEXCore/fextl/memory.h>
+ #include <FEXCore/fextl/memory_resource.h>
+ #include <FEXCore/fextl/robin_map.h>
+ #include <FEXCore/fextl/robin_set.h>
+@@ -18,8 +19,27 @@
+ #include <stddef.h>
+ #include <utility>
+ #include <mutex>
++#include <xxhash.h>
+ 
+ namespace FEXCore {
++// Everything needed to use translated code again after its guest code got invalidated but turned out to be unchanged.
++// Script engines make their code area writable and executable again around each function that they add.
++struct ReusableCode {
++  struct Range {
++    uint64_t Start;
++    uint64_t Size;
++    bool Writable;
++  };
++
++  fextl::vector<std::pair<uint64_t, void*>> EntryPoints;
++  fextl::vector<uint64_t> CodePages;
++  fextl::vector<Range> Ranges;
++  XXH128_hash_t Hash;
++  uint32_t Generation;
++
++  XXH128_hash_t HashGuestCode() const;
++};
++
+ struct LookupCacheBaseLockToken {
+ protected:
+   // Protected constructor - only derived classes can construct
+@@ -92,6 +112,24 @@ struct GuestToHostMap {
+ 
+   fextl::map<uint64_t, fextl::vector<uint64_t>> CodePages;
+ 
++  // Pages of code that puts host addresses on call-ret stacks, that takes a return target and with that a second entrypoint.
++  // Never shrinks: a thread can have such an address on its stack until it clears it.
++  fextl::robin_set<uint64_t> PagesWithReturnTargets;
++
++  // By guest entrypoint. Stays around when the block gets erased, has the same lifetime as the code buffer otherwise.
++  fextl::robin_map<uint64_t, fextl::shared_ptr<const ReusableCode>> ReusableBlocks;
++
++  fextl::shared_ptr<const ReusableCode> FindReusableCode(uint64_t Address, const LookupCacheReadLockToken&) const {
++    auto It = ReusableBlocks.find(Address);
++    return It != ReusableBlocks.end() ? It->second : nullptr;
++  }
++
++  void AddReusableCode(const fextl::shared_ptr<const ReusableCode>& Code, const LookupCacheWriteLockToken&) {
++    for (const auto& [Guest, Host] : Code->EntryPoints) {
++      ReusableBlocks.insert_or_assign(Guest, Code);
++    }
++  }
++
+   GuestToHostMap();
+ 
+   // Adds to Guest -> Host code mapping
+@@ -153,12 +191,16 @@ struct GuestToHostMap {
+     BlockLinks->insert({{GuestDestination, HostLink}, delinker});
+   }
+ 
+-  bool AddBlockExecutableRange(const std::ranges::input_range auto& Addresses, uint64_t Start, uint64_t Length, const LookupCacheWriteLockToken&) {
++  bool AddBlockExecutableRange(const std::ranges::input_range auto& Addresses, uint64_t Start, uint64_t Length, const LookupCacheWriteLockToken&,
++                               bool MayHaveReturnTargets = true) {
+     bool rv = false;
+ 
+     for (auto CurrentPage = Start >> 12, EndPage = (Start + Length - 1) >> 12; CurrentPage <= EndPage; CurrentPage++) {
+       auto& CodePage = CodePages[CurrentPage];
+       rv |= CodePage.empty();
++      if (MayHaveReturnTargets) {
++        PagesWithReturnTargets.insert(CurrentPage);
++      }
+       CodePage.insert(CodePage.end(), Addresses.begin(), Addresses.end());
+     }
+ 
+@@ -306,7 +348,8 @@ public:
+     auto lk = Shared->AcquireWriteLock();
+     LockTime.reset();
+ 
+-    return Shared->AddBlockExecutableRange(Addresses, Start, Length, lk);
++    // Callers pass all entrypoints of the block for each of its pages.
++    return Shared->AddBlockExecutableRange(Addresses, Start, Length, lk, std::size(Addresses) > 1);
+   }
+ 
+   // Adds to Guest -> Host code mapping
+@@ -361,12 +404,13 @@ public:
+     auto lower = CachedCodePages.lower_bound(Start >> 12);
+     auto upper = CachedCodePages.upper_bound((Start + Length - 1) >> 12);
+ 
++    bool ret = false;
+     for (auto it = lower; it != upper; it++) {
+       for (const auto& Entry : it->second) {
+         InvalidateCache(Entry, lk);
+       }
++      ret |= Shared->PagesWithReturnTargets.contains(it->first);
+     }
+-    bool ret = upper != lower;
+     CachedCodePages.erase(lower, upper);
+     return ret;
+   }
+-- 
+2.43.0
+

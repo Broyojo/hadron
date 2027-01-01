@@ -7646,3 +7646,37 @@ access violation in a writable executable range as a write, so a read fault ther
 (code memory decommitted or freed by another thread while it is being compiled) would still
 deadlock the same way; checking the access type in `HandleRWXAccessViolation` would turn that into
 a crash, which is what Windows would give for the same program anyway.
+
+## Code that a program makes at run time was translated again after every change to its area (FEX 0016)
+
+Script engines such as LuaJIT keep all generated code in one area and make it writable and executable
+again around each function they add. Every flip invalidates every translation in the area, and FEX
+translated the unchanged functions again. The disk cache (on by default) saves part of that work, but
+a hit still has to be looked up, checked, copied and patched.
+
+FEX 0016 keeps the translation of code outside of image files after it was invalidated, with an
+XXH3-128 hash of its guest bytes, and uses it again if every range it came from is still executable,
+with the same write permission and the same bytes. The pages are write-protected before the bytes are
+compared, as in the decoder (0008), so a racing write faults and waits. A generation count drops
+everything translated under other rules (TSO information, custom IR handlers, Mono detection). The
+kept data goes away with its code buffer. Box64 and Transmeta's Code Morphing Software do the same.
+
+The first version was wrong with the disk cache on. A cache entry's guest extents leave out constants
+and displacements, which get patched into the host code on each load, and the check took its ranges
+from there: 7,671 of 8,000 calls returned an old constant. Such a block is now compared over its whole
+guest range. `tests/win/code-reuse.c` finds that bug on its first run.
+
+Median of 10 alternating rounds on a MacBook with an M3 Pro (macOS 27.0.1), ns per operation, 0.4.2
+against 0.4.2 with FEX 0016 and two changes to vector code that these tests don't run:
+
+| | 0.4.2, cache on | with the patches | 0.4.2, cache off | with the patches |
+|---|---|---|---|---|
+| function rewritten in place, then called | 27,880 | 9,980 | 28,930 | 10,850 |
+| function appended, then called | 27,530 | 8,032 | 28,640 | 7,922 |
+| new block, translated and run | 1,832 | 394 | 11,540 | 398 |
+
+Checked: `code-reuse` passes twice in a row with the disk cache on, 64-bit and 32-bit, and fails when
+the comparison is taken out. `smc-rewrite` passes. No game is known to be faster because of this.
+
+Cost: the memory of the kept data, one hash per block compiled outside of image files, and one per
+reuse. Translations that never run again stay in the code buffer, as they did before.
