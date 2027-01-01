@@ -1,0 +1,72 @@
+From 734148307e215c866d3c36a4f2d51220999cc5e5 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 1 Jan 2027 11:34:58 -0500
+Subject: [PATCH 6/8] dxmt: Give an encoding allocation larger than a heap
+ chunk its own block
+
+ArgumentEncodingContext::allocate_cpu_heap() hands out memory from 1 MB
+chunks. A request that no chunk can hold sent it round its loop for
+ever, with a new chunk each time; the assert against it is compiled out
+of release builds. flushCommands() asks for a pointer per encoder, so a
+chunk of commands with 131,072 encoders ran through all memory.
+
+Such a request now gets a block of its own, freed when the next chunk of
+commands begins. Reuse and trimming of the 1 MB chunks are as before.
+
+Hadron keeps this downstream: DXMT takes no AI-written code.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/dxmt/dxmt_context.cpp | 1 +
+ src/dxmt/dxmt_context.hpp | 9 ++++++---
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 7b29f1e..1fd7ab5 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -854,6 +854,7 @@ ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id
+   current_buffer_chunk_ = 0;
+   cpu_buffer_ = cpu_buffer_chunks_[current_buffer_chunk_].ptr;
+   cpu_buffer_offset_ = 0;
++  cpu_buffer_oversized_.clear();
+   seq_id_ = seq_id;
+   frame_id_ = frame_id;
+ }
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index eabe872..dc6f589 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -717,7 +717,9 @@ public:
+ 
+   void *
+   allocate_cpu_heap(size_t size, size_t alignment) {
+-    assert(size < kEncodingContextCPUHeapSize);
++    // No chunk would ever have room for it
++    if (unlikely(size >= kEncodingContextCPUHeapSize))
++      return cpu_buffer_oversized_.emplace_back(size).ptr;
+     for (;;) {
+       std::size_t adjustment = align_forward_adjustment((void *)cpu_buffer_offset_, alignment);
+       auto aligned = cpu_buffer_offset_ + adjustment;
+@@ -894,8 +896,8 @@ private:
+     void *ptr;
+     size_t underused_times;
+ 
+-    chunk() {
+-      ptr = malloc(kEncodingContextCPUHeapSize);
++    chunk(size_t size = kEncodingContextCPUHeapSize) {
++      ptr = malloc(size);
+       underused_times = 0;
+     }
+     chunk(const chunk &copy) = delete;
+@@ -910,6 +912,7 @@ private:
+     }
+   };
+   std::vector<chunk> cpu_buffer_chunks_;
++  std::vector<chunk> cpu_buffer_oversized_;
+   uint32_t current_buffer_chunk_ = 0;
+   void *cpu_buffer_;
+   uint64_t cpu_buffer_offset_;
+-- 
+2.50.1 (Apple Git-155)
+

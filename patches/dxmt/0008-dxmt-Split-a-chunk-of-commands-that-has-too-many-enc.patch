@@ -1,0 +1,319 @@
+From 17a1aeef6393838bfa2a6fc3abeeb56d3c466ae6 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 1 Jan 2027 11:34:58 -0500
+Subject: [PATCH 8/8] dxmt: Split a chunk of commands that has too many
+ encoders for Metal
+
+Metal refuses a command buffer whose passes take more than 64 MB of its
+own records, about 34,000 to 36,000 render passes, with
+kIOGPUCommandBufferCallbackErrorOutOfMemory. Everything in it is lost,
+and so is every later command buffer of the process. Past 32,768
+occlusion results in one command buffer, further ones are not counted.
+Direct3D has neither limit: a program may record any number of passes
+between two flushes, or in one command list.
+
+Commit what there is after every kMaxEncodersPerCommandBuffer encoders
+and go on in a new command buffer. This is done on the encoding thread,
+between two passes, so it covers immediate and deferred contexts alike,
+and the chunk stays one unit to the rest of DXMT: one sequence number,
+complete when its last command buffer is. Visibility offsets count from
+the start of a command buffer, so queries now go by the number of the
+command buffer instead of the chunk's.
+
+It also bounds the search for passes to merge, which can compare every
+encoder of a command buffer with every other.
+
+Hadron keeps this downstream: DXMT takes no AI-written code.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/dxmt/dxmt_command_queue.cpp | 53 +++++++++++++++++++++++----------
+ src/dxmt/dxmt_command_queue.hpp | 29 +++++++++++++++---
+ src/dxmt/dxmt_context.cpp       | 26 +++++++++++-----
+ src/dxmt/dxmt_context.hpp       | 14 ++++++++-
+ 4 files changed, 94 insertions(+), 28 deletions(-)
+
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..481d352 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -152,16 +152,30 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+   }
+   }
+ 
++  chunk.attached_cmdbuf = BeginCommandBuffer(chunk);
++  chunk.encode(this->argument_encoding_ctx);
++  chunk.attached_cmdbuf.commit();
++
++  ready_for_commit.fetch_add(1, std::memory_order_release);
++  ready_for_commit.notify_one();
++}
++
++WMT::CommandBuffer
++CommandQueue::BeginCommandBuffer(CommandChunk &chunk) {
+   auto cmdbuf = commandQueue.commandBuffer();
+-  chunk.attached_cmdbuf = cmdbuf;
+   if (chunk.resource_initializer_event_id) {
+     cmdbuf.encodeWaitForEvent(initializer.event(), chunk.resource_initializer_event_id);
+   }
+-  chunk.encode(chunk.attached_cmdbuf, this->argument_encoding_ctx);
+-  cmdbuf.commit();
++  return cmdbuf;
++}
+ 
+-  ready_for_commit.fetch_add(1, std::memory_order_release);
+-  ready_for_commit.notify_one();
++void
++CommandQueue::SplitChunk(uint64_t seq) {
++  auto &chunk = chunks[seq % kCommandChunkCount];
++  auto readback = argument_encoding_ctx.flushCommands(chunk.attached_cmdbuf, 0);
++  chunk.attached_cmdbuf.commit();
++  chunk.split_off.push_back({std::move(chunk.attached_cmdbuf), std::move(readback)});
++  chunk.attached_cmdbuf = BeginCommandBuffer(chunk);
+ }
+ 
+ uint32_t
+@@ -184,6 +198,21 @@ CommandQueue::EncodingThread() {
+   return 0;
+ }
+ 
++void
++CommandQueue::WaitForCommandBuffer(CommandChunk &chunk, WMT::CommandBuffer cmdbuf) {
++  if (cmdbuf.status() <= WMTCommandBufferStatusScheduled) {
++    cmdbuf.waitUntilCompleted();
++  }
++  if (cmdbuf.status() == WMTCommandBufferStatusError) {
++    ERR("Device error at frame ", chunk.frame_, ": ", cmdbuf.error().description().getUTF8String());
++  }
++  if (auto logs = cmdbuf.logs()) {
++    for (auto &log : logs.elements()) {
++      ERR("Frame ", chunk.frame_, ": ", log.description().getUTF8String());
++    }
++  }
++}
++
+ uint32_t
+ CommandQueue::WaitForFinishThread() {
+   env::setThreadName("dxmt-finish-thread");
+@@ -194,17 +223,9 @@ CommandQueue::WaitForFinishThread() {
+     if (stopped.load())
+       break;
+     auto &chunk = chunks[internal_seq % kCommandChunkCount];
+-    if (chunk.attached_cmdbuf.status() <= WMTCommandBufferStatusScheduled) {
+-      chunk.attached_cmdbuf.waitUntilCompleted();
+-    }
+-    if (chunk.attached_cmdbuf.status() == WMTCommandBufferStatusError) {
+-      ERR("Device error at frame ", chunk.frame_, ": ", chunk.attached_cmdbuf.error().description().getUTF8String());
+-    }
+-    if (auto logs = chunk.attached_cmdbuf.logs()) {
+-      for (auto &log : logs.elements()) {
+-        ERR("Frame ", chunk.frame_, ": ", log.description().getUTF8String());
+-      }
+-    }
++    for (auto &part : chunk.split_off)
++      WaitForCommandBuffer(chunk, part.cmdbuf);
++    WaitForCommandBuffer(chunk, chunk.attached_cmdbuf);
+ 
+     if (chunk.signal_frame_latency_fence_ != ~0ull)
+       frame_latency_fence_.signal(chunk.signal_frame_latency_fence_);
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..0f74a55 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -106,7 +106,7 @@ public:
+   }
+ 
+   void
+-  encode(WMT::CommandBuffer cmdbuf, ArgumentEncodingContext &enc) {
++  encode(ArgumentEncodingContext &enc) {
+     enc.$$setEncodingContext(
+       chunk_id,
+       frame_
+@@ -114,9 +114,9 @@ public:
+     auto& statistics = enc.currentFrameStatistics();
+     auto t0 = clock::now();
+     list_enc.execute(enc);
+-    attached_cmdbuf = cmdbuf;
+     auto t1 = clock::now();
+-    readback = enc.flushCommands(cmdbuf, chunk_id, chunk_event_id);
++    // Not the one it began with, if it was split on the way
++    readback = enc.flushCommands(attached_cmdbuf, chunk_event_id);
+     auto t2 = clock::now();
+     statistics.encode_prepare_interval += (t1 - t0);
+     statistics.encode_flush_interval += (t2 - t1);
+@@ -132,7 +132,14 @@ public:
+ private:
+   CommandQueue *queue;
+   WMT::Reference<WMT::CommandBuffer> attached_cmdbuf;
+-  
++
++  struct SplitOff {
++    WMT::Reference<WMT::CommandBuffer> cmdbuf;
++    QueryReadbacks readback;
++  };
++  // What CommandQueue::SplitChunk() committed ahead of attached_cmdbuf, in order; most often nothing
++  std::vector<SplitOff> split_off;
++
+   CommandList<ArgumentEncodingContext> list_enc;
+   AllocationRefTracking ref_tracker;
+ 
+@@ -144,6 +151,10 @@ public:
+   void
+   reset() noexcept {
+     signal_frame_latency_fence_ = ~0ull;
++    // In order: a query adds up the results of each command buffer and is done at the last
++    for (auto &part : split_off)
++      part.readback = {};
++    split_off.clear();
+     readback = {};
+     list_enc.reset();
+     ref_tracker.clear();
+@@ -156,6 +167,10 @@ class CommandQueue {
+ private:
+   void CommitChunkInternal(CommandChunk &chunk, uint64_t seq);
+ 
++  WMT::CommandBuffer BeginCommandBuffer(CommandChunk &chunk);
++
++  void WaitForCommandBuffer(CommandChunk &chunk, WMT::CommandBuffer cmdbuf);
++
+   uint32_t EncodingThread();
+ 
+   uint32_t WaitForFinishThread();
+@@ -249,6 +264,12 @@ public:
+   */
+   void CommitCurrentChunk();
+ 
++  /**
++  Called on the encoding thread, between two passes of the chunk it encodes: commits what there is
++  and lets the rest go to a new command buffer. The chunk is complete when the last of them is.
++  */
++  void SplitChunk(uint64_t seq);
++
+   uint64_t CurrentFrameSeq() {
+     return frame_count + 1;
+   }
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index e415ec0..4023a86 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -732,6 +732,11 @@ ArgumentEncodingContext::endPass() {
+ 
+   encoder_current = nullptr;
+   encoder_count_++;
++
++  if (unlikely(encoder_count_ >= kMaxEncodersPerCommandBuffer)) {
++    queue_.SplitChunk(seq_id_);
++    resetCPUHeap();
++  }
+ }
+ 
+ std::pair<WMT::Buffer, size_t>
+@@ -746,13 +751,13 @@ ArgumentEncodingContext::allocateTempBuffer1(size_t size, size_t alignment) {
+ 
+ void
+ ArgumentEncodingContext::beginVisibilityResultQuery(Rc<VisibilityResultQuery> &&query) {
+-  query->begin(seq_id_, vro_state_.getNextReadOffset());
++  query->begin(flush_id_, vro_state_.getNextReadOffset());
+   active_visibility_query_count_++;
+   pending_queries_.push_back(std::move(query));
+ }
+ void
+ ArgumentEncodingContext::endVisibilityResultQuery(Rc<VisibilityResultQuery> &&query) {
+-  query->end(seq_id_, vro_state_.getNextReadOffset());
++  query->end(flush_id_, vro_state_.getNextReadOffset());
+   assert(active_visibility_query_count_);
+   active_visibility_query_count_--;
+ }
+@@ -850,11 +855,16 @@ ArgumentEncodingContext::resolveRenderPassBarrier() {
+ }
+ 
+ void
+-ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id) {
++ArgumentEncodingContext::resetCPUHeap() {
+   current_buffer_chunk_ = 0;
+   cpu_buffer_ = cpu_buffer_chunks_[current_buffer_chunk_].ptr;
+   cpu_buffer_offset_ = 0;
+   cpu_buffer_oversized_.clear();
++}
++
++void
++ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id) {
++  resetCPUHeap();
+   seq_id_ = seq_id;
+   frame_id_ = frame_id;
+ }
+@@ -862,7 +872,7 @@ ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id
+ constexpr unsigned kEncoderOptimizerThreshold = 64;
+ 
+ QueryReadbacks
+-ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id) {
++ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t event_seq_id) {
+   assert(!encoder_current);
+ 
+   unsigned encoder_count = encoder_count_;
+@@ -902,10 +912,11 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+   auto visibility_count = vro_state_.reset();
+   if (visibility_count || !pending_queries_.empty()) {
+     readbacks.visibility = std::make_unique<VisibilityResultReadback>(
+-        device_, seqId, visibility_count, pending_queries_
++        device_, flush_id_, visibility_count, pending_queries_
+     );
+   }
+-  std::erase_if(pending_queries_, [=](auto &query) -> bool { return query->queryEndAt() == seqId; });
++  std::erase_if(pending_queries_, [=, this](auto &query) -> bool { return query->queryEndAt() == flush_id_; });
++  flush_id_++;
+ 
+   readbacks.timestamp = timestamp_state_.flush(cmdbuf);
+ 
+@@ -1265,7 +1276,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+   encoder_last = &encoder_head;
+   encoder_count_ = 0;
+ 
+-  cmdbuf.encodeSignalEvent(queue_.event, event_seq_id);
++  if (event_seq_id)
++    cmdbuf.encodeSignalEvent(queue_.event, event_seq_id);
+ 
+   for (size_t i = cpu_buffer_chunks_.size() - 1; i > current_buffer_chunk_; i--) {
+     if (++cpu_buffer_chunks_[i].underused_times > kEncodingContextCPUHeapLifetime) {
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index dc6f589..66c63a4 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -46,6 +46,12 @@ constexpr size_t kCommandChunkGPUHeapSize = 0x400000;
+ constexpr size_t kEncodingContextCPUHeapSize = 0x100000;
+ constexpr size_t kEncodingContextCPUHeapLifetime = 600;
+ 
++// Metal refuses a command buffer with more than 64 MB of records for its passes: 36,578 of the
++// smallest render passes, 33,916 with eight color attachments, depth, stencil and visibility results
++// (M4, macOS 27.3.1). Visibility results past the 32,768th are dropped. A quarter of that leaves
++// room for other GPUs and is more than a frame has.
++constexpr unsigned kMaxEncodersPerCommandBuffer = 8192;
++
+ constexpr auto kIntrapassControlBitIgnoreUAVWaW = 1ull << 1;
+ 
+ inline std::size_t
+@@ -771,7 +777,8 @@ public:
+   
+   AllocatedTempBufferSlice allocateTempBuffer1(size_t size, size_t alignment);
+ 
+-  QueryReadbacks flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id);
++  // `event_seq_id` is 0 when more of the same chunk follows in another command buffer
++  QueryReadbacks flushCommands(WMT::CommandBuffer cmdbuf, uint64_t event_seq_id);
+ 
+   uint64_t currentSeqId() {return seq_id_;}
+ 
+@@ -917,6 +924,11 @@ private:
+   void *cpu_buffer_;
+   uint64_t cpu_buffer_offset_;
+ 
++  void resetCPUHeap();
++
++  // Numbers the command buffers, of which a chunk can have several: the offsets of a visibility
++  // query are into the results of one of them
++  uint64_t flush_id_ = 1;
+   VisibilityResultOffsetBumpState vro_state_;
+   std::vector<Rc<VisibilityResultQuery>> pending_queries_;
+   unsigned active_visibility_query_count_ = 0;
+-- 
+2.50.1 (Apple Git-155)
+
