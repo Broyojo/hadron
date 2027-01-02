@@ -7,9 +7,10 @@ comparisons (Vulkan specification, "Precision and Operation of SPIR-V Instructio
 
 Each case is computed in a shader without NoContraction and in one with it ("precise"); in one shader
 the compiler would merge the two. The last round uses shader_float_controls2 instead, with no fast-math
-flag allowed ("fc2"); that binds the functions of EXTRA too. 16-bit cases repeat the 32-bit ones. Exits 1 if a value is wrong.
+flag allowed ("fc2"); that binds the functions of EXTRA too. 16-bit cases repeat the 32-bit ones. Exits 1 if a value is wrong, or 75 if the GPU tripwire stopped it.
 """
-import re, struct, subprocess, sys, pathlib
+import os, re, struct, subprocess, sys, pathlib
+from vk_guard import guard
 NAN, INF = float("nan"), float("inf")
 Z, N = "00000000", "80000000"
 T, F = "00000001", "00000000"
@@ -40,6 +41,7 @@ EXTRA = [
 ]
 tool, driver, work = sys.argv[1:4]
 work = pathlib.Path(work); work.mkdir(parents=True, exist_ok=True)
+guard(work / "gpu-tripwire.log")
 data = [w for c in CASES + EXTRA for w in struct.unpack("<2I", struct.pack("<2f", c[2], c[3]))]
 base, bad = work / "signed-zero", 0
 base.with_suffix(".bin").write_bytes(struct.pack(f"<{len(data)}I", *data))
@@ -63,10 +65,11 @@ for bits, q in ((32, ""), (32, "precise "), (16, ""), (16, "precise "), (32, "fc
         asm = re.sub(r"OpExecutionMode (%\d+) SignedZeroInfNanPreserve \d+", rf"OpExecutionModeId \1 FPFastMathDefault {kind} %9999", asm)
         subprocess.run(["spirv-as", "--target-env", "vulkan1.3", "--preserve-numeric-ids", "-", "-o", base.with_suffix(".spv")], check=True, input=asm, text=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.3", base.with_suffix(".spv")], check=True)
-    p = subprocess.run([tool, driver, base.with_suffix(".spv"), base.with_suffix(".bin")], capture_output=True, text=True)
+    p = subprocess.run([tool, driver, base.with_suffix(".spv"), base.with_suffix(".bin")], capture_output=True, text=True,
+                       env={**os.environ, **({"VK_COMPUTE_FLOAT_CONTROLS2": "1"} if q == "fc2" else {})})
     (work / f"signed-zero-{bits}-{q.strip() or 'plain'}.log").write_text(p.stdout + p.stderr)
     if p.returncode: sys.exit(f'{bits} {q}: ' + p.stdout[-300:] + p.stderr[-300:])
-    words = [int(w, 16) for l in p.stdout.splitlines()[1:] for w in l.split()][1024:]
+    words = [int(w, 16) for l in p.stdout.splitlines()[-64:] for w in l.split()][1024:]
     for i, (name, _, _, _, want) in enumerate(cases):
         v = struct.unpack("<f", struct.pack("<I", words[i]))[0] if bits == 32 else struct.unpack("<e", struct.pack("<H", words[i]))[0]
         if want == "nan": ok = v != v
