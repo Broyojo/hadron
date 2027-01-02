@@ -7726,6 +7726,68 @@ end of the process. A limit inside the process that runs away is not one to rely
 outside it, by physical footprint. The test now tries 60,000 passes first and goes no higher if they
 are lost.
 
+## A chain of more than 255 ifs did not compile: Metal stops at 256 nested braces (fixed, #152, issue #287)
+
+Reported with its cause in issue #287: Tempest Rising (1486920) is black with Direct3D 12 on 0.4.2, and
+its log has `bracket nesting level exceeded maximum of 256` for a compute shader with 257 `if`s, each
+inside the one before. Metal's front end (Xcode 27.3, 32023.928) counts braces and parentheses apart
+and stops at more than 256 open ones of either kind. KosmicKrisp's `nir_to_msl` writes one brace
+for each if and loop around a piece of code, and one for the function.
+
+Early exits do the same. NIR has no return inside a shader, so `if (a) return; if (b) return; ...`
+becomes an if around all that follows, once for each return: 260 of them in a row, which a programmer sees
+as flat code, failed like 260 nested ifs. Which of the two Tempest Rising's shader has in its DXIL is
+not known.
+
+**The fix** (Mesa 0106). If a shader would go past 250 braces, an if from level 48 on that does not fit
+in the levels left is written without nesting. Its condition goes into a bool, and what it holds
+follows in blocks side by side:
+
+    bool guard0 = (t5);               // if (t5) {
+    if (guard0) { ... }               //    ...
+    bool guard1 = guard0 && (t9);     //    if (t9) {
+    if (guard1) { ... }               //       ... }
+    if (guard0) { ... }               //    ... }
+
+Only ifs are taken apart, never loops, so `break` and `continue` mean what they did. Only as many
+levels are as it takes: in a chain of 257 that is about ten, and the rest stays nested.
+
+`tests/mac/vk-deep-control-flow.py` makes compute shaders with a chain of ifs in the then side, in the
+else side or in both, of early returns, and with loops in the chain that break, continue and return; it
+runs the same program itself and compares 64 invocations that go down to different levels. M4 mini,
+macOS 27.3.1:
+
+| Levels | 0.4.2 | with 0106 |
+|---|---|---|
+| 40 and 200, 5 shapes | 10 of 10 right | 10 of 10 right |
+| 260 to 700, 28 cases | none compiles | 28 of 28 right |
+
+**What flat code costs.** Nested is better where it fits. The same shaders of 200 levels, forced flat
+from level 48 with a limit of 60, took 420 ms to compile against 45 ms and 1.9 ms to run against 1.5
+(ifs only), and 2.5 s against 0.13 s and 42 ms against 9.8 ms (with loops). That is why the
+limit is 250 and not lower. Compile time grows fast with what has to be flat: 65 to 180 ms at 260
+levels, 0.4 to 3.6 s at 400, and about a minute at 700 levels with six loops.
+
+**Other shaders are written as before**: the flat form is only reached past 250. The Metal source
+of 1,395 CTS tests (10,578 shaders) is the same to the byte with and without the patch.
+
+**Still open:** loops inside loops. Each needs its brace, and the if around it another, so about 250
+loops directly inside each other, or 110 to 150 with an if around each, is the most that compiles;
+past that the error is the old one. SPIR-V allows 1,023 levels.
+
+**Other limits of the kind**, tried with Metal's compiler alone: 5,000 `else if`s in a row, 300 ifs without
+braces and an array of 65,536 constants compile. Parentheses have the same limit of 256, but `nir_to_msl`
+writes each instruction as a statement of its own, so an expression nests a handful whatever the shader.
+
+**CTS**, M4 mini, compared with 0.4.2 by test name:
+Neither list has a test with another result: 19,115 passes and 1,224 skips of 20,339 for control flow
+(`spirv_assembly`, `reconvergence`, `graphicsfuzz`, `glsl` loops, switch, conditionals, functions), 21,520 passes,
+5,986 skips and 3 failures of 27,509 for arithmetic and float controls. The 3 are
+`float_controls.fp32.input_args.sin_denorm_flush_to_zero*`, known on the M4 (conformance.md).
+
+Not tested: Tempest Rising itself, M1 to M3 and M5, deep chains in vertex and fragment shaders (the code is
+the same for all stages).
+
 ## The sign of zero was lost in shaders that ask for it: Metal's pragma misses unary minus, and "relaxed" ignores it (fixed, #153)
 
 KosmicKrisp compiles its Metal source in fast math mode and puts `#pragma METAL fp math_mode(...)` around

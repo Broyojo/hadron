@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 1 Jan 2027 23:00:18 -0500
+Subject: [PATCH] kk: Write control flow flat where it is too deep for Metal
+
+Metal's compiler gives up at more than 256 nested braces, and
+nir_to_msl wrote one for every if and loop around a piece of code. A
+shader with a long chain of ifs inside each other, or of early exits,
+which NIR turns into such a chain, then failed to compile.
+
+In a shader that would go past 250, an if at level 48 or deeper whose
+body does not fit in the levels left is now written without nesting:
+its condition goes into a bool, and the code under it follows in
+"if (bool)" blocks side by side. Only as many levels are taken apart as
+needed, and loops are never, so break and continue still leave the right
+one. Loops inside loops still nest and can still hit the limit.
+
+The source of every other shader stays the same.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/compiler/msl_private.h |   4 +
+ src/kosmickrisp/compiler/nir_to_msl.c  | 140 +++++++++++++++++++++++++
+ 2 files changed, 144 insertions(+)
+
+diff --git a/src/kosmickrisp/compiler/msl_private.h b/src/kosmickrisp/compiler/msl_private.h
+index dd4ee53615f..f5730f30b33 100644
+--- a/src/kosmickrisp/compiler/msl_private.h
++++ b/src/kosmickrisp/compiler/msl_private.h
+@@ -36,6 +36,10 @@ struct nir_to_msl_ctx {
+    uint64_t disabled_workarounds;
+    bool uses_per_draw_data;
+    unsigned short indentlevel;
++   /* Braces each if and loop opens when written nested. Only set for shaders
++    * too deep to be written that way. */
++   struct hash_table *cf_depths;
++   unsigned num_guards;
+    struct io_slot_info inputs_info[NUM_TOTAL_VARYING_SLOTS];
+    struct io_slot_info outputs_info[NUM_TOTAL_VARYING_SLOTS];
+ };
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 6631e205fa2..21d2e3146f2 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -2254,6 +2254,136 @@ instr_to_msl(struct nir_to_msl_ctx *ctx, nir_instr *instr)
+    }
+ }
+ 
++/* Metal's compiler gives up at more than 256 nested braces. Everything a
++ * shader has up to this indentation level is written with nested braces; the
++ * rest is for the braces a single instruction opens. Every level of
++ * indentation in a function body is one brace.
++ */
++#define MSL_MAX_NESTING 250
++
++/* In a shader that goes deeper, ifs that do not fit are written flat from this
++ * level on. The levels between this and the maximum are left to what has to
++ * nest: loops, and the innermost ifs.
++ */
++#define MSL_FLAT_NESTING 48
++
++#define MSL_NO_GUARD UINT32_MAX
++
++static void cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node);
++
++/* The number of nested braces a list takes. Remembers those of every node in
++ * depths, unless it is NULL.
++ */
++static unsigned
++cf_list_depth(struct hash_table *depths, struct exec_list *list)
++{
++   unsigned max = 0;
++   foreach_list_typed(nir_cf_node, node, node, list) {
++      unsigned depth = 0;
++      if (node->type == nir_cf_node_if) {
++         nir_if *ifnode = nir_cf_node_as_if(node);
++         unsigned then_depth = cf_list_depth(depths, &ifnode->then_list);
++         unsigned else_depth = cf_list_depth(depths, &ifnode->else_list);
++         depth = 1 + MAX2(then_depth, else_depth);
++      } else if (node->type == nir_cf_node_loop) {
++         depth = 1 + cf_list_depth(depths, &nir_cf_node_as_loop(node)->body);
++      } else {
++         continue;
++      }
++      if (depths)
++         _mesa_hash_table_insert(depths, node, (void *)(uintptr_t)depth);
++      max = MAX2(max, depth);
++   }
++   return max;
++}
++
++static bool
++cf_node_fits(struct nir_to_msl_ctx *ctx, nir_cf_node *node, unsigned level)
++{
++   if (!ctx->cf_depths || node->type == nir_cf_node_block)
++      return true;
++
++   struct hash_entry *entry = _mesa_hash_table_search(ctx->cf_depths, node);
++   return level + (uintptr_t)entry->data <= MSL_MAX_NESTING;
++}
++
++static void flat_if_to_metal(struct nir_to_msl_ctx *ctx, nir_if *ifnode,
++                             unsigned guard);
++
++/* Write a list whose code runs if the guard is true without nesting it: what
++ * fits goes inside "if (guard)", and the ifs that do not fit go next to that,
++ * with guards of their own. A break or continue still leaves the right loop,
++ * since only ifs are taken apart.
++ */
++static void
++flat_cf_list_to_metal(struct nir_to_msl_ctx *ctx, struct exec_list *list,
++                      unsigned guard)
++{
++   bool open = false;
++   foreach_list_typed(nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_block &&
++          exec_list_is_empty(&nir_cf_node_as_block(node)->instr_list))
++         continue;
++
++      bool flat = node->type == nir_cf_node_if &&
++                  !cf_node_fits(ctx, node, ctx->indentlevel + !open);
++      if (open == flat) {
++         if (open) {
++            ctx->indentlevel--;
++            P_IND(ctx, "}\n");
++         } else {
++            P_IND(ctx, "if (guard%u) {\n", guard);
++            ctx->indentlevel++;
++         }
++         open = !open;
++      }
++
++      if (flat)
++         flat_if_to_metal(ctx, nir_cf_node_as_if(node), guard);
++      else
++         cf_node_to_metal(ctx, node);
++   }
++   if (open) {
++      ctx->indentlevel--;
++      P_IND(ctx, "}\n");
++   }
++}
++
++static unsigned
++emit_guard(struct nir_to_msl_ctx *ctx, nir_if *ifnode, bool invert,
++           unsigned outer)
++{
++   unsigned guard = ctx->num_guards++;
++   P_IND(ctx, "bool guard%u = ", guard);
++   /* The condition may not be initialised if the outer guard is false. */
++   if (outer != MSL_NO_GUARD)
++      P(ctx, "guard%u && ", outer);
++   P(ctx, "%s", invert ? "!(" : "(");
++   src_to_msl(ctx, &ifnode->condition);
++   P(ctx, ");\n");
++   return guard;
++}
++
++static void
++flat_if_to_metal(struct nir_to_msl_ctx *ctx, nir_if *ifnode, unsigned guard)
++{
++   bool has_then = !nir_cf_list_is_empty_block(&ifnode->then_list);
++   bool has_else = !nir_cf_list_is_empty_block(&ifnode->else_list);
++   unsigned then_guard = MSL_NO_GUARD, else_guard = MSL_NO_GUARD;
++
++   /* Both before either side runs, which may overwrite the condition if it is
++    * a register. */
++   if (has_then)
++      then_guard = emit_guard(ctx, ifnode, false, guard);
++   if (has_else)
++      else_guard = emit_guard(ctx, ifnode, true, guard);
++
++   if (has_then)
++      flat_cf_list_to_metal(ctx, &ifnode->then_list, then_guard);
++   if (has_else)
++      flat_cf_list_to_metal(ctx, &ifnode->else_list, else_guard);
++}
++
+ static void
+ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+ {
+@@ -2267,6 +2397,11 @@ cf_node_to_metal(struct nir_to_msl_ctx *ctx, nir_cf_node *node)
+    }
+    case nir_cf_node_if: {
+       nir_if *ifnode = nir_cf_node_as_if(node);
++      if (ctx->indentlevel >= MSL_FLAT_NESTING &&
++          !cf_node_fits(ctx, node, ctx->indentlevel)) {
++         flat_if_to_metal(ctx, ifnode, MSL_NO_GUARD);
++         break;
++      }
+       P_IND(ctx, "if (");
+       src_to_msl(ctx, &ifnode->condition);
+       P(ctx, ") {\n");
+@@ -2694,6 +2829,10 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+    msl_emit_output_var(&ctx, shader);
+    emit_local_vars(&ctx, shader);
+    predeclare_ssa_values(&ctx, impl);
++   if (ctx.indentlevel + cf_list_depth(NULL, &impl->body) > MSL_MAX_NESTING) {
++      ctx.cf_depths = _mesa_pointer_hash_table_create(NULL);
++      cf_list_depth(ctx.cf_depths, &impl->body);
++   }
+    foreach_list_typed(nir_cf_node, node, node, &impl->body) {
+       cf_node_to_metal(&ctx, node);
+    }
+@@ -2702,6 +2841,7 @@ nir_to_msl(nir_shader *shader, struct nir_to_msl_options *options)
+    P(&ctx, "}\n");
+    char *ret = ctx.text->buf;
+    _mesa_hash_table_destroy(ctx.types, NULL);
++   _mesa_hash_table_destroy(ctx.cf_depths, NULL);
+    ralloc_steal(options->mem_ctx, ctx.text->buf);
+    ralloc_free(ctx.text);
+    return ret;
