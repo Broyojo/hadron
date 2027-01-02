@@ -6,7 +6,9 @@
  * the pipeline is only created. Prints "pipeline <VkResult> <ms>", then the buffer as hexadecimal
  * words, one line for each 64. Exit 0 if everything returned VK_SUCCESS.
  * VK_COMPUTE_GROUPS=n dispatches n workgroups and VK_COMPUTE_REPEAT=n submits n times; "submit <ms>" is
- * then the fastest submission, from submit to idle.
+ * then the fastest submission, from submit to idle. VK_KHR_shader_float_controls2 is enabled if the
+ * driver has it; VK_COMPUTE_FLOAT_CONTROLS2=1 makes it an error if not. This program does not watch the
+ * GPU: start it through scripts/gpu-tripwire, as vk_guard.py does.
  */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -38,6 +40,7 @@ int main(int argc, char **argv)
     CHECK(create(&(VkInstanceCreateInfo){VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app}, NULL, &inst));
     GET(vkEnumeratePhysicalDevices); GET(vkCreateDevice); GET(vkGetDeviceQueue);
     GET(vkGetPhysicalDeviceMemoryProperties); GET(vkGetPhysicalDeviceFeatures2);
+    GET(vkEnumerateDeviceExtensionProperties); GET(vkCmdPipelineBarrier);
     GET(vkCreateShaderModule); GET(vkCreateDescriptorSetLayout); GET(vkCreatePipelineLayout);
     GET(vkCreateComputePipelines); GET(vkCreateBuffer); GET(vkGetBufferMemoryRequirements);
     GET(vkAllocateMemory); GET(vkBindBufferMemory); GET(vkMapMemory); GET(vkCreateDescriptorPool);
@@ -52,13 +55,23 @@ int main(int argc, char **argv)
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
     VkPhysicalDeviceFeatures2 features = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+    VkPhysicalDeviceShaderFloatControls2FeaturesKHR fc2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT_CONTROLS_2_FEATURES_KHR};
+    const char *fc2_name = VK_KHR_SHADER_FLOAT_CONTROLS_2_EXTENSION_NAME;
+    uint32_t n_ext = 0, has_fc2 = 0;
+    CHECK(vkEnumerateDeviceExtensionProperties(pd, NULL, &n_ext, NULL));
+    VkExtensionProperties *ext = calloc(n_ext, sizeof(*ext));
+    CHECK(vkEnumerateDeviceExtensionProperties(pd, NULL, &n_ext, ext));
+    for (uint32_t i = 0; i < n_ext; i++) has_fc2 |= !strcmp(ext[i].extensionName, fc2_name);
+    if (has_fc2) f12.pNext = &fc2;
     vkGetPhysicalDeviceFeatures2(pd, &features);
+    if (getenv("VK_COMPUTE_FLOAT_CONTROLS2") && !fc2.shaderFloatControls2) { puts("no shaderFloatControls2"); return 1; }
     features.features.robustBufferAccess = VK_FALSE;
     float prio = 1;
     VkDeviceQueueCreateInfo q = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
     VkDevice dev;
     CHECK(vkCreateDevice(pd, &(VkDeviceCreateInfo){VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &features,
-        .queueCreateInfoCount = 1, .pQueueCreateInfos = &q}, NULL, &dev));
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &q,
+        .enabledExtensionCount = has_fc2, .ppEnabledExtensionNames = &fc2_name}, NULL, &dev));
     VkQueue queue; vkGetDeviceQueue(dev, 0, 0, &queue);
 
     VkShaderModule mod;
@@ -115,6 +128,9 @@ int main(int argc, char **argv)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
     vkCmdDispatch(cmd, getenv("VK_COMPUTE_GROUPS") ? atoi(getenv("VK_COMPUTE_GROUPS")) : 1, 1, 1);
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+        0, 1, &(VkMemoryBarrier){VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT}, 0, NULL, 0, NULL);
     CHECK(vkEndCommandBuffer(cmd));
     int repeat = getenv("VK_COMPUTE_REPEAT") ? atoi(getenv("VK_COMPUTE_REPEAT")) : 0;
     double best = 1e9;

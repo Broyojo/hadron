@@ -8,9 +8,10 @@ the same program run here (issue #287).
 A case is <shape>-<levels>[-<seed>]. Each of 64 invocations goes down a different number of levels.
 Shapes: then, else, mixed (ifs inside ifs, on that side), return (an early return at every level),
 loops (mixed, with some levels in loops that break, continue and return). Prints one line per case
-and exits 1 if one failed.
+and exits 1 if one failed, or 75 if the GPU tripwire stopped it.
 """
 import random, struct, subprocess, sys, pathlib
+from vk_guard import guard
 sys.setrecursionlimit(100000)
 M = 0xffffffff
 DEFAULT = [f"{s}-{n}" for s in ("then", "else", "mixed", "return", "loops") for n in (40, 200, 260, 400)] + \
@@ -110,7 +111,7 @@ def case(name, tool, driver, work):
     if p.returncode or len(lines) < 65:
         why = next((l for l in p.stderr.splitlines() if "error" in l), f"exit {p.returncode}")
         print(f"FAIL {name}: {lines[0] if lines else 'no output'}: {why[:150]}"); return False
-    got = [int(w, 16) for w in lines[1 + 3072 // 64].split()]
+    got = [int(w, 16) for w in lines[-64:][3072 // 64].split()]
     bad = [g for g in range(64) if got[g] != want[g]]
     print(f"{'FAIL' if bad else 'ok'} {name}: {lines[0]} ms" + (f", wrong in {len(bad)} of 64 invocations, first {bad[0]}" if bad else ""))
     return not bad
@@ -118,6 +119,7 @@ def case(name, tool, driver, work):
 if sys.argv[1:] == ["--list"]: print("\n".join(DEFAULT)); sys.exit()
 tool, driver, work = sys.argv[1:4]
 work = pathlib.Path(work); work.mkdir(parents=True, exist_ok=True)
+guard(work / "gpu-tripwire.log")
 results = [case(n, tool, driver, work) for n in sys.argv[4:] or DEFAULT]
 print(f"{sum(results)} of {len(results)} passed")
 sys.exit(not all(results))
