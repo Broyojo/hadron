@@ -7787,3 +7787,78 @@ Neither list has a test with another result: 19,115 passes and 1,224 skips of 20
 
 Not tested: Tempest Rising itself, M1 to M3 and M5, deep chains in vertex and fragment shaders (the code is
 the same for all stages).
+
+## The sign of zero was lost in shaders that ask for it: Metal's pragma misses unary minus, and "relaxed" ignores it (fixed, #153)
+
+KosmicKrisp compiles its Metal source in fast math mode and puts `#pragma METAL fp math_mode(...)` around
+the instructions that need more. Does that hold? `tests/mac/vk-signed-zero.py` computes 41 expressions
+where the sign of a zero, an infinity or a NaN decides the result, in 32 and 16 bits, with
+`SignedZeroInfNanPreserve` (without and with `NoContraction`) and with `shader_float_controls2` and no fast
+math allowed; that last one has 19 more, for library functions. With that execution mode a Vulkan driver may
+not ignore NaNs, infinities or the sign of zero in a negation, addition, subtraction, multiplication,
+division or comparison (specification, "Precision and Operation of SPIR-V Instructions"). vkd3d-proton asks for the mode in every Direct3D 12 shader when the driver has it, which
+KosmicKrisp does.
+
+| Wrong on 0.4.2 (M4, macOS 27.3.1) | Result | Right |
+|---|---|---|
+| `-(a - b)` for a = b, `-(a + b)` for a = -b | 0.0 | -0.0 |
+| `1 / -(a - b)` for a = b | +inf | -inf |
+| `a + 0.0` for a = -0.0, also where a is a product or a quotient (not with `NoContraction`) | -0.0 | 0.0 |
+| `0.0 - a` for a = 0.0 (not with `NoContraction`) | -0.0 | 0.0 |
+
+46 of the 284 values were wrong, most of them these in their six variants. Infinities and NaNs were right everywhere, library functions included.
+
+**Cause 1, a bug in Metal's compiler.** The specification (4.1, section 1.6.3) says that the pragma
+selects the semantics for a section of source code, and that safe "disables unsafe floating-point
+optimizations by preventing the compiler from making any transformations that might affect the results".
+The compiler (Xcode 27.3, 32023.928) marks `a + b` as it should, but a unary minus stays `fneg fast` in its
+output under any pragma, which allows turning `-(a - b)` into `b - a`. No driver is needed to see it:
+`tools/metal-probes/negate-zero.m` computes `-(a - b)` for a = b in plain Metal.
+
+| Library's `mathMode`, pragma | `-x` | `-0.0 - x` | sign bit flipped |
+|---|---|---|---|
+| fast, safe (what KosmicKrisp does) | **0.0** | -0.0 | -0.0 |
+| relaxed, safe | **0.0** | -0.0 | -0.0 |
+| safe, none | -0.0 | -0.0 | -0.0 |
+| fast, none | 0.0 | 0.0 | -0.0 |
+
+Calls to Metal's library (`floor`, `sin`, `fma`, ...) stay `fast` under the pragma too. That gave no wrong
+value in the cases tried. Not reported to Apple.
+
+**Cause 2, ours.** What may be contracted or reassociated ran under the relaxed mode, which the same
+section documents as honouring infinities and NaNs but not the sign of zero.
+
+**The fix** (Mesa 0107), for instructions that ask only. A negation is written `-0.0 - x`, which compiles to a plain `fneg`. Instructions that must keep the sign of zero use the safe
+mode plus `fp contract(fast)`, so a multiplication and an addition still fuse. All 284 values are right.
+
+**Divisions stay relaxed.** A safe division is correctly rounded; Vulkan asks for 2.5 ULP. In a lighting
+shader with ten normalisations and divisions per step (64 x 2,000 threads, 200 steps), with the execution
+mode as vkd3d-proton sets it:
+
+| | GPU time |
+|---|---|
+| 0.4.2 | 3.55 to 3.60 ms |
+| everything safe, which is also what the library's `mathMode` would do | 9.2 ms |
+| all but divisions safe (0107) | 3.62 to 3.72 ms |
+
+By the documentation a relaxed division could still lose a sign. None of the 13 cases with one does now.
+Eight large shaders of 40 such steps without a loop took as long to compile as before (326 to 354 ms,
+before 335 to 362) and to run (1.41 ms, before 1.40, medians).
+
+**Not a bug:** `a - a` is 0.0 and not NaN for an infinite a without `NoContraction`. Mesa's
+shared optimiser does that on purpose where a shader allows algebraic transformations; the test
+leaves it out there.
+
+**Other shaders.** Of the 10,578 Metal shaders of 1,395 CTS tests, the 9,922 without a `math_mode` pragma
+are the same to the byte, and 530 of the other 656 changed. Some of those come from ordinary GLSL that asks for nothing:
+NIR puts the signed zero flag on a few instructions itself, nearly always `b ? 1.0 : 0.0`, which now
+has the safe pragma in place of the relaxed one and is the same selection either way.
+
+**CTS**, M4 mini, compared with 0.4.2 by test name:
+Neither list has a test with another result: 19,115 passes and 1,224 skips of 20,339 for control flow
+(`spirv_assembly`, `reconvergence`, `graphicsfuzz`, `glsl` loops, switch, conditionals, functions), 21,520 passes,
+5,986 skips and 3 failures of 27,509 for arithmetic and float controls. The 3 are
+`float_controls.fp32.input_args.sin_denorm_flush_to_zero*`, known on the M4 (conformance.md).
+
+Not tested: a game (none is known to show a wrong picture from this), other GPUs, Metal compilers other than
+27.3's.

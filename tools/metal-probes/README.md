@@ -31,6 +31,9 @@ checked on M2 Pro and M4 instead of assumed. Build one with
   result, on buffers and on RG32Uint textures; every other operation fails to compile)
 - `denorm.m`: denormal floats in shaders (32-bit denormals are flushed to zero as operands and as
   results in every math mode, compute and fragment; 16-bit denormals are kept)
+- `negate-zero.m`: the sign of a negated zero under each math mode (a unary minus is compiled as fast math
+  whatever `#pragma METAL fp math_mode` says, and only the library's `mathMode` reaches it;
+  `-0.0 - x` and flipping the sign bit are right under the pragma)
 - `compute-quads.m`: quad and SIMD groups in compute kernels (threads 4n..4n+3 of a threadgroup, by
   linear index, form a quad for every local size tried: Vulkan's linear derivative groups)
 - `compute-lod.m`: implicit-LOD sampling and LOD queries in a compute kernel (always LOD 0: Metal takes no
