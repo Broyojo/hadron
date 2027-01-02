@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 1 Jan 2027 23:00:19 -0500
+Subject: [PATCH] kk: Keep the sign of zero where a shader asks for it
+
+With SignedZeroInfNanPreserve, or float controls 2 without NSZ, two
+things lost it:
+
+ - Metal compiles a unary minus as fast math even under
+   "math_mode(safe)", so -(a - b) became b - a, +0.0 instead of -0.0 for
+   a == b, and 1 / -(a - b) became +inf instead of -inf. Subtract from
+   -0.0 instead, which compiles to a negation without those flags.
+
+ - Instructions that may be contracted or reassociated ran under
+   "math_mode(relaxed)", which is documented to ignore the sign of zero:
+   x + 0.0 became x for x = -0.0. Use the safe mode and allow
+   contraction. Divisions stay relaxed, since a safe one is correctly
+   rounded and several times slower.
+
+Generated-by: LLM
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01YWjP4mL8vjVQJiqrCXHbNm
+---
+ src/kosmickrisp/compiler/nir_to_msl.c | 47 ++++++++++++++++++++-------
+ 1 file changed, 36 insertions(+), 11 deletions(-)
+
+diff --git a/src/kosmickrisp/compiler/nir_to_msl.c b/src/kosmickrisp/compiler/nir_to_msl.c
+index 6631e205fa2..7af9af3cd98 100644
+--- a/src/kosmickrisp/compiler/nir_to_msl.c
++++ b/src/kosmickrisp/compiler/nir_to_msl.c
+@@ -664,8 +664,19 @@ alu_to_msl(struct nir_to_msl_ctx *ctx, nir_alu_instr *instr)
+       }
+       alu_src_to_msl(ctx, instr, 0);
+       break;
+-   case nir_op_ineg:
+    case nir_op_fneg:
++      /* Metal marks a unary minus as fast math whatever the math_mode pragma
++       * says: -(a - b) becomes b - a, which is +0.0 instead of -0.0 for a == b,
++       * and the operand is assumed not to be NaN or infinity. The pragma does
++       * reach a subtraction, and subtracting from -0.0 compiles to a plain
++       * negation. */
++      if (nir_alu_instr_is_signed_zero_inf_nan_preserve(instr)) {
++         P(ctx, "%s(-0.0) - ", msl_type_for_def(ctx->types, &instr->def));
++         alu_src_to_msl(ctx, instr, 0);
++         break;
++      }
++      FALLTHROUGH;
++   case nir_op_ineg:
+       P(ctx, "-");
+       alu_src_to_msl(ctx, instr, 0);
+       break;
+@@ -2193,18 +2204,32 @@ alu_fp_math_mode_pragma(struct nir_to_msl_ctx *ctx, const nir_alu_instr *alu)
+       bool is_min_max_sz = (alu->op == nir_op_fmin || alu->op == nir_op_fmax) &&
+                            (fp_math_ctrl & nir_fp_preserve_signed_zero);
+       if (is_min_max_sz || nir_alu_instr_is_comparison(alu))
+-         return "safe";
++         return "math_mode(safe)";
+    }
+ 
+    if (fp_math_ctrl & (nir_fp_no_contract | nir_fp_no_reassoc))
+-      return "safe";
+-
+-   /* TODO_KOSMICKRISP nir_fp_preserve_signed_zero should be preserved even if
+-    * fast math, but we are just being overly cautious here, probably not
+-    * needed. */
+-   if (fp_math_ctrl & (nir_fp_preserve_inf | nir_fp_preserve_nan |
+-                       nir_fp_preserve_signed_zero))
+-      return "relaxed";
++      return "math_mode(safe)";
++
++   /* The relaxed mode keeps infinities and NaNs but not the sign of zero (Metal
++    * Shading Language Specification, "Math Intrinsics Compiler Options"): x + 0
++    * becomes x, also for x = -0. Safe keeps it, and contract(fast) allows what
++    * it otherwise would not, fusing a multiplication with an addition in
++    * another statement.
++    *
++    * Divisions stay relaxed: a safe one is correctly rounded, which Vulkan does
++    * not ask for and which takes several times as long, and no case was found
++    * where a relaxed one gets a sign wrong once all around it is safe.
++    */
++   if ((fp_math_ctrl & nir_fp_preserve_signed_zero) &&
++       alu->op != nir_op_fdiv && alu->op != nir_op_frcp)
++      return "math_mode(safe)\n#pragma METAL fp contract(fast)";
++
++   if (alu->op == nir_op_fneg &&
++       (fp_math_ctrl & (nir_fp_preserve_inf | nir_fp_preserve_nan)))
++      return "math_mode(safe)";
++
++   if (fp_math_ctrl & nir_fp_preserve_sz_inf_nan)
++      return "math_mode(relaxed)";
+    return NULL;
+ }
+ 
+@@ -2217,7 +2242,7 @@ instr_to_msl(struct nir_to_msl_ctx *ctx, nir_instr *instr)
+       const char *math_mode = alu_fp_math_mode_pragma(ctx, alu);
+       if (math_mode) {
+          P_IND(ctx, "{\n");
+-         P_IND(ctx, "#pragma METAL fp math_mode(%s)\n", math_mode);
++         P_IND(ctx, "#pragma METAL fp %s\n", math_mode);
+       }
+       P_IND(ctx, "t%d = ", alu->def.index);
+       alu_to_msl(ctx, alu);
