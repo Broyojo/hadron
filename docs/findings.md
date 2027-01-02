@@ -7710,7 +7710,12 @@ Runs differ by about 5%, so 1,024 to 8,192 are alike (2,048 and 4,096 were measu
 in a frame of 2,000 passes, and 16,384 and up gain nothing. Frames below the limit are not split at
 all. `d3d11gs` and `d3d11vfmt` print the same with and without the fix, 32- and 64-bit.
 
-Not tested: Luma Island or any other game, tests that need a window, other GPUs.
+Games, 0.4.2 and the fixed DXMT in the same scene, 5 to 6 minutes each (M4 mini, macOS 27.2.1):
+Among Us (menu, 59.5 fps, 1.1 GB), Subnautica (menu and settings, 55.2 fps, 1.7 GB, window and
+fullscreen) and Kerbal Space Program (launch pad, 60.0 fps, 4.4 to 4.5 GB) look and run the same.
+None of them has enough passes in a frame to be split.
+
+Not tested: Luma Island, a split in a program that presents, other GPUs.
 
 **The unfixed build took a Mac down.** At 140,000 passes the test reached 30 GB on a 16 GB Mac, which
 panicked ("watchdog timeout: no checkins from watchdogd in 93 seconds") and rebooted. The test had
