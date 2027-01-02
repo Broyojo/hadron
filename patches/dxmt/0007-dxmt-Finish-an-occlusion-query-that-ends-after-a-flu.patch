@@ -1,0 +1,65 @@
+From a15d6d5fb4d29721b3e1bc0aca0e00f2116dd4bd Mon Sep 17 00:00:00 2001
+From: Broyojo <dha@xoba.com>
+Date: Fri, 1 Jan 2027 11:34:58 -0500
+Subject: [PATCH 7/8] dxmt: Finish an occlusion query that ends after a flush
+ with nothing drawn
+
+A query that spans command buffers is done once the results of the one
+it ends in are read. None were read when nothing was counted in that
+command buffer, so after Begin, Draw, Flush, End, GetData returned
+S_FALSE for ever.
+
+Read the results, if empty, whenever a query is pending.
+
+Hadron keeps this downstream: DXMT takes no AI-written code.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/dxmt/dxmt_context.cpp         | 7 +++++--
+ src/dxmt/dxmt_occlusion_query.hpp | 4 +++-
+ 2 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 1fd7ab5..e415ec0 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -897,9 +897,12 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+ 
+   QueryReadbacks readbacks{};
+ 
+-  if (auto count = vro_state_.reset()) {
++  // A query that ends here has to be told so, also when nothing was drawn for it since the last
++  // command buffer: it waits for the results of the one it ends in
++  auto visibility_count = vro_state_.reset();
++  if (visibility_count || !pending_queries_.empty()) {
+     readbacks.visibility = std::make_unique<VisibilityResultReadback>(
+-        device_, seqId, count, pending_queries_
++        device_, seqId, visibility_count, pending_queries_
+     );
+   }
+   std::erase_if(pending_queries_, [=](auto &query) -> bool { return query->queryEndAt() == seqId; });
+diff --git a/src/dxmt/dxmt_occlusion_query.hpp b/src/dxmt/dxmt_occlusion_query.hpp
+index 56e9e76..629e41c 100644
+--- a/src/dxmt/dxmt_occlusion_query.hpp
++++ b/src/dxmt/dxmt_occlusion_query.hpp
+@@ -164,6 +164,8 @@ public:
+       seq_id(seq_id),
+       num_results(num_results),
+       queries(queries) {
++        if (!num_results)
++          return;
+         visibility_result_heap_info.options = WMTResourceHazardTrackingModeUntracked;
+         visibility_result_heap_info.memory.set(nullptr);
+ #ifdef __i386__
+@@ -187,7 +189,7 @@ public:
+   uint64_t seq_id;
+   uint64_t num_results;
+   std::vector<Rc<VisibilityResultQuery>> queries;
+-  WMTBufferInfo visibility_result_heap_info;
++  WMTBufferInfo visibility_result_heap_info{};
+   WMT::Reference<WMT::Buffer> visibility_result_heap;
+ };
+ 
+-- 
+2.50.1 (Apple Git-155)
+

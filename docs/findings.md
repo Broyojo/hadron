@@ -7646,3 +7646,82 @@ access violation in a writable executable range as a write, so a read fault ther
 (code memory decommitted or freed by another thread while it is being compiled) would still
 deadlock the same way; checking the access type in `HandleRWXAccessViolation` would turn that into
 a crash, which is what Windows would give for the same program anyway.
+
+## Luma Island ran out of memory loading a save: one command buffer had too many encoders (fixed, #151)
+
+Reported, with the allocation loop found, in issue #285. A Direct3D 11 program may record any number
+of passes between two flushes. DXMT (0.4.2) puts them all in one Metal command buffer, and three
+things break on the way up. Measured with `tests/win/d3d11-many-passes.c` and with a plain Metal
+program, on an M4 Mac mini with 16 GB, macOS 27.3.1:
+
+| In one command buffer | What happens |
+|---|---|
+| more than 32,768 occlusion results | the rest are not counted: 60,000 draws of 16 pixels gave 524,288 samples, not 960,000 |
+| about 34,000 to 36,000 render passes | Metal refuses the command buffer with `kIOGPUCommandBufferCallbackErrorOutOfMemory` and all its work is lost; textures read back as zero |
+| 131,072 encoders of any kind | `allocate_cpu_heap` is asked for 1 MB of pointers, which no 1 MB chunk can hold, and allocates chunks without end |
+
+**The refusal is by count, not by memory in use.** In the plain Metal program the largest command
+buffer that ran had 36,578 render passes, the same with one or eight draws in a pass, with 4x4 or
+1024x1024 targets, with up to 64 fences and with 200 resources. It had 35,645 with four color
+attachments, 34,473 with eight, and 33,916 with eight, depth, stencil and a visibility buffer. That
+fits a limit of 64 MB on the records Metal keeps for a command buffer, 1,834 to 1,979 bytes a pass
+(inferred from the counts). 99,999 blit or compute encoders ran. Several command buffers in flight
+do not add up: four of 30,000 passes ran. Metal's validation layer reports the error and nothing else.
+After a refusal every later command buffer of the process failed the same way for as long as it was
+watched (1.5 s), also on a new queue, so a game does not recover.
+
+**An occlusion query that ends after a flush, with nothing drawn since, never finished** in 0.4.2
+(Begin, Draw, Flush, End, GetData). DXMT read results only for a command buffer that had some.
+Splitting command buffers would have made that common.
+
+**The fix** (DXMT 0006 to 0008, downstream only). An allocation larger than a chunk gets its own
+block. A pending query always gets its command buffer's results. And the encoding thread commits after
+every 8,192 encoders and goes on in a new Metal command buffer. It does so between two passes, below
+the contexts, so a deferred list is covered like the immediate context, and the sequence number that
+maps, events and resource lifetimes wait for stays one per chunk.
+
+The test alternates clears, chained draws that read each other's output, blended draws and draws to
+64 textures, on the immediate context, in one deferred list and in lists of 1,000, with a readback,
+an occlusion query and a timestamp. Same Mac, each case in a process of its own:
+
+| Passes | 0.4.2 | with the fix |
+|---|---|---|
+| 1,000, 20,000 | right, but for the query that ends after a flush | right |
+| 40,000 | lost (immediate, 64-bit; the others not run) | right |
+| 60,000 | all 24 cases wrong | right |
+| 140,000, 200,000 | not run: see below | right |
+
+With the fix all 144 cases are right, 32- and 64-bit. 200,000 passes take 8 to 9 s, 0.7 s when they
+merge, at a footprint of 0.8 to 2.1 GB, which grows in step with the count or slower: a chunk's commands and
+argument buffers still live until it is done.
+
+**Why 8,192.** It is a quarter of the lowest limit above. It also bounds the loop in `flushCommands`
+that looks for passes to merge, which compares every encoder with every later one when none depend on
+each other. Time per frame by limit, in ms, two runs each in opposite order:
+
+| Passes in a frame | 0.4.2 | 256 | 1,024 | 8,192 | 16,384 | 30,000 |
+|---|---|---|---|---|---|---|
+| 200 | 1.58, 1.69 | 1.92, 1.69 | 1.69, 1.58 | 1.59, 1.61 | 1.69, 1.61 | 1.69, 1.90 |
+| 2,000 | 16.3, 16.3 | 17.3, 17.4 | 17.0, 16.0 | 16.1, 16.5 | 17.0, 16.3 | 16.7, 16.9 |
+| 20,000 | 849, 841 | 831, 832 | 838, 796 | 815, 823 | 877, 832 | 882, 885 |
+| 20,000, a texture each | 880, 883 | 836, 837 | 844, 803 | 831, 862 | 907, 870 | 916, 921 |
+
+Runs differ by about 5%, so 1,024 to 8,192 are alike (2,048 and 4,096 were measured too). 256 costs 6%
+in a frame of 2,000 passes, and 16,384 and up gain nothing. Frames below the limit are not split at
+all. `d3d11gs` and `d3d11vfmt` print the same with and without the fix, 32- and 64-bit.
+
+Games, 0.4.2 and the fixed DXMT in the same scene, 5 to 6 minutes each (M4 mini, macOS 27.2.1):
+Among Us (menu, 59.5 fps, 1.1 GB), Subnautica (menu and settings, 55.2 fps, 1.7 GB, window and
+fullscreen) and Kerbal Space Program (launch pad, 60.0 fps, 4.4 to 4.5 GB) look and run the same.
+None of them has enough passes in a frame to be split.
+
+Not tested: Luma Island, a split in a program that presents, other GPUs.
+
+**The unfixed build took a Mac down.** At 140,000 passes the test reached 30 GB on a 16 GB Mac, which
+panicked ("watchdog timeout: no checkins from watchdogd in 93 seconds") and rebooted. The test had
+limits of 3 GB and 60 s on a thread of its own, and neither stopped it. Why is not known. Bounded
+stand-ins (up to 450,000 blocks of 1 MB from a time-critical thread, and the test itself on 0.4.2 with
+lower limits) were all stopped by them, though 700 MB more was allocated between the decision to stop and the
+end of the process. A limit inside the process that runs away is not one to rely on: use a watchdog
+outside it, by physical footprint. The test now tries 60,000 passes first and goes no higher if they
+are lost.
